@@ -65,8 +65,8 @@ jobs:
           $p = Open; Shot "start"; Shut $p
           Seed "talk" 12 5; Sound "talk" 60
           $p = Open "C:\talk\talk.srt"; Shot "text"
-          # Typed, split, taken back, a word from a key in the middle, and a name given by number.
-          Keys "^{HOME}", "Well then. ", "{END}", "{ENTER}", "New words", "^z", "^z", "^{END}", " The end.", "{UP}", "^1"
+          # Typed, split, taken back (each word is a step, and so is the split), a word from a key in the middle, and a name given by number.
+          Keys "^{HOME}", "Well then. ", "{END}", "{ENTER}", "New words", "^z", "^z", "^z", "^{END}", " The end.", "{UP}", "^1"
           Start-Sleep 3; Fine $p "typing"; Shot "typed"
           $now = Turns "talk"; $now | Select-Object -First 3
           if (-not $now[0].StartsWith("Well then. Turn 0.")) { throw "what was typed is not in the file" }

@@ -448,7 +448,7 @@ impl App {
             "edit" => {
                 let end = self.inn(r.at + r.removed);
                 if let Some(o) = &self.open { self.hands.typed(&o.project.doc, at, end - at) }
-                self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true);
+                self.change(out, |p| Some(p.doc.typed(at, end - at, &r.text)), true);
             }
             "style" => {
                 let style = if r.text.is_empty() { None } else { Some(Style::of(&r.text).ok_or_else(|| format!("no style {:?}", r.text))?) };

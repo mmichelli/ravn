@@ -678,6 +678,16 @@ impl Doc {
     pub fn steps(&self) -> usize { self.undo.len() }
     /// Something is copied, so what is put in next is not what was taken out before.
     pub fn copied(&mut self) { self.taken.clear() }
+    /// What was typed.  A slow computer sends several letters at once: they are undone as if they had come one by one.
+    pub fn typed(&mut self, at: usize, removed: usize, new: &str) -> Change {
+        let n = chars(new);
+        // As much as this at once is not typing.
+        if removed > 0 || !(2..=40).contains(&n) || new.contains('\n') { return self.edit(at, removed, new) }
+        let mut change = self.edit(at, 0, &cut(new, 0, 1));
+        for i in 1..n { change = self.edit(at + i, 0, &cut(new, i, i + 1)) }
+        Change { at, removed: 0, inserted: new.to_string(), ..change }
+    }
+
     /// Something begins that is not a letter more: typing after it is another step.  How many steps there are.
     pub fn begin(&mut self) -> usize { if let Some(s) = self.undo.last_mut() { s.typing = None } self.undo.len() }
     /// The steps after each of these numbers, up to the next one, are undone and redone as one.
@@ -861,6 +871,29 @@ mod tests {
         assert_eq!(d.turns[0].text, "we met in  last year");
         d.undo();
         assert_eq!(d.turns[0], doc().turns[0]);
+    }
+
+    #[test]
+    fn letters_that_come_together_are_undone_as_if_one_by_one() {
+        let after = |parts: &[&str]| {
+            let mut d = doc();
+            d.edit(16, 0, "\n");
+            let mut at = 17;
+            for part in parts {
+                let (text, c) = (d.text(), d.typed(at, 0, part));
+                assert_eq!(apply(&text, &c), d.text());
+                at += part.chars().count();
+                assert_eq!(c.cursor, at);
+            }
+            sound(&d);
+            let mut seen = vec![d.text()];
+            while d.undo().is_some() { seen.push(d.text()) }
+            seen
+        };
+        let slow = after(&["N", "e", "w", " ", "w", "o", "r", "d", "s"]);
+        assert_eq!(slow.len(), 4, "a word, a word, and the turn cut in two: {slow:?}");
+        assert_eq!(after(&["N", "ew w", "ords"]), slow);
+        assert_eq!(after(&["New words"]), slow);
     }
 
     #[test]

@@ -31,6 +31,8 @@ def run(jar, d):
     out = subprocess.run(["java", "-XX:+UseParallelGC", "-Djava.io.tmpdir=" + d, "-cp", jar, "tlc2.TLC", "-workers", "2",
                           "-metadir", os.path.join(d, "states"), "-config", "Ravn.cfg", "Ravn"], cwd=d, capture_output=True, text=True).stdout
     hit = set(re.findall(r"(?:Invariant|Action property|Temporal property) (\w+) (?:is|was) violated", out))
+    # Older versions do not say which: only this one is about what happens in the end.
+    if "Temporal properties were violated" in out: hit.add("SavedInTheEnd")
     if not hit and "No error has been found" not in out:
         hit.add("TLC-ERROR: " + " | ".join(l for l in out.splitlines() if "rror" in l or "violated" in l)[:300])
     return hit
