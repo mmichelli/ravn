@@ -26,6 +26,9 @@ Norwegian for raven.
 - **A name that is wrong in three ways** is put right in one go.
 - **Enter, then Ctrl+2** splits a turn and gives the rest to the second speaker.
 - **It knows how far you have checked**, and takes you back there tomorrow.
+- **A transcript made elsewhere** (Word, text, Markdown, subtitles, Whisper's JSON) can be brought in, and
+  Ravn finds the time of each word in the recording without changing a letter.
+- **People you have named** can be known by their voice in later recordings, if you turn it on for them.
 - **Exports** laid out for Word, NVivo, MAXQDA and ATLAS.ti, and subtitles (SRT, VTT).
 
 The recording and the text stay on your computer. Ravn goes online for one thing, its speech models, and
