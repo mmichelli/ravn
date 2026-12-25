@@ -1,0 +1,40 @@
+# How Ravn is put together
+
+    recording ─▶ ravn-engine (own process) ─▶ JSON lines ─▶ ravn-core ─▶ window
+                                                              └─▶ interview.ravn beside the recording
+
+| | |
+|---|---|
+| `crates/core` | the transcript, editing and undo, finding, exports, saving. No screen and no network |
+| `crates/engine` | reads the sound, tells voices apart, writes the words down; downloads the models |
+| `crates/gtk` | the Linux window, straight on the core |
+| `crates/service` | the core as a helper process, for the other two. The protocol is at the top of `main.rs` |
+| `apps/mac`, `apps/windows` | SwiftUI with AppKit's text view; WinUI 3 |
+| `site`, `web` | the website. Edit `web/build.py` and `site/style.css`, not the pages |
+
+Read the [design](docs/superpowers/specs/2026-12-25-ravn-design.md) first, and the
+[jobs](docs/product/jobs.md) it is there for. A change to a rule about saving or about what the engine
+may do starts in `spec/Ravn.tla`.
+
+## Check it
+
+    cargo test --workspace
+    python3 scripts/check-words.py                      # every text is in Norwegian too
+    spec/check.sh tla2tools.jar                         # the promises hold
+    python3 spec/mutants.py tla2tools.jar               # and the check notices when they do not
+
+See the window without having one: `scripts/drive.sh` starts the app on a screen that isn't there, types,
+clicks and takes pictures (sway, grim, wtype). `scripts/measure.sh FILE.ravn` tells how long a key takes to be seen.
+
+While working, `cargo build --profile quick` is much faster than `--release`.
+
+| Variable | |
+|---|---|
+| `RAVN_ENGINE` | another engine, such as a script that pretends |
+| `RAVN_MODELS` | where the speech models are |
+| `RAVN_DATA` | settings and earlier versions |
+| `RAVN_MEASURE` | write timings to the terminal |
+
+## Texts
+
+The English text in the code is the key. Add its translation to `crates/core/src/words/nb.json`.

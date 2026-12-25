@@ -29,8 +29,9 @@
 //!   speaker  from, to (places in the text), who               → give these turns to a speaker there is
 //!   somebody from, to, text                                   → give them to somebody by name, new or not
 //!   rename   who, text                                        → a name everywhere; one that is taken makes the two one
-//!   find     text, whole                                      → "places": [[at,len]…]
-//!   replace  text, whole, with, only? (a place)               → change…, "count"
+//!   find     text, whole, also? ["…"]                         → "places": [[at,len]…]; "also": [["Isachsen",2]…], other ways the text
+//!              spells it, to offer and send back as "also"; "time": 69.0 when a time was written (1:09): go there, to "places"[0]
+//!   replace  text, whole, with, also?, only? (a place)        → change…, "count"
 //!   doubt    at, back?                                        → "place": [at,len] | null, and a toast when there is none
 //!   check    at, on                                           → checked up to and with the turn at a place, or not from it
 //!   said     time                                             → "place": [at,len] | null: the word being said
@@ -56,9 +57,12 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 #[serde(default)]
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
-    at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, only: Option<usize>, back: bool, on: bool,
+    at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
     time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool,
 }
+
+/// What is looked for: the text, and the other ways of spelling it that were taken along.
+fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).cloned().collect() }
 
 #[derive(Clone, PartialEq, Serialize)]
 struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
@@ -288,9 +292,19 @@ impl App {
                 self.change(out, |p| { let who = p.doc.speaker_named(&r.text); Some(p.doc.set_speaker(turns, Some(who), cursor)) }, false);
             }
             "rename" => { if r.who < o.project.doc.speakers.len() { self.change(out, |p| Some(p.doc.rename_speaker(r.who, &r.text, 0)), false); } }
-            "find" => { out.insert("places".into(), json!(self.places(&find::find(&o.project.doc, &r.text, false, r.whole)))); }
+            "find" => {
+                let doc = &o.project.doc;
+                if let Some((time, place)) = find::time(&r.text).and_then(|time| doc.word_from(time).and_then(|(turn, w)| doc.span(turn, w)).map(|p| (time, p))) {
+                    out.insert("time".into(), json!(time));
+                    out.insert("places".into(), json!(self.places(&[place])));
+                    out.insert("also".into(), json!([]));
+                } else {
+                    out.insert("places".into(), json!(self.places(&find::any(doc, &spellings(&r), r.whole))));
+                    out.insert("also".into(), json!(find::alike(doc, &r.text)));
+                }
+            }
             "replace" => {
-                let mut all = find::find(&o.project.doc, &r.text, false, r.whole);
+                let mut all = find::any(&o.project.doc, &spellings(&r), r.whole);
                 if let Some(only) = r.only { let only = self.inn(only); all.retain(|p| p.0 == only) }
                 out.insert("count".into(), json!(all.len()));
                 let Some(&(first, _)) = all.first() else { return Ok(()) };
@@ -617,6 +631,16 @@ mod tests {
         w.ask(json!({ "cmd": "rename", "who": 0, "text": "Kari" }));
         assert_eq!(w.rows[0]["name"], json!("Kari"));
         assert_eq!(w.state["speakers"], json!(["Kari", "OLA"]));
+        // Two of them as one: the other keeps its number, and is nobody.
+        w.ask(json!({ "cmd": "rename", "who": 1, "text": "Kari" }));
+        assert_eq!(w.state["speakers"], json!(["Kari", null]));
+        w.ask(json!({ "cmd": "undo" }));
+        assert_eq!(w.state["speakers"], json!(["Kari", "OLA"]));
+        let time = w.ask(json!({ "cmd": "find", "text": "0:04" }));
+        assert_eq!((&time["time"], &time["places"]), (&json!(4.0), &json!([[14, 2]])));
+        let both = w.ask(json!({ "cmd": "find", "text": "på", "also": ["da"] }));
+        assert_eq!(both["places"], json!([[7, 2], [22, 2]]));
+        assert_eq!(w.ask(json!({ "cmd": "replace", "text": "på", "also": ["da"], "with": "x" }))["count"], json!(2));
     }
 
     #[test]
