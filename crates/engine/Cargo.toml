@@ -18,6 +18,12 @@ symphonia-adapter-libopus = "0.3"
 # Downloading the models, and only that.
 ureq = "3"
 sha2 = "0.10"
+# How many cores there really are.
+num_cpus = "1"
+
+# To run at a low priority.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
 tempfile = "3"

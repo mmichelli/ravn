@@ -2,9 +2,15 @@
 //! prints what it hears as lines of JSON (`ravn_core::engine::Event`).
 //!
 //!   ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]
+//!               [--so-far "0:12.0-15.5,20.1-24.0;1:…"] [--know]
 //!
-//! For trying things out, `--apart` sets how different two voices must be, and `--explain`
-//! tells on standard error how long each part took.
+//! It is read a part at a time, and what was heard before `--from` is not listened to again.  `--so-far` says
+//! where each voice, by number, spoke in it, so that they keep their numbers.  `--know` has it say what
+//! each new voice is like.
+//!
+//! For trying things out, `--apart` sets how different two voices must be, `--same` how like they must be to be
+//! one person in two parts, `--parts 600,1800` how long the first part and the others are, in seconds, and
+//! `--explain` tells on standard error how long each step took.
 //!
 //!   ravn-engine --get --models DIR [--languages no,en]
 //!
@@ -18,10 +24,12 @@
 //! opens no other file.  It ends when nobody reads what it prints.
 
 mod get;
+mod people;
 mod sound;
 mod speech;
 
-use ravn_core::{engine::{Event, Why}, Turn};
+use people::People;
+use ravn_core::{engine::{Event, Why}, voices::ENOUGH, Turn};
 use sound::RATE;
 use speech::Heard;
 use std::{collections::BTreeMap, io::Write, path::Path, sync::{mpsc, Arc, Mutex}};
@@ -48,6 +56,23 @@ fn say(e: &Event) {
     // The window is gone: so is the reason to go on.
     if serde_json::to_writer(&mut out, e).is_err() || out.write_all(b"\n").and_then(|()| out.flush()).is_err() { std::process::exit(0) }
 }
+
+/// How far the window for telling voices apart moves, in parts of itself.
+const STEP: f32 = 0.25;
+/// The same two for a recording in parts.  In ten minutes two people who sound alike are easily taken for one, and
+/// that cannot be mended; one who was taken for two is put together again by [`People`].  On two made-up hours of 7
+/// and 8 people, 92 and 90 % of the time was given to the right one, as with all of the hour at once; with the
+/// limits above it was 87 and 71 %.  The longer step is as good here, for half the work.
+const APART_IN_PARTS: f32 = 0.65;
+const STEP_IN_PARTS: f32 = 0.5;
+/// How long the parts are that a recording is read in, in seconds: a short one first, for the first words to come soon.
+const PARTS: (f64, f64) = (300.0, 600.0);
+/// What is left after a part comes along with it when it is no more than this.
+const SPARE: f64 = 300.0;
+/// The least of a voice, in seconds, that says anything of what it is like.
+const LEAST: f64 = 1.0;
+/// Going on after a stop, voices are listened to from a little before.
+const BEFORE: f64 = 20.0;
 
 /// Who says a word: the voice that has most of it, or else the nearest.
 fn who(voices: &[(f64, f64, usize)], from: f64, to: f64) -> Option<usize> {
@@ -126,43 +151,132 @@ fn run(args: &[String]) -> Result<(), Why> {
     if args[0] == "--voice" {
         let which: Vec<(f64, f64)> = arg("--at").map(|a| a.split(',').filter_map(|p| { let (a, z) = p.split_once('-')?; Some((a.parse().ok()?, z.parse().ok()?)) }).collect()).unwrap_or_default();
         let sound = sound::stretches(Path::new(args.get(1).ok_or(Why::Unreadable)?), &which)?;
-        say(&Event::Like { voices: speech::Likeness::open(models, 2).ok_or(Why::Models)?.of(&sound).map(|v| (0, v)).into_iter().collect() });
+        say(&Event::Like { voices: speech::Likeness::open(models, 2).ok_or(Why::Models)?.of(&sound, ENOUGH).map(|v| (0, v)).into_iter().collect() });
         say(&Event::Done);
         return Ok(());
     }
     let from: f64 = arg("--from").and_then(|n| n.parse().ok()).unwrap_or(0.0);
-    // Two are left for the window, so that typing is as quick as ever while this runs.
-    let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8) as i32);
+    // One core is left for the window.  This runs at a low priority besides, so two is never too many.
+    let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| num_cpus::get_physical().saturating_sub(1).clamp(2, 8) as i32);
 
-    let apart = arg("--apart").and_then(|n| n.parse().ok()).unwrap_or(APART);
     let explain = args.iter().any(|a| a == "--explain");
     let began = std::time::Instant::now();
     let took = |what: &str| if explain { eprintln!("{:7.2} s  {what}", began.elapsed().as_secs_f64()) };
 
-    let sound = sound::read(Path::new(&args[0]))?;
-    took("read");
-    say(&Event::Opened { duration: sound.len() as f64 / RATE as f64 });
-    let voices = if count == Some(1) { vec![(0.0, sound.len() as f64 / RATE as f64, 0)] } else {
-        let mut last = -1.0;
-        speech::voices(models, &sound, count, threads, apart, |done| if done - last >= 0.01 { last = done; say(&Event::Voices { done }) }).ok_or(Why::Models)?
-    };
-    took("voices told apart");
-    if args.iter().any(|a| a == "--know") {
-        let like = speech::Likeness::open(models, threads).ok_or(Why::Models)?;
-        let many = voices.iter().map(|v| v.2 + 1).max().unwrap_or(0);
-        say(&Event::Like { voices: (0..many).filter_map(|who| {
-            let of: Vec<(f64, f64)> = voices.iter().filter(|v| v.2 == who).map(|v| (v.0, v.1)).collect();
-            let place = |t: f64| ((t * RATE as f64) as usize).min(sound.len());
-            let said: Vec<f32> = ravn_core::voices::best(&of).iter().flat_map(|&(a, z)| &sound[place(a)..place(z)]).copied().collect();
-            Some((who, like.of(&said)?))
-        }).collect() });
+    let same = arg("--same").and_then(|n| n.parse().ok()).unwrap_or(people::SAME);
+    let (first, others) = arg("--parts").and_then(|p| { let (a, b) = p.split_once(',')?; Some((a.parse().ok()?, b.parse().ok()?)) }).unwrap_or(PARTS);
+    let only = args.iter().any(|a| a == "--only-voices");
+    let know = args.iter().any(|a| a == "--know");
+    let samples = |t: f64| (t.max(0.0) * RATE as f64) as usize;
+
+    let path = Path::new(&args[0]);
+    let duration = sound::length(path)?;
+    took("measured");
+    say(&Event::Opened { duration });
+    let mut reader = sound::Reader::open(path);
+    let mut people = People::new(count, same);
+    // A short recording is one part, and is listened to from the start: then the voices need not be matched.
+    let spare = SPARE.min(first);
+    let whole = duration <= first + spare;
+    let apart = arg("--apart").and_then(|n| n.parse().ok()).unwrap_or(if whole { APART } else { APART_IN_PARTS });
+    let step = arg("--step").and_then(|n| n.parse().ok()).unwrap_or(if whole { STEP } else { STEP_IN_PARTS });
+    let mut like = None;
+    if !whole {
+        let before = so_far(arg("--so-far").map_or("", String::as_str));
+        let places: Vec<(usize, usize)> = before.iter().flat_map(|(_, at)| at).map(|&(a, z)| (samples(a), samples(z))).collect();
+        let mut kept = reader.skip(samples(from - BEFORE), &places)?.into_iter();
+        if !before.is_empty() { like = Some(speech::Likeness::open(models, threads).ok_or(Why::Models)?) }
+        for (number, at) in &before {
+            let sound = kept.by_ref().take(at.len()).flatten().collect::<Vec<f32>>();
+            people.before(*number, sound.len() as f64 / RATE as f64, like.as_ref().and_then(|l| l.of(&sound, LEAST)));
+        }
+        took("found where to go on");
     }
-    // Not before now: hours of sound and the models for telling voices apart fill the memory as it is.
-    let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
-    took("models open");
-    let skip = ((from.max(0.0) * RATE as f64) as usize).min(sound.len());
-    let mut turns = Turns { voices, words: Vec::new(), speaker: None, lang: String::new(), out: Vec::new() };
-    let hands = (threads / EACH).max(1) as usize;
+    let mut speech = None;
+    let mut turns = Turns { voices: Vec::new(), words: Vec::new(), speaker: None, lang: String::new(), out: Vec::new() };
+    let mut last = String::new();
+    let mut nothing = true;
+    while let Some((at, sound)) = reader.part(samples(if nothing { first } else { others }), samples(spare))? {
+        nothing = false;
+        let begins = at as f64 / RATE as f64;
+        took(&format!("a part from {begins:.1} s, {:.1} s long", sound.len() as f64 / RATE as f64));
+        let mut voices = if count == Some(1) { vec![(0.0, sound.len() as f64 / RATE as f64, 0)] } else {
+            let mut last = -1.0;
+            speech::voices(models, &sound, count.filter(|_| whole), threads, apart, step, |done| if done - last >= 0.01 { last = done; say(&Event::Voices { done }) }).ok_or(Why::Models)?
+        };
+        took("voices told apart");
+        if count != Some(1) || know {
+            if like.is_none() && (know || !whole) { like = Some(speech::Likeness::open(models, threads).ok_or(Why::Models)?) }
+            if let Some(like) = &like {
+                let many = voices.iter().map(|v| v.2 + 1).max().unwrap_or(0);
+                // What each voice is like, from the best of what it says; and how much that is.
+                let heard: Vec<(f64, f64, Option<Vec<f32>>)> = (0..many).map(|who| {
+                    let of: Vec<(f64, f64)> = voices.iter().filter(|v| v.2 == who).map(|v| (v.0, v.1)).collect();
+                    let said: Vec<f32> = ravn_core::voices::best(&of).iter().flat_map(|&(a, z)| &sound[samples(a).min(sound.len())..samples(z).min(sound.len())]).copied().collect();
+                    (of.iter().map(|(a, z)| z - a).sum(), said.len() as f64 / RATE as f64, like.of(&said, LEAST))
+                }).collect();
+                let before = people.count();
+                let who: Vec<Option<usize>> = if whole || count == Some(1) { (0..many).map(Some).collect() } else { people.who(&heard.iter().map(|h| (h.0, h.2.clone())).collect::<Vec<_>>()) };
+                if count == Some(1) && !whole && people.count() == 0 { people.before(0, 0.0, None) }
+                if explain { for (h, w) in heard.iter().zip(&who) { eprintln!("           {:.1} s of a voice is {w:?}", h.0) } }
+                if only { eprintln!("PART {}", serde_json::json!({ "at": begins, "voices": voices, "like": heard, "who": who })) }
+                if know {
+                    let mut new: Vec<(usize, Vec<f32>)> = Vec::new();
+                    // The longest of the voices that are one person.
+                    let mut order: Vec<usize> = (0..many).collect();
+                    order.sort_by(|&a, &b| heard[b].1.total_cmp(&heard[a].1));
+                    for v in order {
+                        if let (Some(n), Some(l), true) = (who[v], &heard[v].2, heard[v].1 >= ENOUGH) { if n >= before && new.iter().all(|x| x.0 != n) { new.push((n, l.clone())) } }
+                    }
+                    new.sort_by_key(|x| x.0);
+                    if !new.is_empty() || whole { say(&Event::Like { voices: new }) }
+                }
+                voices = voices.into_iter().filter_map(|(a, z, v)| Some((a, z, who[v]?))).collect();
+            }
+        }
+        turns.voices = voices.into_iter().map(|(a, z, v)| (a + begins, z + begins, v)).collect();
+        if only { continue }
+        // Not before now: the models for telling voices apart fill the memory as it is.
+        if speech.is_none() { speech = Some(speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?); took("models open"); }
+        let speech = speech.as_ref().expect("opened just now");
+        last = write(models, speech, &sound, begins, from, threads, last, &mut turns)?;
+        took("written down");
+    }
+    if nothing { return Err(Why::NoSound) }
+    turns.close();
+    for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
+    took("transcribed");
+    say(&Event::Done);
+    Ok(())
+}
+
+/// Leave the computer to the one who is using it.  (On Windows the one who starts this says so.)
+fn stand_back() {
+    #[cfg(unix)]
+    let _ = rustix::process::nice(10);
+    // Memory the models are done with is given back, and not kept for each thread: a quarter less, as quick.
+    // The library reads this when a program starts, so it starts again, as the same process.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        use std::os::unix::process::CommandExt;
+        // Comes back only when it could not: then it goes on as it is.
+        if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args_os().skip(1)).env("MALLOC_ARENA_MAX", "1").env("MALLOC_TRIM_THRESHOLD_", "0").exec(); }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() || (args[0].starts_with("--") && !["--get", "--take", "--waves", "--voice"].contains(&args[0].as_str())) { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
+    stand_back();
+    if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
+}
+
+/// Write down what is said in a part that begins at `begins`, but not what is before `from`.  `last` is the language
+/// spoken before it; the one spoken at its end is given back.
+#[allow(clippy::too_many_arguments)]
+fn write(models: &Path, speech: &speech::Models, sound: &[f32], begins: f64, from: f64, threads: i32, last: String, turns: &mut Turns) -> Result<String, Why> {
+    let skip = (((from - begins).max(0.0) * RATE as f64) as usize).min(sound.len());
+    let hands = ((threads + 1) / EACH).max(1) as usize;
     std::thread::scope(|scope| {
         // Found in order, written down several at a time, and put together in order again.
         let (give, take) = mpsc::sync_channel::<(usize, Vec<(f64, f64)>, String)>(hands);
@@ -175,13 +289,13 @@ fn run(args: &[String]) -> Result<(), Why> {
                     let range = (from * RATE as f64) as usize..((to * RATE as f64) as usize).min(sound.len());
                     speech.write(&sound[range], &lang).into_iter().map(|(t, a, b, sure)| (t, from + a, from + b, sure)).collect()
                 });
+                let heard = heard.into_iter().map(|(t, a, b, sure)| (t, begins + a, begins + b, sure)).collect();
                 if tell.send((n, heard, lang)).is_err() { break }
             });
         }
         drop((take, tell));
-        let (speech, sound) = (&speech, &sound);
         let found = scope.spawn(move || {
-            let (mut n, mut lang) = (0, String::new());
+            let (mut n, mut lang) = (0, last);
             let seconds = |p: &speech::Piece| (p.start as f64 / RATE as f64, p.end as f64 / RATE as f64);
             let mut send = |(all, lang): (Vec<speech::Piece>, String)| { let _ = give.send((n, all.iter().map(seconds).collect(), lang)); n += 1; };
             let mut held: Option<(Vec<speech::Piece>, String)> = None;
@@ -195,10 +309,11 @@ fn run(args: &[String]) -> Result<(), Why> {
                 }
             });
             if let Some(last) = held { send(last) }
-            done
+            done.map(|()| lang)
         });
         let (mut early, mut next) = (BTreeMap::new(), 0);
         for (n, heard, lang) in told {
+            if speech.broken() { continue }
             early.insert(n, (heard, lang));
             while let Some((heard, lang)) = early.remove(&next) {
                 next += 1;
@@ -206,19 +321,18 @@ fn run(args: &[String]) -> Result<(), Why> {
                 for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
             }
         }
-        found.join().ok().flatten()
-    }).ok_or(Why::Models)?;
-    turns.close();
-    for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
-    took("transcribed");
-    say(&Event::Done);
-    Ok(())
+        let end = found.join().ok().flatten();
+        speech.rest();
+        end.filter(|_| !speech.broken())
+    }).ok_or(Why::Models)
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0].starts_with("--") && !["--get", "--take", "--waves", "--voice"].contains(&args[0].as_str())) { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
-    if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
+/// What `--so-far` says: for each voice, where it spoke.
+fn so_far(said: &str) -> Vec<(usize, Vec<(f64, f64)>)> {
+    said.split(';').filter_map(|v| {
+        let (n, at) = v.split_once(':')?;
+        Some((n.trim().parse().ok()?, at.split(',').filter_map(|p| { let (a, z) = p.split_once('-')?; Some((a.trim().parse().ok()?, z.trim().parse().ok()?)) }).collect()))
+    }).collect()
 }
 
 /// Where there is speech and no words, in seconds: at least MISSED of it in one place.
@@ -254,6 +368,13 @@ fn all_of(speech: &[(f64, f64)], mut write: impl FnMut(f64, f64) -> Vec<Heard>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_spoke_before_a_stop_is_understood() {
+        assert_eq!(so_far("0:12.0-15.5,20.1-24.0;2:1-2;1:"), [(0, vec![(12.0, 15.5), (20.1, 24.0)]), (2, vec![(1.0, 2.0)]), (1, vec![])]);
+        assert_eq!(so_far(""), []);
+        assert_eq!(so_far("nobody;0:x-y,3-4"), [(0, vec![(3.0, 4.0)])]);
+    }
 
     fn said(text: &str, from: f64) -> Vec<Heard> { text.split(' ').enumerate().map(|(i, w)| (w.to_string(), from + i as f64, from + i as f64 + 0.9, 1.0)).collect() }
     fn turns(voices: &[(f64, f64, usize)]) -> Turns { Turns { voices: voices.to_vec(), words: vec![], speaker: None, lang: String::new(), out: vec![] } }

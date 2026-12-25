@@ -1,9 +1,9 @@
 //! The models: finding speech, telling voices and languages apart, and writing down what is said.
 
 use crate::sound::RATE;
-use ravn_core::{doc::UNKNOWN, voices::ENOUGH};
+use ravn_core::doc::UNKNOWN;
 use sherpa_onnx::*;
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex}};
 
 pub const VAD: &str = "silero_vad.onnx";
 pub const VOICE: &str = "speaker.onnx";
@@ -40,11 +40,11 @@ pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Opti
 
 /// Who speaks when: start, end, and which voice, numbered as they are first heard.
 /// `count` is how many people there are, when the user has said so.
-pub fn voices(models: &Path, sound: &[f32], count: Option<usize>, threads: i32, apart: f32, mut done: impl FnMut(f64)) -> Option<Vec<(f64, f64, usize)>> {
+pub fn voices(models: &Path, sound: &[f32], count: Option<usize>, threads: i32, apart: f32, step: f32, mut done: impl FnMut(f64)) -> Option<Vec<(f64, f64, usize)>> {
     let mut config = OfflineSpeakerDiarizationConfig::default();
     config.segmentation.pyannote.model = Some(file(models, TURNS)?);
     // A quarter of a window at a time: as good as a tenth on what it was tried on, in under half the time.
-    config.segmentation.pyannote.window_shift_ratio = 0.25;
+    config.segmentation.pyannote.window_shift_ratio = step;
     config.segmentation.num_threads = threads;
     config.embedding = SpeakerEmbeddingExtractorConfig { model: Some(file(models, VOICE)?), num_threads: threads, ..Default::default() };
     config.clustering = FastClusteringConfig { num_clusters: count.map_or(-1, |n| n as i32), threshold: apart, ..Default::default() };
@@ -62,8 +62,9 @@ impl Likeness {
     pub fn open(models: &Path, threads: i32) -> Option<Likeness> {
         SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(file(models, VOICE)?), num_threads: threads, ..Default::default() }).map(Likeness)
     }
-    pub fn of(&self, sound: &[f32]) -> Option<Vec<f32>> {
-        if sound.len() < (ENOUGH * RATE as f64) as usize { return None }
+    /// Nothing when there is less sound than `least`, in seconds.
+    pub fn of(&self, sound: &[f32], least: f64) -> Option<Vec<f32>> {
+        if sound.len() < (least * RATE as f64) as usize { return None }
         let stream = self.0.create_stream()?;
         stream.accept_waveform(RATE as i32, sound);
         stream.input_finished();
@@ -102,7 +103,21 @@ fn whole_letters(tokens: &[String]) -> Vec<String> {
 /// A word as it was heard: the text, start and end in seconds from the start of the piece, how sure.
 pub type Heard = (String, f64, f64, f32);
 
-pub struct Models { main: Option<OfflineRecognizer>, norwegian: Option<OfflineRecognizer>, detector: Option<SpokenLanguageIdentification>, languages: Vec<String> }
+/// A model that writes, opened when its language is first heard: each takes most of a gigabyte.
+struct Slot { config: OfflineRecognizerConfig, open: Mutex<Option<Arc<OfflineRecognizer>>>, used: AtomicBool }
+impl Slot {
+    fn of(config: OfflineRecognizerConfig) -> Slot { Slot { config, open: Mutex::new(None), used: AtomicBool::new(false) } }
+    fn get(&self) -> Option<Arc<OfflineRecognizer>> {
+        self.used.store(true, Relaxed);
+        let mut open = self.open.lock().ok()?;
+        if open.is_none() { *open = OfflineRecognizer::create(&self.config).map(Arc::new) }
+        open.clone()
+    }
+    /// Close it when nobody has asked for it since the last time this was said.
+    fn rest(&self) { if !self.used.swap(false, Relaxed) { if let Ok(mut open) = self.open.lock() { *open = None } } }
+}
+
+pub struct Models { main: Option<Slot>, norwegian: Option<Slot>, detector: Option<SpokenLanguageIdentification>, languages: Vec<String>, broken: AtomicBool }
 
 impl Models {
     /// The models that `languages` need.  None when one of them is not here.
@@ -114,7 +129,7 @@ impl Models {
             c.model_config.num_threads = threads;
             c.model_config.provider = Some("cpu".into());
             set(&mut c, dir.join(folder))?;
-            OfflineRecognizer::create(&c)
+            Some(Slot::of(c))
         };
         let main = if others { Some(open(&|c, d| {
             c.model_config.transducer = OfflineTransducerModelConfig { encoder: Some(file(&d, "encoder.int8.onnx")?), decoder: Some(file(&d, "decoder.int8.onnx")?), joiner: Some(file(&d, "joiner.int8.onnx")?) };
@@ -136,8 +151,13 @@ impl Models {
             Some(SpokenLanguageIdentification::create(&c)?)
         } else { None };
         let languages: Vec<String> = languages.iter().map(|l| if norwegian_code(l) { "no".into() } else { l.clone() }).collect();
-        Some(Models { main, norwegian, detector, languages })
+        Some(Models { main, norwegian, detector, languages, broken: AtomicBool::new(false) })
     }
+
+    /// A part is written: a model that none of it needed is closed.
+    pub fn rest(&self) { for s in [&self.main, &self.norwegian].into_iter().flatten() { s.rest() } }
+    /// A model could not be opened.  What was written since is not to be trusted.
+    pub fn broken(&self) -> bool { self.broken.load(Relaxed) }
 
     /// The language of a piece: what it sounds like, or for a short one, that of the piece before.
     pub fn language(&self, samples: &[f32], before: &str) -> String {
@@ -154,7 +174,7 @@ impl Models {
     /// What is said in a piece in `language`.  Several may be asked for at once.
     pub fn write(&self, samples: &[f32], language: &str) -> Vec<Heard> {
         let norwegian = self.main.is_none() || (language == "no" && self.norwegian.is_some());
-        let Some(model) = (if norwegian { self.norwegian.as_ref() } else { self.main.as_ref() }) else { return Vec::new() };
+        let Some(model) = (if norwegian { self.norwegian.as_ref() } else { self.main.as_ref() }).and_then(Slot::get) else { self.broken.store(true, Relaxed); return Vec::new() };
         let stream = model.create_stream();
         // The library stops a Whisper at six tokens a second, which cuts quick Norwegian speech short.
         if norwegian { stream.set_option("max_tokens_per_second", "12") }
