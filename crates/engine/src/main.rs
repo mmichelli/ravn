@@ -157,7 +157,7 @@ fn run(args: &[String]) -> Result<(), Why> {
     }
     let from: f64 = arg("--from").and_then(|n| n.parse().ok()).unwrap_or(0.0);
     // One core is left for the window.  This runs at a low priority besides, so two is never too many.
-    let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| num_cpus::get_physical().saturating_sub(1).clamp(2, 8) as i32);
+    let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| { let cores = num_cpus::get_physical(); cores.saturating_sub(1).clamp(2, if cores > 8 { 6 } else { 4 }) as i32 });
 
     let explain = args.iter().any(|a| a == "--explain");
     let began = std::time::Instant::now();
@@ -192,7 +192,6 @@ fn run(args: &[String]) -> Result<(), Why> {
         }
         took("found where to go on");
     }
-    let mut speech = None;
     let mut turns = Turns { voices: Vec::new(), words: Vec::new(), speaker: None, lang: String::new(), out: Vec::new() };
     let mut last = String::new();
     let mut nothing = true;
@@ -236,10 +235,11 @@ fn run(args: &[String]) -> Result<(), Why> {
         }
         turns.voices = voices.into_iter().map(|(a, z, v)| (a + begins, z + begins, v)).collect();
         if only { continue }
-        // Not before now: the models for telling voices apart fill the memory as it is.
-        if speech.is_none() { speech = Some(speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?); took("models open"); }
-        let speech = speech.as_ref().expect("opened just now");
-        last = write(models, speech, &sound, begins, from, threads, last, &mut turns)?;
+        // The models for telling voices apart and those for writing are never open at once, and what a model has
+        // taken to work in it keeps until it is closed.  Opening them again takes a hundredth of the time.
+        like = None;
+        let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
+        last = write(models, &speech, &sound, begins, from, threads, last, &mut turns)?;
         took("written down");
     }
     if nothing { return Err(Why::NoSound) }
@@ -322,7 +322,6 @@ fn write(models: &Path, speech: &speech::Models, sound: &[f32], begins: f64, fro
             }
         }
         let end = found.join().ok().flatten();
-        speech.rest();
         end.filter(|_| !speech.broken())
     }).ok_or(Why::Models)
 }

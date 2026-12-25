@@ -104,17 +104,14 @@ fn whole_letters(tokens: &[String]) -> Vec<String> {
 pub type Heard = (String, f64, f64, f32);
 
 /// A model that writes, opened when its language is first heard: each takes most of a gigabyte.
-struct Slot { config: OfflineRecognizerConfig, open: Mutex<Option<Arc<OfflineRecognizer>>>, used: AtomicBool }
+struct Slot { config: OfflineRecognizerConfig, open: Mutex<Option<Arc<OfflineRecognizer>>> }
 impl Slot {
-    fn of(config: OfflineRecognizerConfig) -> Slot { Slot { config, open: Mutex::new(None), used: AtomicBool::new(false) } }
+    fn of(config: OfflineRecognizerConfig) -> Slot { Slot { config, open: Mutex::new(None) } }
     fn get(&self) -> Option<Arc<OfflineRecognizer>> {
-        self.used.store(true, Relaxed);
         let mut open = self.open.lock().ok()?;
         if open.is_none() { *open = OfflineRecognizer::create(&self.config).map(Arc::new) }
         open.clone()
     }
-    /// Close it when nobody has asked for it since the last time this was said.
-    fn rest(&self) { if !self.used.swap(false, Relaxed) { if let Ok(mut open) = self.open.lock() { *open = None } } }
 }
 
 pub struct Models { main: Option<Slot>, norwegian: Option<Slot>, detector: Option<SpokenLanguageIdentification>, languages: Vec<String>, broken: AtomicBool }
@@ -154,8 +151,6 @@ impl Models {
         Some(Models { main, norwegian, detector, languages, broken: AtomicBool::new(false) })
     }
 
-    /// A part is written: a model that none of it needed is closed.
-    pub fn rest(&self) { for s in [&self.main, &self.norwegian].into_iter().flatten() { s.rest() } }
     /// A model could not be opened.  What was written since is not to be trusted.
     pub fn broken(&self) -> bool { self.broken.load(Relaxed) }
 
