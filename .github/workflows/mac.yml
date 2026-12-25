@@ -25,7 +25,8 @@ jobs:
             target/Ravn.dmg
             mac-*.png
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        # Not before somebody has used it on a real machine: then set this variable of the repository to "yes".
+        if: startsWith(github.ref, 'refs/tags/v') && vars.MAC_READY == 'yes'
         uses: softprops/action-gh-release@v2
         with:
           files: target/Ravn.dmg
