@@ -14,7 +14,7 @@ ROOT = os.path.join(HERE, "..", "site")
 SITE = "https://ravn.michelli.no"
 SOURCE = "https://github.com/mmichelli/ravn"
 RELEASES = SOURCE + "/releases/latest"
-V = "2"  # bump when style.css or a picture changes, so browsers fetch them again
+V = "3"  # bump when style.css or a picture changes, so browsers fetch them again
 
 SLUG = {"en": {"home": "", "guide": "guide/", "private": "privacy/", "download": "download/"},
         "nb": {"home": "no/", "guide": "no/veiledning/", "private": "no/personvern/", "download": "no/last-ned/"}}
@@ -128,8 +128,8 @@ def shot(lang, name, alt, eager=False):
         return f"/img/app/{window}-{ending}-{look}.webp?v={V}"
 
     loading = "" if eager else ' loading="lazy"'
-    return (f'<figure class="shot"><picture><source srcset="{src(name + "-narrow", "dark")}" media="{phone} and {dark}" width="960" height="1360">'
-            f'<source srcset="{src(name + "-narrow", "light")}" media="{phone}" width="960" height="1360">'
+    return (f'<figure class="shot"><picture><source srcset="{src(name + "-narrow", "dark")}" media="{phone} and {dark}" width="1260" height="1780">'
+            f'<source srcset="{src(name + "-narrow", "light")}" media="{phone}" width="1260" height="1780">'
             f'<source srcset="{src(name, "dark")}" media="{dark}">'
             f'<img src="{src(name, "light")}" alt="{alt}" width="2080" height="1400"{loading}></picture></figure>')
 
@@ -168,8 +168,13 @@ def alts(lang):
         "play": t("Ravn with an interview open: times and names in the margin, the text beside them, and the word being said marked while the sound plays. Words the model was unsure of are underlined.",
                   "Ravn med et intervju åpent: tid og navn i margen, teksten ved siden av, og ordet som blir sagt, markert mens lyden går."),
         "replace": t("Find and replace in Ravn: “Fennay” is found in two places and is about to become “Finnay”. Below the search it says that the text also has “Fenney”, once.", "Finn og erstatt i Ravn: «Grindøya» finnes to steder og skal bli «Grinnøya». Under søket står det at teksten også har «Grindøia», én gang."),
-        "import": t("A transcript just brought into Ravn. A line above the text says that it has no times yet and that Ravn can find them in the recording, with a button: Find them.", "En utskrift som nettopp er hentet inn i Ravn. Over teksten står det at den ikke har noen tider ennå, og at Ravn kan finne dem i opptaket, med knappen Finn dem."),
-        "export": t("The export asks where the text is going: Word, subtitles, NVivo, MAXQDA, ATLAS.ti, plain text or Markdown.", "Eksporten spør hvor teksten skal: Word, undertekster, NVivo, MAXQDA, ATLAS.ti, ren tekst eller Markdown."),
+        "import": t("A transcript just brought into Ravn. It has names, but no times yet, and there is a button: Auto-sync.", "En utskrift som nettopp er hentet inn i Ravn. Den har navn, men ingen tider ennå, og en knapp: Synkroniser alt."),
+        "film": t("An interview with a film: the text on one side, a drawn mail boat on the other, with the subtitle of what is being said on the picture.", "Et intervju med film: teksten på den ene siden, en tegnet postbåt på den andre, med underteksten til det som blir sagt, på bildet."),
+        "timing": t("The buttons for the times: Sync, one second or a tenth earlier or later, and Auto-sync.", "Knappene for tidene: Synkroniser, ett sekund eller et tidels sekund fram eller tilbake, og Synkroniser alt."),
+        "style": t("A transcript with one phrase in yellow, one in bold and a sentence in italics. The sentence is selected, and the buttons for styling are over the player.", "En utskrift med noen ord i gult, noen i fet skrift og en setning i kursiv. Setningen er markert, og knappene for formatering ligger over avspilleren."),
+        "who": t("A click on “Ellen” in the margin shows the speakers, the name, and a switch: Remember this voice. It is off.", "Et klikk på «Ingrid» i margen viser talerne, navnet og en bryter: Husk denne stemmen. Den er av."),
+        "palette": t("All commands: “subt” is typed, and below are the commands for subtitles, each with its key.", "Alle kommandoer: «undert» er skrevet, og under står kommandoene for undertekster, hver med sin tast."),
+        "export": t("The export: Word, subtitles, NVivo, MAXQDA, ATLAS.ti, plain text or Markdown.", "Eksporten: Word, undertekster, NVivo, MAXQDA, ATLAS.ti, ren tekst eller Markdown."),
     }
 
 
@@ -197,7 +202,7 @@ def home(lang):
 <section class="split">
   <h2>{t("Your hands stay on the keyboard", "Hendene blir på tastaturet")}</h2>
   {facts([
-    (t("The sound shows you the place", "Lyden viser deg stedet"), t("The word being said is marked. Hold <kbd>Ctrl</kbd> and click any word to hear it from there.", "Ordet som blir sagt, er markert. Hold <kbd>Ctrl</kbd> og klikk på et ord for å høre det derfra.")),
+    (t("The sound shows you the place", "Lyden viser deg stedet"), t("The word being said is marked. <kbd>Ctrl</kbd>+<kbd>J</kbd> plays from the cursor, and a click on a sentence takes the recording there.", "Ordet som blir sagt, er markert. <kbd>Ctrl</kbd>+<kbd>J</kbd> spiller av fra markøren, og et klikk på en setning tar opptaket dit.")),
     (t("Typing doesn't stop it", "Lyden går mens du skriver"), t("Correct a word and the sound carries on. The text stays where you are typing.", "Rett et ord, og lyden fortsetter. Teksten blir stående der du skriver.")),
     (t("Tab stops, and steps back", "Tab stopper og går litt tilbake"), t("Press it again and you hear the last second and a half once more, so you find the thread at once.", "Trykk en gang til, så får du det siste halvannet sekundet om igjen og finner tråden med en gang.")),
     (t("You see how far you have come", "Du ser hvor langt du er kommet"), t("Mark the text as checked as you go. Close Ravn, and next time it opens where you were.", "Merk teksten som rettet etter hvert. Lukk Ravn, og neste gang åpner den der du var.")),
@@ -205,13 +210,13 @@ def home(lang):
 </section>
 
 <section class="band night">
-  <div class="inside">
-    <h2>{t("Hour three types like minute one.", "Du skriver like lett i tredje time.")}</h2>
-    <dl class="numbers">
-      <div><dt>{t("to open ten hours of transcript", "for å åpne ti timer med utskrift")}</dt><dd>{t("About 0.1 s", "Rundt 0,1 s")}</dd></div>
-      <div><dt>{t("before a letter is on the screen, in ten hours of text", "før en bokstav er på skjermen, i ti timer med tekst")}</dt><dd>{t("50 ms at most", "Høyst 50 ms")}</dd></div>
-    </dl>
-    <p class="fine">{t("Measured in the Linux app.", "Målt i Linux-appen.")}</p>
+  <div class="inside entry">
+    <div>
+      <h2>{t("I need to see the picture too.", "Jeg må se bildet også.")}</h2>
+      <p>{t("Click the sentence, and the video goes there. The subtitle is on the picture. Drag it where you want it.", "Klikk på setningen, så går videoen dit. Underteksten står på bildet. Dra den dit du vil ha den.")}</p>
+      {more(lang, "guide", t("Video and subtitles", "Video og undertekster"), "#video")}
+    </div>
+    {shot(lang, "film", alt["film"])}
   </div>
 </section>
 
@@ -227,10 +232,19 @@ def home(lang):
 <section class="split">
   <h2>{t("I already have a transcript.", "Jeg har en utskrift fra før.")}</h2>
   <div class="prose">
-    <p>{t("Open it with its recording, and go on in Ravn. It can be a Word file, plain text, Markdown, subtitles or Whisper's JSON.", "Åpne den sammen med opptaket, og fortsett i Ravn. Det kan være en Word-fil, ren tekst, Markdown, undertekster eller JSON fra Whisper.")}</p>
-    <p>{t("If the text has no times, Ravn can listen through the recording and find when each word was said. It doesn't change a letter.", "Har teksten ingen tider, kan Ravn lytte gjennom opptaket og finne når hvert ord ble sagt. Den endrer ikke en bokstav.")}</p>
+    <p>{t("Word, plain text, Markdown, subtitles or Whisper's JSON: open it with its recording, and go on in Ravn.", "Word, ren tekst, Markdown, undertekster eller JSON fra Whisper: Åpne den sammen med opptaket, og fortsett i Ravn.")}</p>
+    <p>{t("No times in it, or the wrong ones? Ravn listens and finds when each word is said, without changing a letter.", "Mangler den tider, eller er de feil? Ravn lytter og finner når hvert ord blir sagt, uten å endre en bokstav.")}</p>
     {more(lang, "guide", t("Bring a transcript", "Ta med en utskrift"), "#import")}
   </div>
+</section>
+
+<section class="entry">
+  <div>
+    <h2>{t("That one I want to quote.", "Det der vil jeg sitere.")}</h2>
+    <p>{t("Highlight it, and it is highlighted in Word too.", "Marker det, så er det markert i Word også.")}</p>
+    {more(lang, "guide", t("Bold, italic and colours", "Fet, kursiv og farger"), "#style")}
+  </div>
+  {shot(lang, "style", alt["style"])}
 </section>
 
 <section class="band lichen">
@@ -270,6 +284,7 @@ def guide(lang):
     enter, back = "Enter", t("Backspace", "Rettetasten")
     keys = [
         (t("Play and stop", "Spill av og stopp"), k("Tab") + t(" or ", " eller ") + k("Ctrl", t("Space", "Mellomrom"))),
+        (t("Go to a sentence", "Gå til en setning"), t("Click", "Klikk")),
         (t("Play from the cursor", "Spill av fra markøren"), k("Ctrl", "J")),
         (t("Play from a word", "Spill av fra et ord"), k("Ctrl") + t(" and click", " og klikk")),
         (t("Five seconds back, or on", "Fem sekunder tilbake eller fram"), k("Alt", "←") + " " + k("Alt", "→")),
@@ -282,9 +297,16 @@ def guide(lang):
         (t("The first turn that is not checked", "Første replikk som ikke er rettet"), k("F7")),
         (t("Find a word or a time", "Finn et ord eller et tidspunkt"), k("Ctrl", "F")),
         (t("Find and replace", "Finn og erstatt"), k("Ctrl", "H")),
+        (t("Bold, italic, underline", "Fet, kursiv, understreket"), k("Ctrl", "B") + " " + k("Ctrl", "I") + " " + k("Ctrl", "U")),
+        (t("Highlight yellow", "Marker med gult"), k("Ctrl", "Shift", "H")),
+        (t("Larger or smaller text", "Større eller mindre tekst"), k("Ctrl", "+") + " " + k("Ctrl", "−")),
+        (t("Timing", "Tider"), k("Ctrl", "T")),
+        (t("Show or hide the video", "Vis eller skjul videoen"), k("F9")),
+        (t("Show or hide subtitles", "Vis eller skjul undertekster"), k("Shift", "F9")),
         (t("Undo, or redo", "Angre eller gjør&nbsp;om"), k("Ctrl", "Z") + " " + k("Ctrl", "Shift", "Z")),
         (t("Copy with name and time", "Kopier med navn og tid"), k("Ctrl", "Shift", "C")),
         (t("Export", "Eksporter"), k("Ctrl", "E")),
+        (t("All commands", "Alle kommandoer"), k("Ctrl", "Shift", "P")),
     ]
     exports = [
         ("Word", ".docx", t("Name and time above each turn.", "Navn og tid over hver replikk.")),
@@ -305,16 +327,27 @@ def guide(lang):
     (t("Start before it is done", "Begynn før den er ferdig"), t("The text comes in from the beginning, and you can correct it while the rest is being written. Ravn never changes a word you have typed.", "Teksten kommer fra begynnelsen av, og du kan rette mens resten blir skrevet. Ravn endrer aldri et ord du har skrevet.")),
 ])}
 {part("import", t("Or bring a transcript", "Eller ta med en utskrift"), [
-    (t("Open what you have", "Åpne det du har"), t("Word (.docx), plain text, Markdown, SRT, VTT or Whisper's JSON. Drop it on the window, or choose <b>Import a transcript…</b> Ravn makes a transcript of its own, and your file stays as it was.", "Word (.docx), ren tekst, Markdown, SRT, VTT eller JSON fra Whisper. Slipp filen på vinduet, eller velg <b>Importer en utskrift …</b> Ravn lager sin egen utskrift, og filen din blir som den var.")),
+    (t("Open what you have", "Åpne det du har"), t("Word (.docx), plain text, Markdown, SRT, VTT or Whisper's JSON. Drop it on the window, or choose <b>Import a transcript…</b> Your file stays as it was.", "Word (.docx), ren tekst, Markdown, SRT, VTT eller JSON fra Whisper. Slipp filen på vinduet, eller velg <b>Importer en utskrift …</b> Filen din blir som den var.")),
     (t("Keep the recording beside it", "Ha opptaket ved siden av"), t("With the same name in the same folder, it comes along by itself. If not, Ravn asks where it is.", "Har det samme navn og ligger i samme mappe, blir det med av seg selv. Hvis ikke spør Ravn hvor det er.")),
-    (t("Find the time of each word", "Finn tiden for hvert ord"), t("Without times, the sound cannot follow the text. Ravn offers to find them by listening through the recording, which takes as long as transcribing it. It changes no letter. If too little of the text fits the recording, it says so and changes nothing.", "Uten tider kan ikke lyden følge teksten. Ravn tilbyr seg å finne dem ved å lytte gjennom opptaket, og det tar like lang tid som å skrive det ut. Ingen bokstav endres. Passer for lite av teksten med opptaket, sier den fra og endrer ingenting.")),
+    (t("A text without times", "En tekst uten tider"), t("Press <b>Auto-sync</b>. Ravn listens and gives each word its time. It takes as long as transcribing, and changes no letter.", "Trykk <b>Synkroniser alt</b>. Ravn lytter og gir hvert ord sin tid. Det tar like lang tid som å transkribere, og endrer ingen bokstav.")),
 ], shot(lang, "import", alt["import"]))}
 {part("listen", t("Listen and correct", "Lytt og rett"), [
-    (t("Play from any word", "Spill av fra et hvilket som helst ord"), t(f"Hold {k('Ctrl')} and click it. {k('Tab')} stops and starts, and steps a second and a half back when it stops. You can change how far in Settings.", f"Hold {k('Ctrl')} og klikk på det. {k('Tab')} stopper og starter, og går halvannet sekund tilbake når den stopper. Hvor langt velger du i Innstillinger.")),
-    (t("The text follows, until you type", "Teksten følger med til du skriver"), t("Then it stays with you while the sound goes on. <b>Back to the sound</b> takes you to the word being said.", "Da blir den hos deg mens lyden går videre. <b>Tilbake til lyden</b> tar deg til ordet som blir sagt.")),
+    (t("Click a sentence", "Klikk på en setning"), t(f"The recording goes there. Hold {k('Ctrl')} and click a word to play from that word.", f"Opptaket går dit. Hold {k('Ctrl')} og klikk på et ord for å spille av fra ordet.")),
+    (t("Tab plays and stops", "Tab spiller av og stopper"), t("Each time it stops, it steps back a second and a half. How far is up to you, in Settings.", "Hver gang den stopper, går den halvannet sekund tilbake. Hvor langt bestemmer du i Innstillinger.")),
+    (t("Type while it plays", "Skriv mens lyden går"), t("The text stays with you while the sound goes on. <b>Back to the sound</b> takes you to the word being said.", "Teksten blir hos deg mens lyden går videre. <b>Tilbake til lyden</b> tar deg til ordet som blir sagt.")),
     (t("A hard passage", "Et vanskelig sted"), t(f"Slow down to half speed with {k('Alt', '−')}, or go five seconds back with {k('Alt', '←')}. Through the easy parts you can go up to double.", f"Senk farten til det halve med {k('Alt', '−')}, eller gå fem sekunder tilbake med {k('Alt', '←')}. Der det går lett, kan du doble farten.")),
-    (t("Go to a time", "Gå til et tidspunkt"), t(f"Write 1:09 in {k('Ctrl', 'F')} and you are there. The small strip in the player shows the pauses, and you can click or drag in it to go there.", f"Skriv 1:09 i {k('Ctrl', 'F')} så er du der. Den lille stripen i avspilleren viser pausene, og du kan klikke eller dra i den for å gå dit.")),
+    (t("Go to a time", "Gå til et tidspunkt"), t(f"Write 1:09 in {k('Ctrl', 'F')} and you are there. Or drag the sound waves in the player.", f"Skriv 1:09 i {k('Ctrl', 'F')} så er du der. Eller dra i lydbølgene i avspilleren.")),
 ], shot(lang, "play", alt["play"], eager=True))}
+{part("video", t("Video and subtitles", "Video og undertekster"), [
+    (t("The picture goes where you click", "Bildet går dit du klikker"), t(f"The video is beside the text, or above it in a narrow window. {k('F9')} hides it.", f"Videoen står ved siden av teksten, eller over den i et smalt vindu. {k('F9')} skjuler den.")),
+    (t("Move a subtitle", "Flytt en undertekst"), t("Drag it to one of nine places. Select several turns to move them together. SRT and VTT files keep the place.", "Dra den til en av ni plasser. Marker flere replikker for å flytte dem sammen. SRT- og VTT-filene beholder plassen.")),
+    (t("Only the picture", "Bare bildet"), t(f"{k('Shift', 'F9')} hides the subtitles.", f"{k('Shift', 'F9')} skjuler undertekstene.")),
+], shot(lang, "film", alt["film"]))}
+{part("timing", t("When the times are off", "Når tidene er feil"), [
+    (t("A little early or late", "Litt for tidlig eller sent"), t(f"{k('Ctrl', 'T')} moves the times by 0.1 or 1 second: all of them, or the turns you have selected.", f"{k('Ctrl', 'T')} flytter tidene 0,1 eller 1 sekund: alle sammen, eller replikkene du har markert.")),
+    (t("Sync", "Synkroniser"), t("Stop where you hear a word, click the word, and press <b>Sync</b>. If the times drift apart later on, do it once more near the end.", "Stopp der du hører et ord, klikk på ordet, og trykk <b>Synkroniser</b>. Glir tidene fra hverandre lenger ute, gjør du det én gang til mot slutten.")),
+    (t("Auto-sync", "Synkroniser alt"), t("Ravn listens and gives each word its time again, also when something is cut out of the middle.", "Ravn lytter og gir hvert ord tid på nytt, også når noe er klippet bort midt i.")),
+], shot(lang, "timing", alt["timing"]))}
 {part("doubt", t("Words the model was unsure of", "Ord modellen var usikker på"), [
     (t("A line under the word", "En strek under ordet"), t(f"In English and other European languages, words the model was unsure of are underlined. {k('F8')} goes to the next one.", f"På engelsk og andre europeiske språk får ord modellen var usikker på, en strek under seg. {k('F8')} går til det neste.")),
     (t("Not in Norwegian", "Ikke på norsk"), t("The Norwegian model does not say which words it is unsure of, so nothing is marked there.", "Den norske modellen sier ikke fra om hvilke ord den er usikker på. I norsk tekst er derfor ingenting merket.")),
@@ -326,10 +359,16 @@ def guide(lang):
     (t("Per, but not person", "Per, men ikke person"), t("<b>Whole words</b> leaves longer words with the same letters alone.", "<b>Hele ord</b> lar lengre ord med de samme bokstavene være i fred.")),
 ], shot(lang, "replace", alt["replace"]))}
 {part("speakers", t("Who said it", "Hvem som sa det"), [
-    (t("Give them names", "Gi dem navn"), t("Ravn tells the voices apart and numbers them. Click a number in the margin and write the name: it changes everywhere, and in every export.", "Ravn skiller stemmene og gir dem nummer. Klikk på nummeret i margen og skriv navnet, så endres det overalt og i alle eksporter.")),
+    (t("Give them names", "Gi dem navn"), t("Ravn tells the voices apart and numbers them. Click one in the margin and write the name: it changes everywhere, and in every export.", "Ravn skiller stemmene og gir dem nummer. Klikk på en av dem i margen og skriv navnet, så endres det overalt og i alle eksporter.")),
     (t("When it cut in the wrong place", "Når den har delt på feil sted"), t(f"Press {k(enter)} where the other person starts, and {k('Ctrl', '2')} to give the rest to speaker 2.", f"Trykk {k(enter)} der den andre begynner, og {k('Ctrl', '2')} for å gi resten til taler 2.")),
     (t("Two speakers who are one", "To talere som er samme person"), t("Give both the same name, and they become one.", "Gi begge samme navn, så blir de til én.")),
-])}
+    (t("The same person next time", "Samme person neste gang"), t(f'Turn on <b>Remember this voice</b> under the name, and Ravn fills it in when it hears that voice in a later recording. If it is in doubt, the number stays. It is off until you turn it on. Ask the person first. <a href="{url(lang, "private")}#voices">What is kept</a>', f'Slå på <b>Husk denne stemmen</b> under navnet, så fyller Ravn det inn når den hører stemmen i et senere opptak. Er den i tvil, blir nummeret stående. Det er av til du slår det på. Spør personen først. <a href="{url(lang, "private")}#voices">Hva som lagres</a>')),
+], shot(lang, "who", alt["who"]))}
+{part("style", t("Bold, italic and colours", "Fet, kursiv og farger"), [
+    (t("Words or whole turns", "Ord eller hele replikker"), t(f"Select them, and the buttons appear. Or use {k('Ctrl', 'B')}, {k('Ctrl', 'I')}, {k('Ctrl', 'U')}, and {k('Ctrl', 'Shift', 'H')} for yellow.", f"Marker dem, så kommer knappene fram. Eller bruk {k('Ctrl', 'B')}, {k('Ctrl', 'I')}, {k('Ctrl', 'U')}, og {k('Ctrl', 'Shift', 'H')} for gult.")),
+    (t("The whole text", "Hele teksten"), t("<b>Aa</b> in the player has the font, the size and the line spacing.", "<b>Aa</b> i avspilleren har skrift, størrelse og linjeavstand.")),
+    (t("In the export", "I eksporten"), t("Word, NVivo, MAXQDA and Markdown files keep them, and Word the font and size too. Subtitles keep bold, italic and underline. Plain text keeps none.", "Filer til Word, NVivo, MAXQDA og Markdown får dem med, og Word også skrift og størrelse. Undertekster får med fet, kursiv og understreket. Ren tekst får ingenting.")),
+], shot(lang, "style", alt["style"]))}
 {part("later", t("Stop, and carry on another day", "Stopp, og fortsett en annen dag"), [
     (t("It saves by itself", "Den lagrer av seg selv"), t("The text is in a file of its own beside the recording. The recording is never changed.", "Teksten ligger i en egen fil ved siden av opptaket. Selve opptaket blir aldri endret.")),
     (t("Checked to here", "Rettet hit"), t(f"{k('Ctrl', enter)} marks everything above the cursor as checked, with a line in the margin. {k('F7')} takes you to the first turn that isn't.", f"{k('Ctrl', enter)} merker alt over markøren som rettet, med en strek i margen. {k('F7')} tar deg til den første replikken som ikke er det.")),
@@ -337,11 +376,15 @@ def guide(lang):
 ])}
 <section class="step" id="export">
   <h2>{t("Hand it on", "Lever det videre")}</h2>
-  <div class="does"><div><h3>{t("Say where it is going", "Si hvor teksten skal")}</h3><p>{t(f"{k('Ctrl', 'E')} asks which program the text is for, and lays it out for that one.", f"{k('Ctrl', 'E')} spør hvilket program teksten skal til, og setter den opp for det.")}</p></div>
+  <div class="does"><div><h3>{t("Say where it is going", "Si hvor teksten skal")}</h3><p>{t(f"{k('Ctrl', 'E')} lays the text out for the program you choose.", f"{k('Ctrl', 'E')} setter opp teksten for programmet du velger.")}</p></div>
   <div><h3>{t("Laid out for, not tested in", "Satt opp for, ikke prøvd i")}</h3><p>{t("The layouts for NVivo, MAXQDA and ATLAS.ti follow those programs' own instructions. We have not yet tried them in the programs themselves, so try a short file first.", "Oppsettene for NVivo, MAXQDA og ATLAS.ti følger veiledningene til programmene. Vi har ikke prøvd dem i selve programmene ennå, så prøv med en kort fil først.")}</p></div>
   <div><h3>{t("Just one quote", "Bare ett sitat")}</h3><p>{t(f"Select it and press {k('Ctrl', 'Shift', 'C')}. The name and the time come with it.", f"Marker det og trykk {k('Ctrl', 'Shift', 'C')}. Navnet og tiden blir med.")}</p></div></div>
   <ul class="exports">{"".join(f"<li><h3>{a}</h3><code>{b}</code><p>{c}</p></li>" for a, b, c in exports)}</ul>
 </section>
+{part("commands", t("Every command in one list", "Alle kommandoer i én liste"), [
+    (t("Type a word of it", "Skriv et ord av den"), t(f"{k('Ctrl', 'Shift', 'P')} finds everything Ravn can do, and shows the key.", f"{k('Ctrl', 'Shift', 'P')} finner alt Ravn kan gjøre, og viser tasten.")),
+    (t("Choose your own keys", "Velg dine egne taster"), t("<b>Edit shortcuts</b> opens the file with your keys. It is written as in VS Code.", "<b>Rediger snarveier</b> åpner filen med tastene dine. Den skrives som i VS Code.")),
+], shot(lang, "palette", alt["palette"]))}
 <section class="step wordy" id="keys">
   <h2>{t("The keys", "Tastene")}</h2>
   <div><dl class="keys">{"".join(f"<div><dt>{a}</dt><dd>{b}</dd></div>" for a, b in keys)}</dl>
@@ -367,7 +410,8 @@ def private(lang):
   {rows([
     (t("Beside the recording", "Ved siden av opptaket"), t("The transcript, as a file that ends in <code>.ravn</code>. What you export goes where you choose.", "Utskriften, som en fil som slutter på <code>.ravn</code>. Det du eksporterer, havner der du velger.")),
     (t("Among Ravn's own files", "Blant Ravns egne filer"), t("Earlier versions of your transcripts, a list of the files you opened last, and the speech models. Settings shows where. On Linux it is <code>~/.local/share/ravn</code>.", "Tidligere versjoner av utskriftene, en liste over filene du åpnet sist, og talemodellene. Innstillinger viser hvor. På Linux er det <code>~/.local/share/ravn</code>.")),
-    (t("When the project ends", "Når prosjektet er slutt"), t("Delete the recording, the <code>.ravn</code> file, what you exported, and the folder <code>versions</code> among Ravn's own files. Remember your backups.", "Slett opptaket, <code>.ravn</code>-filen, det du har eksportert, og mappen <code>versions</code> blant Ravns egne filer. Husk sikkerhetskopiene.")),
+    (t('<span id="voices">Voices</span>', '<span id="voices">Stemmer</span>'), t("Only of people you have turned on <b>Remember this voice</b> for: the name, and numbers that say what the voice is like, not sound. They can identify a person, so ask first. They are among Ravn's own files, never in a transcript or an export. <b>Forget</b> in Settings removes them.", "Bare for dem du har slått på <b>Husk denne stemmen</b> for: navnet, og tall som beskriver stemmen, ikke lyd. De kan identifisere en person, så spør først. De ligger blant Ravns egne filer, aldri i en utskrift eller en eksport. <b>Glem</b> i Innstillinger fjerner dem.")),
+    (t("When the project ends", "Når prosjektet er slutt"), t("Delete the recording, the <code>.ravn</code> file, what you exported, and the folder <code>versions</code> among Ravn's own files. Forget the voices you no longer need. Remember your backups.", "Slett opptaket, <code>.ravn</code>-filen, det du har eksportert, og mappen <code>versions</code> blant Ravns egne filer. Glem stemmene du ikke trenger lenger. Husk sikkerhetskopiene.")),
   ])}
 </section>
 <section class="split">

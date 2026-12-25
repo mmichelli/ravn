@@ -9,7 +9,7 @@
 :root {
   --stone: #F5F5F2; --paper: #FFFFFF; --mist: #E9E8EC;
   --ink: #1E1A2B; --muted: #5F5B6E; --line: #DDDBE2;
-  --night: #241F38; --on-night: #F3F1F8; --night-muted: #BDB6D2;
+  --night: #241F38; --on-night: #F3F1F8;
   --heather: #8A3F74; --heather-wash: #F3E4EE;
   --lichen: #DFE4CC; --lichen-ink: #2A2E1C; --bg-lichen: url(img/bg-lichen.svg);
   --display: "Space Grotesk", system-ui, sans-serif;
@@ -108,12 +108,10 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 /* Bands across the page.  The scenery is along the bottom, and the words stand on plain sky. */
 .band, .get-it { margin-inline: calc(50% - 50vw); padding-inline: calc(50vw - 50%); }
 .night, .get-it { background: var(--night) url(img/bg-fell.svg) center bottom / var(--scenery) no-repeat; color: var(--on-night); }
-.night { padding-block: clamp(4rem, 7vw, 6rem) clamp(8rem, 15vw, 14rem); margin-block: 2rem; }
-.night .fine { color: var(--night-muted); margin: 2rem 0 0; }
-.numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 2rem 4rem; margin-top: 2.5rem; }
-.numbers div { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: .7rem; }
-.numbers dd { font: 700 clamp(2.4rem, 5vw, 4rem)/1 var(--display); letter-spacing: -.04em; }
-.numbers dt { color: var(--night-muted); max-width: 20rem; }
+.night { padding-block: clamp(3.5rem, 6vw, 5rem) clamp(7rem, 13vw, 12rem); margin-block: 2rem; }
+.night .entry { padding-block: 0; }
+.night a { color: inherit; }
+.night a:focus-visible { outline-color: var(--on-night); }
 .lichen { background: var(--lichen) var(--bg-lichen) center bottom / var(--scenery) no-repeat; color: var(--lichen-ink); padding-bottom: clamp(3rem, 6vw, 6rem); }
 .lichen a { color: inherit; }
 .get-it { text-align: center; padding-block: clamp(4.5rem, 9vw, 8rem) clamp(9rem, 16vw, 15rem); margin-top: clamp(2.5rem, 5vw, 4.5rem); }
