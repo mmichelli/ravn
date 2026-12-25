@@ -1,10 +1,12 @@
 // A window without a screen: it types faster than the core answers, while the engine adds lines at the
 // end, and must end up with the text the core has.
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ravn;
 
+var (trail, runs) = (new string[251], 0);
 var service = Path.GetFullPath(args.Length > 0 ? args[0] : "target/debug/ravn-service");
 var dir = Directory.CreateTempSubdirectory("ravn-check-").FullName;
 try
@@ -15,6 +17,7 @@ try
     ThePartStaysWhereItIs();
     WhatWasNotSavedIsToldAgain();
     WhatIsSelectedMeanwhileStaysSelected();
+    TypedAndThenElsewhere();
     foreach (var seed in Enumerable.Range(1, 12)) FastTypingEndsRight(seed, engine: false);
     // Much more than the box holds.
     foreach (var seed in Enumerable.Range(101, 12)) FastTypingEndsRight(seed, engine: false, turns: 500);
@@ -25,6 +28,11 @@ try
     WavesAreDrawnAsTheyAre();
     WhatMovesWithTheSoundIsSteady();
     KeysDoWhatTheListSays();
+    UpAndDownGoByTheRows();
+    VimsKeysAreTakenInOrder();
+    TheEdgesOfTheText();
+    foreach (var keys in new[] { "vscode", "vim", "emacs" })
+        foreach (var seed in Enumerable.Range(1, 12)) KeysFasterThanTheAnswers(keys, seed, turns: seed % 3 == 0 ? 400 : 6);
     ASubtitleIsReadAndPlaced();
     TheWindowsNewQuestionsAreAnswered();
     if (!OperatingSystem.IsWindows()) ATextFromElsewhereGetsItsTimes();
@@ -109,7 +117,7 @@ void WhatWasNotSavedIsToldAgain()
     now = now.Insert(0, "and this: ");   // the box has it, and it was not looked at yet
     var told = sheet.Regained(saved, now, 10)!;
     Must(told.On(saved) == mine, "all that was on screen");
-    sheet.Answered(told with { Cursor = told.At }, now, 10);
+    sheet.Answered(told with { Cursor = told.At }, now, (sheet.From + 10, sheet.From + 10), (sheet.From + 10, sheet.From + 10));
     Must(sheet.Whole.Text(0, sheet.Whole.Length) == told.On(saved) && sheet.Agrees && sheet.Settled, "and the box has it");
     Must(sheet.Regained(told.On(saved), sheet.Shown, 0) is null, "nothing to tell");
 }
@@ -275,6 +283,194 @@ void WhatIsSelectedMeanwhileStaysSelected()
     far.End();
 }
 
+/// Enter, more letters before its answer, and then a click somewhere else: the letters belong behind the line break, and the cursor
+/// where the click was.
+void TypedAndThenElsewhere()
+{
+    foreach (var turns in new[] { 3, 500 })
+        foreach (var after in new[] { true, false })
+        {
+            var w = new Box(service);
+            w.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data") });
+            w.Now("open", new JsonObject { ["path"] = Seeded($"elsewhere{turns}{after}", turns) });
+            // In the second turn, so that there is something before it too.
+            w.Ends = (23, 23); w.Type("\n"); w.Type("x"); w.Type("y");
+            var at = after ? w.Whole - 5 : 4;
+            w.Ends = (at, at);
+            var (before, behind) = (w.Words(at - 3, at), w.Words(at, at + 3));
+            w.Settle();
+            Must(w.Words(0, 34).StartsWith("hei 🐦 på deg 0\nhei 🐦\nxypå deg 1"), $"the letters are where they were typed: {w.Words(0, 34)}");
+            var here = w.Ends.Active;
+            Must(w.Ends.Anchor == here && w.Words(here - 3, here) == before && w.Words(here, here + 3) == behind, $"{w.Ends} after a click at {at}");
+            w.End();
+        }
+}
+
+void UpAndDownGoByTheRows()
+{
+    // Rows of ten letters: "0123456789" "01234", an empty turn, and a turn of two rows.
+    var text = "012345678901234\n\n012345678901";
+    (double, double) Foot(int at) { var line = text.LastIndexOf('\n', Math.Max(0, at - 1), Math.Max(0, at)) + 1; var rows = text[..line].Split('\n').SkipLast(1).Sum(l => Math.Max(0, l.Length - 1) / 10 + 1); var by = at - line; if (by == 10 && (at == text.Length || text[at] == '\n')) return (10, 20 * rows); return (by % 10, 20 * (rows + by / 10)); }
+    int Go(int at, int rows, double x, bool stay = false) => Steps.Go(at, rows, x, stay, text.Length, _ => (0, text.Length), Foot);
+    Must(Go(2, 1, 2) == 12 && Go(12, 1, 2) == 16 && Go(16, 1, 2) == 19 && Go(19, 1, 2) == 29, "down, through an empty turn");
+    Must(Go(29, -1, 2) == 19 && Go(19, -1, 2) == 16 && Go(16, -1, 2) == 12 && Go(12, -1, 2) == 2, "and up");
+    Must(Go(8, 1, 8) == 15 && Go(8, 3, 8) == 25, "stopped at the end of a shorter row, and in the column again");
+    Must(Go(2, -1, 2) == 0 && Go(28, 1, 1) == text.Length && Go(2, -1, 2, true) == 2 && Go(28, 1, 1, true) == 28, "the ends of the text, or it stays");
+}
+
+/// A key as the window names it (MainWindow.Keys.cs).
+static Stroke Key(string key)
+{
+    var (ctrl, alt, shift, name) = (false, false, false, key);
+    for (; ; )
+    {
+        if (name.StartsWith("ctrl+") && name.Length > 5) (ctrl, name) = (true, name[5..]);
+        else if (name.StartsWith("alt+") && name.Length > 4) (alt, name) = (true, name[4..]);
+        else if (name.StartsWith("shift+") && name.Length > 6) (shift, name) = (true, name[6..]);
+        else break;
+    }
+    if (new StringInfo(name).LengthInTextElements == 1 && char.IsUpper(name[0])) (shift, name) = (true, name.ToLowerInvariant());
+    var word = new StringInfo(name).LengthInTextElements > 1 ? name : "";
+    var typed = ctrl || alt ? "" : name == "space" ? " " : word != "" ? "" : shift ? name.ToUpperInvariant() : name;
+    var names = Keymap.Names(ctrl, alt, shift, false, name, "");
+    return new Stroke(0, names, names[0], word, typed, ctrl, shift, alt);
+}
+
+Box Handed(string keys, string name, int turns)
+{
+    var w = new Box(service);
+    w.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data-" + keys), ["system"] = "en" });
+    w.Now("open", new JsonObject { ["path"] = Seeded(name, turns) });
+    w.Now("settings", new JsonObject { ["keys"] = keys });
+    w.ReadKeys(w.Now("keymap", null));
+    Must(w.Hands.Chosen == keys && w.Hands.Block == (keys == "vim"), $"the keys of {keys}");
+    return w;
+}
+
+/// What each does by itself, pressed all at once and one at a time.
+void VimsKeysAreTakenInOrder()
+{
+    foreach (var late in new[] { false, true })
+    {
+        var w = Handed("vim", "vim" + late, 3);
+        void Press(string keys) { foreach (var k in keys.Split(' ')) { w.Press(Key(k)); if (!late) w.Settle(); } w.Settle(); }
+        void Is(string text, int at, string what) => Must(w.Text == text && w.Ends == (at, at), $"{what}{(late ? ", at once" : "")}: {w.Ends} in {w.Text}");
+        const string b = "hei 🐦 på deg 1", c = "hei 🐦 på deg 2";
+        w.Press(Key("d")); w.Press(Key("w")); w.Settle();
+        Is($"🐦 på deg 0\n{b}\n{c}", 0, "dw");
+        Press("i x y escape");
+        Is($"xy🐦 på deg 0\n{b}\n{c}", 1, "i, letters, Escape");
+        Must(w.Hands.Block, "a block again");
+        Press("u u");
+        Is($"hei 🐦 på deg 0\n{b}\n{c}", 0, "undone");
+        Press("ctrl+r");
+        Is($"🐦 på deg 0\n{b}\n{c}", 0, "redone");
+        Press("u d d p");
+        Is($"{b}\nhei 🐦 på deg 0\n{c}", 16, "a turn moved down, with its own clipboard");
+        Press("$");
+        Is(w.Text, 30, "on the last letter");
+        Press("A ! escape j 0 v e y");
+        Is($"{b}\nhei 🐦 på deg 0!\n{c}", 33, "typed at the end, and copied in the next");
+        Must(w.Clip == "hei", w.Clip);
+        Press("G $ p");
+        Must(w.Text.EndsWith("deg 2hei"), "put in at the end: " + w.Text);
+        Press("g g ctrl+o ctrl+i");
+        Must(w.Ends.Active < 16, $"back and forward: {w.Ends}");
+        w.End();
+    }
+}
+
+/// The table in the specification, "At the edges of the text".
+void TheEdgesOfTheText()
+{
+    const string text = "hei 🐦 på deg 0\nhei 🐦 på deg 1\nhei 🐦 på deg 2";
+    foreach (var keys in new[] { "vscode", "emacs", "vim" })
+    {
+        var (w, vim) = (Handed(keys, "edges" + keys, 3), keys == "vim");
+        void Go(int from, string key, int to, string what)
+        {
+            w.Ends = (from, from); w.Hands.Rested(); w.Settle();
+            foreach (var k in key.Split(' ')) w.Press(Key(k));
+            w.Settle();
+            Must(w.Ends == (to, to) && w.Text == text, $"{keys}, {key} from {from}, {what}: {w.Ends}, and not {to}, in {w.Text}");
+        }
+        // Rows of ten: "hei 🐦 på " and "deg 0".
+        Go(2, "down", 12, "the row below");
+        Go(12, "down", 18, "the first row of the next turn");
+        Go(18, "up", 12, "the last row of the turn before");
+        Go(8, "down", vim ? 14 : 15, "a shorter row");
+        Go(8, "down down", 24, "the column again");
+        Go(2, "up", vim ? 2 : 0, "the first row");
+        Go(43, "down", vim ? 43 : 47, "the last row");
+        Go(16, "left", vim ? 16 : 15, "a turn's start");
+        Go(vim ? 14 : 15, "right", vim ? 14 : 16, "a turn's end");
+        Go(0, "left", 0, "the start of the text");
+        Go(0, "backspace", 0, "nothing before it");
+        if (!vim) Go(47, "delete", 47, "nothing after it");
+        Must(!w.State!["undo"]!.GetValue<bool>(), "and nothing to undo");
+        if (vim) { Go(15, "l", 14, "never behind the last letter"); Go(16, "b", 14, "a word back, into the turn before"); w.End(); continue; }
+        w.Ends = (16, 16); w.Press(Key("backspace")); w.Settle();
+        Must(w.Text.StartsWith("hei 🐦 på deg 0 hei") && w.Ends.Active is 15 or 16, $"joined: {w.Ends} in {w.Text}");
+        w.Change("undo"); w.Settle();
+        w.Ends = (15, 15); w.Press(Key("delete")); w.Settle();
+        Must(w.Text.StartsWith("hei 🐦 på deg 0 hei"), $"joined from the other side: {w.Text}");
+        w.End();
+    }
+}
+
+/// The same keys twice: each when the one before it is done, and as fast as they come.  Both must end alike.
+void KeysFasterThanTheAnswers(string keys, int seed, int turns)
+{
+    var dice = new Random(seed);
+    var some = keys switch
+    {
+        "vim" => "h j k l w b e 0 $ x X p P u ctrl+r J D d d y y v V i i a o O A c r f ; . ~ 2 3 G g escape escape escape enter backspace up down left right shift+right delete ctrl+d ctrl+u * n N { } space a e i ø 🎉 z",
+        "emacs" => "ctrl+f ctrl+b ctrl+n ctrl+p ctrl+a ctrl+e ctrl+d ctrl+k ctrl+w ctrl+y alt+y ctrl+space ctrl+g ctrl+t alt+f alt+b alt+d alt+u alt+l alt+c ctrl+x ctrl+u ctrl+/ ctrl+v enter backspace delete up down left right shift+left a b space ø 🎉 i",
+        _ => "ctrl+l ctrl+shift+k ctrl+z ctrl+y ctrl+c ctrl+x ctrl+v ctrl+left ctrl+right ctrl+backspace ctrl+delete enter backspace delete up down left right shift+left shift+up shift+down a b space ø 🎉 i a e o",
+    };
+    // Letters that come while something is on its way are sent together, and the core takes them back together: how much an undo takes
+    // is not the same then.  With undo they need only end with the text the core has.
+    var undoes = seed % 2 == 0;
+    var undo = keys switch { "vim" => new[] { "u", "ctrl+r" }, "emacs" => new[] { "ctrl+/", "ctrl+u", "ctrl+x" }, _ => new[] { "ctrl+z", "ctrl+y" } };
+    if (!undoes) some = string.Join(' ', some.Split(' ').Where(k => !undo.Contains(k)));
+    var all = Enumerable.Range(0, 250).Select(_ => some.Split(' ') is var k ? k[dice.Next(k.Length)] : "").Append("escape").ToArray();
+    (string Text, (int, int) Ends, bool Block, string Clip) Run(bool fast)
+    {
+        var name = $"{keys}{seed}-{++runs}";
+        var w = Handed(keys, name, turns);
+        // In the middle, so that there is something on both sides of the part in the box.
+        w.Picked = (w.Length / 2, w.Length / 2); w.Hands.Rested(); w.Settle();
+        var late = new Random(seed + 1000);
+        for (var i = 0; i < all.Length; i++)
+        {
+            w.Press(Key(all[i]));
+            if (!fast) w.Settle(); else if (late.Next(5) == 0) { if (late.Next(3) == 0) Thread.Sleep(1); w.Listen(); }
+            if (!fast) trail[i] = $"{all[i]} {w.Ends}{(w.Hands.Block ? " block" : "")}";
+        }
+        w.Settle();
+        var ended = (w.Words(0, w.Length), w.Ends, w.Hands.Block, w.Clip);
+        Must(w.Rows == ended.Item1.Split('\n').Length, $"a row for each line, {name}");
+        Must(w.Now("close", null)["ok"]!.GetValue<bool>(), "closed when saved");
+        w.End();
+        var kept = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, name + ".ravn")))!["turns"]!.AsArray().Select(t => t!["text"]!.GetValue<string>());
+        Must(string.Join("\n", kept) == ended.Item1, $"{name}: what is on disk is not what is on screen");
+        return ended;
+    }
+    var (slow, quick) = (Run(false), Run(true));
+    if (slow == quick || undoes) return;
+    // The fewest of the keys that show it.
+    var every = all;
+    for (var n = 1; n < every.Length; n++)
+    {
+        all = every[..n];
+        var (one, other) = (Run(false), Run(true));
+        if (one != other) { (slow, quick) = (one, other); trail.AsSpan(n).Clear(); trail = trail[Math.Max(0, n - 12)..n].Concat(new string[251]).Take(251).ToArray(); break; }
+    }
+    var at = slow.Text.AsSpan().CommonPrefixLength(quick.Text);
+    string Near(string t) => t[Math.Max(0, at - 30)..Math.Min(t.Length, at + 30)].Replace("\n", "|");
+    throw new Exception($"{keys} {seed}: {slow.Ends} {slow.Block} and {quick.Ends} {quick.Block}, clipboard {slow.Clip == quick.Clip}, at {at}:\n{Near(slow.Text)}\n{Near(quick.Text)}\n{string.Join(", ", trail.Where(t => t is not null))}");
+}
+
 void WavesAreDrawnAsTheyAre()
 {
     var w = new Waves();
@@ -372,7 +568,7 @@ void TheWindowsNewQuestionsAreAnswered()
     var found = w.Now("actions", new JsonObject { ["text"] = "", ["names"] = names.DeepClone() })["actions"]!.AsArray().ToDictionary(a => a!["id"]!.GetValue<string>(), a => a!["name"]!.GetValue<string>());
     Must(found["speaker-1"] == "Change speaker to Kari" && !found.ContainsKey("speaker-2") && !found.ContainsKey("undo") && found.ContainsKey("timing"), "what can be done now");
     // Each of them is something the window does (MainWindow.Keys.cs).
-    var known = new HashSet<string>("open import export play play-here back on slower faster undo redo find replace doubt doubt-back checked unchecked go-on quote bold italic underline mark-yellow mark-green mark-blue plain style larger smaller usual-size timing fit another video subtitles subtitle-up subtitle-down subtitle-left subtitle-right earlier settings keys keymap about close palette".Split(' '));
+    var known = new HashSet<string>("open import export play play-here back on slower faster undo redo find find-next find-back place-back place-on keys-vscode keys-vim keys-emacs replace doubt doubt-back checked unchecked go-on quote bold italic underline mark-yellow mark-green mark-blue plain style larger smaller usual-size timing fit another video subtitles subtitle-up subtitle-down subtitle-left subtitle-right earlier settings keys keymap about close palette".Split(' '));
     var all = w.Now("actions", new JsonObject { ["text"] = "" })["actions"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).Concat(shown.AsObject().Select(k => k.Key));
     Must(all.Where(id => !known.Contains(id) && !id.StartsWith("speaker-")).ToList() is { Count: 0 }, "nothing the window does not know: " + string.Join(" ", all.Where(id => !known.Contains(id))));
     w.Now("close", null);
@@ -428,7 +624,7 @@ void ATextFromElsewhereGetsItsTimes()
 
 /// The window's part in it (MainWindow.Text.cs, TextPane.cs), with a string for a text box.  It treats what is selected as rich
 /// edit does at its worst: what is put in at the end of it becomes part of it.
-sealed class Box
+sealed class Box : IHanded
 {
     /// What the box holds, and what is selected in it.
     public string Text = "";
@@ -452,7 +648,7 @@ sealed class Box
     private int waited;
     private (int, int) selected;
 
-    public Box(string exe) => service = new Service(exe, posted.Add, Take, () => throw new Exception("the core stopped"));
+    public Box(string exe) { Hands = new Hands(this); service = new Service(exe, posted.Add, Take, () => throw new Exception("the core stopped")); }
 
     private int Ahead => Text.Length - sheet.Shown.Length + sheet.Ahead;
     public int Length => sheet.Whole.Length + Ahead;
@@ -473,7 +669,7 @@ sealed class Box
     }
 
     public void Listen() { while (posted.TryTake(out var one)) one(); }
-    public void Settle() { do if (posted.TryTake(out var one, 20)) one(); while (!sheet.Settled || next.Count > 0 || posted.Count > 0); }
+    public void Settle() { do if (posted.TryTake(out var one, 20)) one(); while (!sheet.Settled || next.Count > 0 || posted.Count > 0 || !Hands.Idle); }
     public void Until(Func<bool> so, string what) { while (!so()) if (posted.TryTake(out var one, 10000)) one(); else throw new Exception("never came: " + what); }
     public JsonNode Now(string cmd, JsonObject? with)
     {
@@ -515,14 +711,130 @@ sealed class Box
         if (a == z && a > 0) a -= a > 1 && char.IsLowSurrogate(Text[a - 1]) ? 2 : 1;
         Type("");
     }
-    public void Change(string cmd, JsonObject? with = null)
+    public void Change(string cmd, JsonObject? with = null) => Change(cmd, () => with, null);
+    private void Change(string cmd, Func<JsonObject?> with, Action<JsonNode>? then)
     {
         Look();
-        if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with)); return; }
+        if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with, then)); return; }
         sheet.Wait(z);
         selected = Ends;
-        waited = service.Ask(cmd, with);
+        waited = service.Ask(cmd, with(), then);
     }
+
+    // ---- the keys, as in MainWindow.Keys.cs ----
+
+    public readonly Hands Hands;
+    private Keymap keymap = new(Array.Empty<(string, string)>());
+    private HashSet<string> actions = new();
+    public string Clip = "";
+    private string sought = "";
+    public void ReadKeys(JsonNode said)
+    {
+        keymap = new Keymap(said["keys"]!.AsArray().Select(k => (k![0]!.GetValue<string>(), k[1]!.GetValue<string>())));
+        actions = said["shown"]!.AsObject().Select(k => k.Key).ToHashSet();
+        Hands.Choose(said["chosen"]!.GetValue<string>(), said["block"]!.GetValue<bool>());
+    }
+    public void Press(Stroke key) => Hands.Press(key);
+
+    public bool InText => true;
+    public bool Behind { get { Look(); return sheet.Waiting; } }
+    public void WhenTold(Action then) => next.Enqueue(then);
+    public bool HalfPressed => keymap.Waits;
+    public (int Anchor, int Active) Picked
+    {
+        get => Ends;
+        set { if (!Holds(value.Active)) Slide(sheet.Whole.Line(Math.Clamp(value.Active, 0, sheet.Whole.Length))); Ends = value; }
+    }
+    public void Stand(int at) { var goesOn = went.At == Ends.Active; Picked = (at, at); if (goesOn) went.At = at; }
+    public void AskHands(string cmd, Func<JsonObject> with, Action<JsonNode> then) => Change(cmd, with, then);
+    public void Put(Edit change) { sheet.Wait(z); selected = Ends; Answered(change); Picked = Ends; }
+    public void PutOnClipboard(string text) => Clip = text;
+    public void Clipboard(Action<string, bool> then) => then(Clip, Clip != "");
+    public void ShowBlock() { }
+    public void Middle() { }
+    public void Run(string id, Action done)
+    {
+        if (id is "undo" or "redo") Change(id);
+        else if (id is "place-back" or "place-on") { Hands.Go(id == "place-on", done); return; }
+        else if (id is "find-next" or "find-back") { Find(sought, id == "find-next", done); return; }
+        done();
+    }
+    public void Find(string text, bool on, Action done)
+    {
+        sought = text;
+        if (text == "") { done(); return; }
+        Look();
+        if (sheet.Waiting) { next.Enqueue(() => Find(text, on, done)); return; }
+        service.Ask("find", new JsonObject { ["text"] = text, ["whole"] = false }, said =>
+        {
+            var all = said["places"]!.GetValue<(int At, int Length)[]>();
+            var at = Selected.From;
+            if (all.Length > 0) { var m = on ? all.FirstOrDefault(p => p.At > at, all[0]) : all.LastOrDefault(p => p.At < at, all[^1]); Picked = (m.At, m.At + (Hands.Block ? 0 : m.Length)); }
+            done();
+        });
+    }
+    public bool Key(Stroke key, bool held)
+    {
+        var (taken, does) = keymap.Press(key.Names);
+        if (does is not null) { if (actions.Contains(does)) Run(does, () => { }); else Hands.Run(does); return true; }
+        if (taken) return true;
+        var (anchor, active) = Ends;
+        switch (key.Word)
+        {
+            case "up" or "down": GoRows(key.Word == "up" ? -1 : 1, key.Shift, Hands.Block); break;
+            case "left" or "right":
+                if (anchor != active && !key.Shift) { Picked = key.Word == "left" ? (Selected.From, Selected.From) : (Selected.To, Selected.To); break; }
+                if (!Home()) break;
+                var i = z; if (back) i = a;
+                i = key.Word == "left" ? i - (i > 1 && char.IsLowSurrogate(Text[i - 1]) ? 2 : Math.Min(1, i)) : i + (i < Text.Length && char.IsHighSurrogate(Text[i]) ? 2 : i < Text.Length ? 1 : 0);
+                Picked = (key.Shift ? anchor : i + sheet.From, i + sheet.From);
+                break;
+            case "backspace": Back(); break;
+            case "delete": if (a == z) { if (!Home() || z == Text.Length) break; Ends = (Ends.Active, Ends.Active + (char.IsHighSurrogate(Text[z]) ? 2 : 1)); } Type(""); break;
+            case "enter": Type("\n"); break;
+            default: if (key.Typed != "") Type(key.Typed); break;
+        }
+        return true;
+    }
+
+    // Each row has ten letters.
+    private string laid = "\0";
+    private (int X, int Y)[] feet = Array.Empty<(int, int)>();
+    private (double X, double Y) Foot(int at)
+    {
+        at = Math.Clamp(at, 0, Text.Length);
+        if (!ReferenceEquals(laid, Text))
+        {
+            (laid, feet) = (Text, new (int, int)[Text.Length + 1]);
+            var (x, y) = (0, 0);
+            for (var i = 0; i <= Text.Length; i++)
+            {
+                if (x == 10 && i < Text.Length && Text[i] != '\n') (x, y) = (0, y + 20);
+                feet[i] = (x++, y);
+                if (i < Text.Length && Text[i] == '\n') (x, y) = (0, y + 20);
+            }
+        }
+        return feet[at];
+    }
+    private (int At, double X) went = (-1, 0);
+    public void GoRows(int rows, bool select, bool stay)
+    {
+        var (anchor, at) = Ends;
+        if (!Holds(at)) Picked = Ends;
+        if (!Holds(at)) return;
+        if (went.At != at) went = (at, Foot(at - sheet.From).X);
+        var to = Steps.Go(at, rows, went.X, stay, Length, place =>
+        {
+            var line = sheet.Whole.Line(Math.Clamp(place, 0, sheet.Whole.Length));
+            if (!Holds(place) || line < sheet.First + 5 || line > sheet.First + Text.Count(c => c == '\n') - 5) Slide(line);
+            return (sheet.From, Text.Length);
+        }, i => Foot(i - sheet.From));
+        if (Holds(to) && to - sheet.From is var i && i > 0 && i < Text.Length && char.IsLowSurrogate(Text[i])) to--;
+        Picked = (select ? anchor : to, to);
+        went.At = to;
+    }
+    public void GoHalves(int halves, bool select, bool stay) => GoRows(halves * 10, select, stay);
+
     public void End() => service.Close();
     public int Whole => sheet.Whole.Length;
     /// Something from the engine, just now.
@@ -550,15 +862,14 @@ sealed class Box
     }
     private void Answered(Edit? change)
     {
-        var ends = sheet.Kept(change, Ends);
-        var (text, cursor) = sheet.Answered(change, Text, z, elsewhere: Ends != selected);
-        Show(text, cursor is { } at ? (at + sheet.From, at + sheet.From) : ends);
+        var (text, ends, _) = sheet.Answered(change, Text, Ends, selected);
+        Show(text, ends);
     }
     private void Take(JsonNode said)
     {
         if (said["ok"]?.GetValue<bool>() == false) throw new Exception(said.ToJsonString());
         if (said["event"]?.GetValue<string>() == "waves") { Waves.Add(said["from"]!.GetValue<int>(), said["heights"]!.GetValue<string>(), said["done"]!.GetValue<bool>()); return; }
-        var c = said["change"] is { } n ? new Edit(n["at"]!.GetValue<int>(), n["removed"]!.GetValue<int>(), n["text"]!.GetValue<string>(), n["cursor"]?.GetValue<int>()) : null;
+        var c = said["change"] is { } n ? Edit.Of(n) : null;
         var id = said["id"]?.GetValue<int>() ?? 0;
         if (said["opened"] is { } o) { sheet.Open(o["text"]!.GetValue<string>(), 0); Text = sheet.Shown; choice = sheet.Choice; Ends = (0, 0); }
         if (edits.Remove(id)) sheet.Done(c);

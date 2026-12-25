@@ -18,6 +18,9 @@ public sealed class Keymap
         }
     }
 
+    /// The first of two keys was pressed.
+    public bool Waits => first is not null;
+
     /// A key was pressed, by the names it may have.  Taken: it is not for the text.  Then what it does, unless it is only half of two
     /// keys, or the second of two that do nothing together.
     public (bool Taken, string? Run) Press(IReadOnlyList<string> names)

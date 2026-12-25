@@ -42,7 +42,7 @@ public sealed partial class MainWindow
         if (composing) { held.Add(said); return; }
         if (said["event"]?.GetValue<string>() == "waves") { HearWaves(said); return; }
         var id = said["id"]?.GetValue<int>() ?? 0;
-        var change = said["change"] is { } c ? new Edit(c["at"]!.GetValue<int>(), c["removed"]!.GetValue<int>(), c["text"]!.GetValue<string>(), c["cursor"]?.GetValue<int>()) : null;
+        var change = said["change"] is { } c ? Edit.Of(c) : null;
         if (said["rows"] is { } r)
         {
             pane.Rows.RemoveRange(r["from"]!.GetValue<int>(), r["removed"]!.GetValue<int>());
@@ -58,7 +58,7 @@ public sealed partial class MainWindow
         else if (id != 0 && id == waited) { waited = 0; Answered(change); }
         else if (change is not null)
         {
-            var (now, ends) = (pane.Read(), pane.Ends);
+            var (now, ends) = (ReadBox(), pane.Ends);
             var (text, did) = sheet.Heard(change, now);
             pane.Show(now, text, did.Kept(ends));
             pane.Moved(did);
@@ -79,8 +79,8 @@ public sealed partial class MainWindow
     {
         if (pane.IsEmpty) { sheet.Open(text, cursor); return; }
         // A core that was started again has the file as it was last saved: tell it what it has not, as if that had just been typed.
-        var (now, ends) = (pane.Read(), pane.Ends);
-        if (sheet.Regained(text, now, pane.Caret) is { } edit) (selected, waited) = (ends, Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text }));
+        var (now, ends) = (ReadBox(), pane.Ends);
+        if (sheet.Regained(text, now, pane.Caret) is { } edit) (selected, waited) = (pane.Ends, Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text }));
         else pane.Show(now, sheet.Shown, ends);
     }
 
@@ -88,25 +88,30 @@ public sealed partial class MainWindow
         r["doubts"]!.AsArray().Select(d => (d![0]!.GetValue<int>(), d[1]!.GetValue<int>())).ToArray(),
         r["looks"]!.AsArray().Select(l => new Look(l![0]!.GetValue<int>(), l[1]!.GetValue<int>(), l[2]!.GetValue<string>())).ToArray(), r["spot"]!.GetValue<int>());
 
+    /// What is in the box now, also what has not been sent yet.
+    private string ReadBox()
+    {
+        var now = pane.Read();
+        pane.Has(now);
+        return now;
+    }
+
     private void Answered(Edit? change)
     {
-        var (now, ends) = (pane.Read(), sheet.Kept(change, pane.Ends));
-        var (text, cursor) = sheet.Answered(change, now, pane.Caret, elsewhere: pane.Ends != selected);
-        if (cursor is not { } at) { pane.Show(now, text, ends); return; }
-        at += sheet.From;
-        var stands = pane.Ends == (at, at) && now == text;
-        pane.Show(now, text, (at, at));
-        if (!stands) pane.Reveal(at);
+        var (now, was) = (ReadBox(), pane.Ends);
+        var (text, ends, goes) = sheet.Answered(change, now, was, selected);
+        var stands = was == ends && now == text;
+        pane.Show(now, text, ends);
+        if (goes && !stands) pane.Reveal(ends.Active);
     }
 
     /// Send what has been typed since the box was last looked at.
     private void Look()
     {
         if (!IsOpen || composing) return;
-        var now = pane.Read();
+        var now = ReadBox();
         if (sheet.Typed(now, pane.Caret, pane.Over) is not { } edit) return;
         pane.Over = null;
-        pane.Has(now);
         pane.Moved(edit);
         StopFollowing();
         // The places of the words are others now.
@@ -156,7 +161,8 @@ public sealed partial class MainWindow
         stopped = DateTime.UtcNow;
         void Lost() { service = null; Banner(T("Part of Ravn has stopped, so nothing more is saved. Copy what you typed last to another program, then open Ravn again."), null); }
         if (!again) { Lost(); return; }
-        if (!Start(_ => { if (path is not null) Ask("open", new JsonObject { ["path"] = path }, said => { if (said["opened"] is null) Lost(); }); })) { Lost(); return; }
+        hands.Reset();
+        if (!Start(_ => { ReadKeys(); if (path is not null) Ask("open", new JsonObject { ["path"] = path }, said => { if (said["opened"] is null) Lost(); }); })) { Lost(); return; }
         edits.Clear(); held.Clear(); pane.Rows.Clear();
         (waited, closingId, asked, lookingFor) = (0, 0, false, false);
         if (!waves.Done) outlined = null;

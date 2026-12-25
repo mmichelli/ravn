@@ -9,5 +9,5 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
-  <ItemGroup><Compile Include="Check.cs;../Service.cs;../Sheet.cs;../Book.cs;../Waves.cs;../Keymap.cs;../Looks.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="Check.cs;../Service.cs;../Sheet.cs;../Book.cs;../Waves.cs;../Keymap.cs;../Hands.cs;../Looks.cs" /></ItemGroup>
 </Project>

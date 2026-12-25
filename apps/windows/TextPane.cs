@@ -64,6 +64,7 @@ public sealed partial class TextPane : Grid
     private readonly Edge edge = new() { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
     private readonly Canvas under = new() { IsHitTestVisible = false }, words = new(), lines = new();
     private readonly Border said = new() { CornerRadius = new CornerRadius(3), BorderThickness = new Thickness(2), Visibility = Visibility.Collapsed };
+    private readonly Border block = new() { BorderThickness = new Thickness(1), Visibility = Visibility.Collapsed };
     private readonly TranslateTransform shift = new();
 
     /// The words were changed by the user, as far as the box knows; and the user clicked in the margin beside a line.
@@ -114,6 +115,7 @@ public sealed partial class TextPane : Grid
 
         under.RenderTransform = shift;
         words.Children.Add(said);
+        words.Children.Add(block);
         foreach (var layer in new[] { lines, words }) under.Children.Add(layer);
         var behind = new Grid();
         behind.Children.Add(under);
@@ -131,10 +133,17 @@ public sealed partial class TextPane : Grid
             (going, goal) = (true, e.NewValue);
         };
 
+        Box.SelectionChanged += (_, _) => PlaceBlock();
         Box.TextChanging += (_, e) => { if (e.IsContentChanging) changed = true; };
         Box.TextChanged += (_, _) => { if (!changed) return; changed = false; Edited?.Invoke(); };
         Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, e) => { Slide(resting: !e.IsIntermediate); Follow(); Scrolls?.Invoke(); }; Later(Dress); };
-        SizeChanged += (_, _) => Draw();
+        SizeChanged += (_, e) =>
+        {
+            Draw();
+            // The picture has come above it, or the find bar: what is worked on stays in sight.
+            if (Box.FocusState == FocusState.Unfocused || Box.Scroll is null || !Holds(Ends.Active) || e.NewSize.Height >= e.PreviousSize.Height) return;
+            if (Foot(In(Ends.Active)).Y - Rise - Scrolled is var y && y > -Tall && y < e.PreviousSize.Height) Later(InSight);
+        };
         Box.SizeChanged += (_, _) => Draw();
         Box.ActualThemeChanged += (_, _) => Dress();
         // A contrast theme, or a larger text, chosen while the window is open.
@@ -144,7 +153,7 @@ public sealed partial class TextPane : Grid
         edge.Tapped += (_, e) => { var at = e.GetPosition(edge); if (LineAt(at.Y) is { } line) WhoAsked?.Invoke(line, at); };
         // What is selected may go on outside the box.
         Box.CopyingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Copy(); };
-        Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (!e.Handled || !Copy() || !Home()) return; Box.Document.Selection.SetText(TextSetOptions.None, ""); };
+        Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Cut(); };
         edge.PointerWheelChanged += (_, e) => { ScrollTo(Scrolled - e.GetCurrentPoint(edge).Properties.MouseWheelDelta, still: false); e.Handled = true; };
     }
     public FrameworkElement Beside => edge;
@@ -165,7 +174,7 @@ public sealed partial class TextPane : Grid
     /// The box has this text now.
     public void Has(string now)
     {
-        if (ReferenceEquals(now, text)) return;
+        if (now == text) return;
         text = now;
         var at = new List<int> { 0 };
         for (var i = now.IndexOf('\n'); i >= 0; i = now.IndexOf('\n', i + 1)) at.Add(i + 1);
@@ -275,14 +284,63 @@ public sealed partial class TextPane : Grid
     public int Cursor => Selected.To;
     public int Caret => Math.Min(Box.Document.Selection.EndPosition, text.Length);
 
+    /// Select, and see that the cursor is on screen, with no more scrolling than that takes.
+    public void Pick((int Anchor, int Active) ends)
+    {
+        var line = Line(Math.Clamp(ends.Active, 0, Length));
+        if (!Near(line)) Reveal(ends.Active);
+        Ends = ends;
+        InSight();
+    }
+    private void InSight()
+    {
+        if (Box.Scroll is null || !Holds(Ends.Active)) return;
+        var top = Foot(In(Ends.Active)).Y - Rise;
+        if (top < Scrolled - Clear || top > Scrolled + Clear * 2) Reveal(Ends.Active);
+        else if (top < Scrolled) ScrollTo(top);
+        else if (top + Tall > Scrolled + Clear) ScrollTo(top + Tall - Clear);
+    }
+    public void Middle()
+    {
+        if (!Near(Line(Ends.Active))) Reveal(Ends.Active);
+        if (Holds(Ends.Active)) ScrollTo(Foot(In(Ends.Active)).Y - Rise - Clear / 2);
+    }
+
+    /// Down so many rows on the screen, or up, also into the next turn and past the edge of the part in the box.  The distance from the
+    /// left is kept for as long as one goes on doing this.
+    public void GoRows(int rows, bool select, bool stay)
+    {
+        if (Box.Scroll is null) return;
+        var (anchor, at) = Ends;
+        if (!Holds(at)) Reveal(at);
+        if (!Holds(at)) return;
+        if (went.At != at) went = (at, Foot(In(at)).X);
+        var to = Steps.Go(at, rows, went.X, stay, Length, place => { if (!Near(Line(place))) Bring(Line(place)); return (sheet.From, text.Length); }, i => Foot(In(i)) is var p ? (p.X, p.Y) : default);
+        if (Holds(to) && In(to) is var i && i > 0 && i < text.Length && char.IsLowSurrogate(text[i])) to--;
+        Pick((select ? anchor : to, to));
+        went.At = to;
+    }
+    private (int At, double X) went = (-1, 0);
+    public void Stand(int at)
+    {
+        var goesOn = went.At == Ends.Active;
+        Pick((at, at));
+        if (goesOn) went.At = at;
+    }
+    public void GoHalves(int halves, bool select, bool stay) => GoRows(halves * Math.Max(1, (int)(Clear / Row / 2)), select, stay);
+    /// How far it is from one row to the next.
+    private double Row => Larger * Worn.Size * Worn.Apart / 100;
+
     /// Any part of the text.
     public string Words(int from, int to) => Holds(from) && Holds(to) ? text[In(from)..In(to)] : sheet.Whole.Text(from, to);
 
     /// False: another program has the clipboard just now, and nothing may be cut.
-    private bool Copy()
+    public bool Copy() => PutOnClipboard(Words(Selected.From, Selected.To));
+    public void Cut() { if (Selected is var (a, z) && a < z && Copy() && Home()) Box.Document.Selection.SetText(TextSetOptions.None, ""); }
+    public static bool PutOnClipboard(string text)
     {
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        data.SetText(Words(Selected.From, Selected.To).Replace("\n", "\r\n"));
+        data.SetText(text.Replace("\n", "\r\n"));
         try { Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); return true; }
         catch (System.Runtime.InteropServices.COMException) { return false; }
     }
@@ -545,6 +603,7 @@ public sealed partial class TextPane : Grid
         (from, to) = (Scrolled - Seen / 2, Scrolled + Seen * 1.5);
         lines.Children.Clear();
         PlaceSaid();
+        PlaceBlock();
         if (Box.Scroll is null || Rows.Count == 0) return;
         // The core may not have said yet how a line that was just made is.
         ShowBar();
@@ -583,6 +642,24 @@ public sealed partial class TextPane : Grid
         if (waves.Length > 0) Lay(Strip.Drawn(waves.ToString(), "RavnDoubtBrush", 1.5), 0, from);
     }
 
+    /// The cursor covers a letter, where letters are commands.  Behind the last one, and in an empty turn, it is the usual line.
+    public bool Blocks { get => blocks; set { if (blocks == value) return; blocks = value; PlaceBlock(); } }
+    private bool blocks;
+    private void PlaceBlock()
+    {
+        block.Visibility = Visibility.Collapsed;
+        if (!blocks || Box.Scroll is null || IsEmpty) return;
+        var (a, z) = Ends;
+        var at = In(a);
+        if (a != z || !Holds(a) || at >= text.Length || text[at] == '\n') return;
+        var (foot, end) = (Foot(at), Foot(at + StringInfo.GetNextTextElementLength(text, at)));
+        // The last letter of a row is followed by one on the next.
+        var wide = end.Y > foot.Y + 2 || end.X <= foot.X ? Larger * Worn.Size / 2 : end.X - foot.X;
+        (block.Width, block.Height, block.Background, block.BorderBrush, block.Visibility) = (wide, Tall, Theme.Of("RavnBlockBrush"), Theme.Of("RavnAccentBrush"), Visibility.Visible);
+        Canvas.SetLeft(block, foot.X);
+        Canvas.SetTop(block, foot.Y - Rise);
+    }
+
     private void PlaceSaid()
     {
         said.Visibility = Visibility.Collapsed;
@@ -602,7 +679,7 @@ public sealed partial class TextPane : Grid
         var edgeOfText = Margins + Box.ActualWidth - Box.Padding.Right;
         yield return On(a.Y, a.X, edgeOfText);
         var left = Margins + Box.Padding.Left;
-        if (z.Y - a.Y > Larger * Worn.Size * Worn.Apart / 100 * 1.5) yield return new Rect(left, a.Y - Rise + Tall, edgeOfText - left, z.Y - a.Y - Tall);
+        if (z.Y - a.Y > Row * 1.5) yield return new Rect(left, a.Y - Rise + Tall, edgeOfText - left, z.Y - a.Y - Tall);
         yield return On(z.Y, left, z.X);
     }
 

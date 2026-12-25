@@ -19,7 +19,7 @@ using Windows.System;
 
 namespace Ravn;
 
-public sealed partial class MainWindow : Window
+public sealed partial class MainWindow : Window, IHanded
 {
     private readonly Grid root = new();
     private readonly TextPane pane;
@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? file)
     {
         Title = "Ravn";
+        hands = new Hands(this);
         pane = new TextPane(sheet) { Still = () => { Look(); return sheet.Settled && !composing; }, Calm = () => sheet.Settled && !composing };
         Content = root;
         SystemBackdrop = new MicaBackdrop();
@@ -230,7 +231,7 @@ public sealed partial class MainWindow : Window
             var wait = e.GetDeferral();
             try { if ((await e.DataView.GetStorageItemsAsync()).OfType<StorageFile>().FirstOrDefault() is { } f) Open(f.Path); } finally { wait.Complete(); }
         };
-        root.PreviewKeyDown += (_, e) => { if (!e.Handled) e.Handled = Key(e.Key, Held(VirtualKey.Control), Held(VirtualKey.Shift), Held(VirtualKey.Menu)); };
+        root.PreviewKeyDown += (_, e) => { if (!e.Handled) e.Handled = Pressed(e.Key, Held(VirtualKey.Control), Held(VirtualKey.Shift), Held(VirtualKey.Menu)); };
         var ticks = 0;
         clock.Tick += (_, _) =>
         {
@@ -241,7 +242,7 @@ public sealed partial class MainWindow : Window
         };
         clock.Start();
         soon.Tick += (_, _) => FindAgain();
-        rest.Tick += (_, _) => { rest.Stop(); PickedUp(); };
+        rest.Tick += (_, _) => { rest.Stop(); PickedUp(); if (InText && !composing) hands.Rested(); };
         quiet.Tick += (_, _) => { quiet.Stop(); toast.Visibility = Visibility.Collapsed; };
         foreach (var c in forText) c.IsEnabled = false;
     }
@@ -331,6 +332,12 @@ public sealed partial class MainWindow : Window
         // The styling comes with a selection, once the pointer rests, so that nothing comes and goes while something is being selected.
         box.SelectionChanged += (_, _) => { rest.Stop(); rest.Start(); };
         box.LostFocus += (_, _) => rest.Start();
+        // The buttons on the side of a mouse.
+        pane.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            var button = e.GetCurrentPoint(pane).Properties;
+            if (button.IsXButton1Pressed || button.IsXButton2Pressed) GoPlace(button.IsXButton2Pressed, () => { });
+        }), true);
         // The box handles these itself, so it has to be asked to pass them on.
         var (playing, clicks, pressed, last) = (false, 0, (Windows.Foundation.Point?)null, (At: 0L, new Windows.Foundation.Point()));
         static bool Close(Windows.Foundation.Point a, Windows.Foundation.Point b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y) < 5;
@@ -338,6 +345,7 @@ public sealed partial class MainWindow : Window
         {
             pane.Over = null;
             var point = e.GetCurrentPoint(box);
+            if (point.Properties.IsXButton1Pressed || point.Properties.IsXButton2Pressed) return;
             playing = Held(VirtualKey.Control);
             clicks = Close(last.Item2, point.Position) && Environment.TickCount64 - last.At < GetDoubleClickTime() ? clicks + 1 : 1;
             last = (Environment.TickCount64, point.Position);
@@ -357,6 +365,7 @@ public sealed partial class MainWindow : Window
             }
             if (pressed is not { } from || !Close(from, there)) return;
             pressed = null;
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, hands.Rested);
             // Once the box has done with it: then it is known whether something is selected.
             if (clicks == 1) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, GoSentence);
             if (clicks == 3) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => pane.SelectLine(pane.Line(pane.Selected.From)));
@@ -373,21 +382,35 @@ public sealed partial class MainWindow : Window
 
     private static bool Held(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
 
-    /// Before the box sees it.  True: it was for the window.
-    private bool Key(VirtualKey key, bool ctrl, bool shift, bool alt)
+    /// Before the box sees it.  True: it is not to have it.
+    private bool Pressed(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
-        // The keys of an input method are its own.
-        if (composing || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return false;
+        // The keys of an input method are its own; it says 229 for those it has taken.
+        if (composing || (int)key == 229 || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return false;
+        Measure("typed", when: InText && !hands.Block && !ctrl && !alt && key is VirtualKey.Space or (>= VirtualKey.A and <= VirtualKey.Z));
+        return hands.Press(Named(key, ctrl, shift, alt));
+    }
+
+    /// What a key does when it is not Vim's.  `held`: the box never got it.  True: it was for the window.
+    bool IHanded.Key(Stroke stroke, bool held)
+    {
+        var (key, ctrl, shift, alt) = ((VirtualKey)stroke.Code, stroke.Ctrl, stroke.Shift, stroke.Alt);
         var focus = FocusManager.GetFocusedElement(root.XamlRoot);
-        var text = ReferenceEquals(focus, pane.Box);
-        Measure("typed", when: text && !ctrl && !alt && key is VirtualKey.Space or (>= VirtualKey.A and <= VirtualKey.Z));
-        // Undoing in a field of the find bar is the field's own.  AltGr only chooses a sign.
-        if (!(focus is TextBox && ctrl && key is VirtualKey.Z or VirtualKey.Y) && !(ctrl && Held(VirtualKey.RightMenu)))
+        var text = InText;
+        // Undoing in a field of the find bar is the field's own.
+        if (!(focus is TextBox && ctrl && key is VirtualKey.Z or VirtualKey.Y))
         {
-            var (taken, does) = keymap.Press(Named(key, ctrl, shift, alt));
-            if (does is not null) Do(does);
-            if (taken) return true;
+            var (taken, does) = keymap.Press(stroke.Names);
+            if (does is not null && actions.Contains(does)) { Act(does); return true; }
+            if (does is not null)
+            {
+                // These are for the text; a field has its own.
+                if (text) { hands.Run(does); return true; }
+                if (does == "cancel" && IsShown(finding)) { HideFind(); return true; }
+            }
+            else if (taken) return true;
         }
+        if (held && !text) { TypeIn(focus, stroke); return true; }
         if (!IsOpen || (ctrl && alt)) return false;
         // Those that belong to the text, and to getting in and out of it.
         Action? run = (key, ctrl, shift, alt) switch
@@ -411,15 +434,60 @@ public sealed partial class MainWindow : Window
         if (run is not null) { run(); return true; }
         // Moving the cursor may scroll the text too.
         if (text && key is >= VirtualKey.PageUp and <= VirtualKey.Down) StopFollowing();
+        if (text && !ctrl && !alt && key is VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            // The box itself stays on the first row and the last, and pages past what the bar stands over.
+            ReadBox();
+            var by = key is VirtualKey.Up or VirtualKey.PageUp ? -1 : 1;
+            if (key is VirtualKey.Up or VirtualKey.Down) pane.GoRows(by, shift, hands.Block); else pane.GoHalves(by * 2, shift, hands.Block);
+            return true;
+        }
+        // Nothing is before the beginning or after the end, and the box is not to beep about it.
+        if (text && !alt && pane.Ends is var (anchor, active) && (anchor == active || shift)
+            && ((active == 0 && key is VirtualKey.Back or VirtualKey.Left) || (active == pane.Length && key is VirtualKey.Delete or VirtualKey.Right))) return true;
         // Rich edit has keys for centring, bullets and raised letters.  Here there are only the core's.
         var sign = key is (>= VirtualKey.Number0 and <= VirtualKey.Z) or >= (VirtualKey)186;
         if (text && ctrl && sign && key is not (VirtualKey.C or VirtualKey.V or VirtualKey.X)) return true;
         // What is left types, or moves the cursor.
+        if (held) { TypeHeld(stroke); return true; }
         var silent = alt || (ctrl && key is VirtualKey.C) || key is VirtualKey.Escape or VirtualKey.Application or (>= VirtualKey.F1 and <= (VirtualKey)183);
         if (!text || silent) return false;
         if (!pane.Home()) return true;
         pane.KeepClear();
         return false;
+    }
+    /// A key that came while the answer to another was awaited, or that Vim was asked about, does here what it does in the box.
+    private void TypeHeld(Stroke key)
+    {
+        if (key.Ctrl && key.Code == (int)VirtualKey.C) { if (pane.Selected is var (a, z) && a < z) pane.Copy(); return; }
+        if (!pane.Home()) return;
+        var selection = pane.Box.Document.Selection;
+        var unit = key.Ctrl ? Microsoft.UI.Text.TextRangeUnit.Word : Microsoft.UI.Text.TextRangeUnit.Character;
+        switch ((VirtualKey)key.Code)
+        {
+            case VirtualKey.X when key.Ctrl: pane.Cut(); break;
+            case VirtualKey.V when key.Ctrl: _ = Paste(); break;
+            case VirtualKey.Back or VirtualKey.Delete when selection.Length != 0: selection.SetText(Microsoft.UI.Text.TextSetOptions.None, ""); break;
+            case VirtualKey.Back: selection.Delete(unit, -1); break;
+            case VirtualKey.Delete: selection.Delete(unit, 1); break;
+            case VirtualKey.Left: selection.MoveLeft(unit, 1, key.Shift); break;
+            case VirtualKey.Right: selection.MoveRight(unit, 1, key.Shift); break;
+            case VirtualKey.Home: selection.HomeKey(Microsoft.UI.Text.TextRangeUnit.Line, key.Shift); break;
+            case VirtualKey.End: selection.EndKey(Microsoft.UI.Text.TextRangeUnit.Line, key.Shift); break;
+            case VirtualKey.Enter: selection.TypeText("\r"); break;
+            default: if (key.Typed.Length > 0) selection.TypeText(key.Typed); break;
+        }
+        pane.KeepClear();
+    }
+    /// The key before it has opened the find bar, or the list of commands, and it is for the field there.
+    private void TypeIn(object? focus, Stroke key)
+    {
+        if (focus is not TextBox field) return;
+        if (key.Word == "enter" && ReferenceEquals(field, findText)) { GoMatch(!key.Shift); return; }
+        if (key.Word == "backspace" && field.SelectionLength == 0 && field.SelectionStart > 0) field.Select(field.SelectionStart - 1, 1);
+        if (key.Typed.Length == 0 && key.Word != "backspace") return;
+        field.SelectedText = key.Typed;
+        field.Select(field.SelectionStart + field.SelectionLength, 0);
     }
     private static bool IsShown(UIElement what) => what.Visibility == Visibility.Visible;
 
@@ -668,6 +736,8 @@ public sealed partial class MainWindow : Window
         pane.Found = Array.Empty<(int, int)>();
         pane.Draw();
         pane.Box.Focus(FocusState.Programmatic);
+        // What was found is gone to, in Vim, and not selected.
+        if (hands.Block && pane.Selected is var (from, to) && from < to) pane.Ends = (from, from);
     }
 
     /// Other spellings of what is looked for that the user has taken along.
@@ -675,7 +745,15 @@ public sealed partial class MainWindow : Window
     private string alsoShown = "";
 
     /// What is looked for is another now.
-    private void Sought() { alsoTaken.Clear(); FindSoon(go: true); }
+    private void Sought()
+    {
+        // Vim's own words are looked for as they are put in the field.
+        if (findText.Text == put) return;
+        put = null;
+        alsoTaken.Clear();
+        FindSoon(go: true);
+    }
+    private string? put;
 
     /// When the typing pauses: a single letter stands in many places in a long text, and all of them are sent over.
     private void FindSoon(bool go = false) { goThen |= go; soon.Stop(); soon.Start(); }
@@ -700,6 +778,7 @@ public sealed partial class MainWindow : Window
             lookingFor = false;
             if (lookAgain && then is null) { lookAgain = false; FindAgain(); return; }
             var (places, gone) = (said["places"]!.GetValue<(int At, int Length)[]>(), goThen);
+            looked = said["time"] is null ? places : Array.Empty<(int, int)>();
             goThen = false;
             OfferSpellings(said["also"]?.AsArray().Select(w => (w![0]!.GetValue<string>(), w[1]!.GetValue<int>())).ToList() ?? new());
             // A time was written: go there, though only when it is written, not each time the text changes.
@@ -713,6 +792,9 @@ public sealed partial class MainWindow : Window
             then?.Invoke();
         });
     }
+
+    /// What was found last, also when the find bar is not there to show it.
+    private IReadOnlyList<(int At, int Length)> looked = Array.Empty<(int, int)>();
 
     /// The other ways the text spells it, to be taken along.
     private void OfferSpellings(List<(string Word, int Count)> others)
@@ -737,7 +819,7 @@ public sealed partial class MainWindow : Window
     private void GoTo((int At, int Length) match)
     {
         StopFollowing();
-        pane.Select(match.At, match.Length);
+        pane.Select(match.At, hands.Block && InText ? 0 : match.Length);
         pane.Gone = match.At;
         CountMatches();
         pane.Draw();
@@ -757,11 +839,20 @@ public sealed partial class MainWindow : Window
     private void GoMatch(bool on)
     {
         // Enter, before it has been looked for: that comes first, and goes to the first one.
-        if (soon.IsEnabled) { FindAgain(go: true); return; }
-        var (at, all) = (pane.Selected.From, pane.Found);
+        if (soon.IsEnabled) FindAgain(go: true); else if (IsShown(finding)) Step(pane.Found, on); else GoMatch(on, () => { });
+    }
+    /// The next one or the one before, also when the find bar is not there.  It is looked for anew.
+    private void GoMatch(bool on, Action done)
+    {
+        if (findText.Text.Length == 0) { done(); return; }
+        goThen = false;
+        FindAgain(then: () => { Step(looked, on); done(); });
+    }
+    private void Step(IReadOnlyList<(int At, int Length)> all, bool on)
+    {
         if (all.Count == 0) return;
-        var to = on ? all.FirstOrDefault(m => m.At > at, all[0]) : all.LastOrDefault(m => m.At < at, all[^1]);
-        GoTo(to);
+        var at = pane.Selected.From;
+        GoTo(on ? all.FirstOrDefault(m => m.At > at, all[0]) : all.LastOrDefault(m => m.At < at, all[^1]));
     }
 
     private void Replace(bool everywhere)

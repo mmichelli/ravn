@@ -18,11 +18,15 @@
 // 4. The box is given another part only when nothing is on its way.
 //
 // Lines end in "\n" here, as in the core; in the box it is "\r", which is as long.
+using System.Text.Json.Nodes;
+
 namespace Ravn;
 
 /// At a place, take so many characters away and put this there.
 public sealed record Edit(int At, int Removed, string Text, int? Cursor = null)
 {
+    /// As the core says it.
+    public static Edit Of(JsonNode said) => new(said["at"]!.GetValue<int>(), said["removed"]!.GetValue<int>(), said["text"]!.GetValue<string>(), said["cursor"]?.GetValue<int>());
     public string On(string text) => string.Concat(text.AsSpan(0, At), Text, text.AsSpan(At + Removed));
     /// Where a place in the text is afterwards.
     public int Moved(int place) => place <= At ? place : place >= At + Removed ? place + Text.Length - Removed : At + Text.Length;
@@ -140,11 +144,16 @@ public sealed class Sheet
     /// The same where nobody's cursor tells: no more than what is another.
     public static Edit? Difference(string was, string now) => Difference(was, now, was.AsSpan().CommonPrefixLength(now));
 
+    /// What was typed.  With the cursor right behind it that says which of two alike is new; when it has been put somewhere else, it
+    /// would only have what lies between counted in.
+    private static Edit? Least(string was, string now, int cursor) =>
+        Difference(was, now, cursor) is not { } by || Difference(was, now) is not { } least ? null : by.Text.Length > least.Text.Length ? least : by;
+
     /// The box shows this now, with its cursor there: what to send, if anything can be.  `selected` is what was selected
     /// when it was typed, if that went on outside the part: then all of it is what was typed over.
     public Edit? Typed(string now, int cursor, (int From, int To)? selected = null)
     {
-        if (Waiting || Difference(Shown, now, cursor) is not { } edit) return null;
+        if (Waiting || Least(Shown, now, cursor) is not { } edit) return null;
         if (selected is { } all)
         {
             var (a, rest) = (Math.Clamp(all.From - From, 0, Shown.Length), Shown.Length - Math.Clamp(all.To - From, 0, Shown.Length));
@@ -166,9 +175,9 @@ public sealed class Sheet
     /// The answer to an edit within a line, which is on screen already.
     public void Done(Edit? change) { under--; if (!Take(change)) astray = true; }
 
-    /// Where what is selected on screen will be when the answer has been put in; to be asked before `Answered`.  What was sent is on
+    /// Where what is selected on screen will be when the answer has been put in; to be asked before `Take`.  What was sent is on
     /// screen already, so if the answer is to that, only what the core did otherwise moves anything.
-    public (int Anchor, int Active) Kept(Edit? change, (int Anchor, int Active) ends)
+    private (int Anchor, int Active) Kept(Edit? change, (int Anchor, int Active) ends)
     {
         change = Whole.Least(change ?? new Edit(From, 0, ""));
         if (Shown == theirs) return change.Kept(ends);
@@ -179,12 +188,22 @@ public sealed class Sheet
         return Difference(was, will) is { } otherwise ? (otherwise with { At = at + otherwise.At }).Kept(ends) : ends;
     }
 
-    /// The answer waited for.  `now` and `cursor` are the box's; what it is to show comes back, and where in it
-    /// the cursor belongs, or null when it is to stay by the words it is at.
-    /// `elsewhere`: the user has selected something else meanwhile.  The box's cursor does not tell, when that is outside the part.
-    public (string Text, int? Cursor) Answered(Edit? change, string now, int cursor, bool elsewhere = false)
+    /// The answer waited for.  `now` is in the box, and `ends` is what is selected on screen, in the whole text; `then` is what was
+    /// selected when the waiting began.  What the box is to show comes back, what is to be selected, and whether that is where the core
+    /// puts the cursor.  When the user has selected something else meanwhile, those letters stay selected.
+    public (string Text, (int Anchor, int Active) Ends, bool Goes) Answered(Edit? change, string now, (int Anchor, int Active) ends, (int, int) then)
     {
-        var (typed, was, choice) = (Difference(Shown, now, cursor), From, Choice);
+        var cursor = Math.Clamp(Math.Max(ends.Anchor, ends.Active) - From, 0, now.Length);
+        var (typed, was) = (Least(Shown, now, cursor), From);
+        var here = From + (typed?.At + typed?.Text.Length ?? 0);
+        var stays = typed is null ? ends == then : ends == (here, here);
+        if (typed is not null)
+        {
+            cursor = typed.At + typed.Text.Length;
+            // As if it had not been typed yet.
+            ends = new Edit(From + typed.At, typed.Text.Length, Shown.Substring(typed.At, typed.Removed)).Kept(ends);
+        }
+        ends = Kept(change, ends);
         change = change is null ? null : Whole.Least(change);
         var whole = Take(change) && !astray;
         // Within the part, by what is on screen; anywhere else by what the core says it did.
@@ -192,21 +211,23 @@ public sealed class Sheet
         int Moved(int at) => whole ? From + (moves?.Moved(at) ?? at) : change?.Moved(was + at) ?? was + at;
         Waiting = false;
 
-        int? here = null;
-        if (typed is not null) here = change?.Cursor + cursor - cursorThen;
-        else if (cursor == cursorThen && !elsewhere) here = change?.Cursor;
+        int? to = null;
+        if (typed is not null) to = change?.Cursor + cursor - cursorThen;
+        else if (stays) to = change?.Cursor;
         var (at, end) = (0, 0);
         if (typed is not null)
         {
             if (change?.Cursor is { } place && typed.At <= cursorThen && cursorThen <= typed.At + typed.Removed) (at, end) = (place + typed.At - cursorThen, place + typed.At - cursorThen + typed.Removed);
-            else { (at, end) = (Moved(typed.At), Moved(typed.At + typed.Removed)); here = at; }
+            else { (at, end) = (Moved(typed.At), Moved(typed.At + typed.Removed)); to = at; }
         }
-        var goes = here ?? Moved(cursor);
+        var goes = to ?? Moved(cursor);
         if (!whole || goes < From || goes > From + theirs.Length || at < From && typed is not null || TooLong) Choose(Whole.Line(Math.Clamp(goes, 0, Whole.Length)));
         Shown = theirs;
-        if (typed is null) return (theirs, here - From ?? (Choice == choice || elsewhere ? null : Math.Clamp(goes - From, 0, theirs.Length)));
+        if (typed is null) return (theirs, to is { } there ? (there, there) : ends, to is not null);
         (at, end) = (OfWhole(at - From), OfWhole(end - From));
-        return (new Edit(at, Math.Max(0, end - at), typed.Text).On(theirs), at + Math.Clamp(cursor - typed.At, 0, typed.Text.Length));
+        var again = new Edit(at, Math.Max(0, end - at), typed.Text);
+        here = From + at + typed.Text.Length;
+        return (again.On(theirs), stays ? (here, here) : (again with { At = From + at }).Kept(ends), stays);
     }
 
     /// Something unasked, at the end or changing no letter: what the box is to show, and what was done, with the place

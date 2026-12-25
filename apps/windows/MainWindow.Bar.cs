@@ -55,6 +55,7 @@ public sealed partial class MainWindow
         {
             narrow = e.NewSize.Width < 640;
             foreach (var part in new FrameworkElement[] { back, on, length, slower, faster }) part.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            undo.Visibility = redo.Visibility = e.NewSize.Width < 560 ? Visibility.Collapsed : Visibility.Visible;
             ShowDoubts();
         };
     }
@@ -90,8 +91,10 @@ public sealed partial class MainWindow
         foreach (var (label, by, tip) in new[] { ("−1 s", -1.0, "Earlier"), ("−0.1 s", -0.1, "Earlier"), ("+0.1 s", 0.1, "Later"), ("+1 s", 1.0, "Later") }) steps.Children.Add(Worded(label, () => MoveTimes(by), tip));
         var all = Worded("Auto-sync", () => Do("fit"));
         var shut = Icon("\uE711", "Close (Esc)", () => ShowCard(null), needsText: false);
-        timing.Child = Beside(new Grid { ColumnSpacing = 8 }, 3, now, steps, all, tie, shut);
+        var card = Beside(new Grid { ColumnSpacing = 8, RowSpacing = 8 }, 3, now, steps, all, tie, shut);
+        timing.Child = card;
         tie.HorizontalAlignment = HorizontalAlignment.Right;
+        TwoRows(card, steps, 1, 0, 5);
     }
 
     private void ShowTiming()
@@ -148,15 +151,19 @@ public sealed partial class MainWindow
         (sized.MinWidth, sized.TextAlignment) = (24, TextAlignment.Center);
         var (first, size, last) = (Row(4, fonts.Select(f => (UIElement)f.Button).ToArray()), Row(0, Icon("\uE738", "Smaller text", "smaller"), sized, Icon("\uE710", "Larger text", "larger")), Row(4, aparts.Select(a => (UIElement)a.Button).ToArray()));
         style.Child = Beside(new Grid { ColumnSpacing = 16, RowSpacing = 8, HorizontalAlignment = HorizontalAlignment.Center }, -1, first, size, last);
-        // Two rows where there is no room for one.
-        ((Grid)style.Child).RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        ((Grid)style.Child).RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        TwoRows((Grid)style.Child, last, 2, 0, 2);
+    }
+
+    /// Two rows where there is no room for one: a part of it goes to the second.
+    private void TwoRows(Grid card, FrameworkElement part, int column, int under, int wide)
+    {
+        for (var i = 0; i < 2; i++) card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         low.SizeChanged += (_, e) =>
         {
-            var tight = e.NewSize.Width < 600;
-            Grid.SetRow(last, tight ? 1 : 0);
-            Grid.SetColumn(last, tight ? 0 : 2);
-            Grid.SetColumnSpan(last, tight ? 2 : 1);
+            var tight = e.NewSize.Width < 640;
+            Grid.SetRow(part, tight ? 1 : 0);
+            Grid.SetColumn(part, tight ? under : column);
+            Grid.SetColumnSpan(part, tight ? wide : 1);
         };
     }
 

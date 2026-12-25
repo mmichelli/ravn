@@ -45,6 +45,7 @@ public static class Theme
                 <SolidColorBrush x:Key="RavnStillBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
                 <SolidColorBrush x:Key="RavnAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                 <SolidColorBrush x:Key="RavnSaidBrush" Color="Transparent" />
+                <SolidColorBrush x:Key="RavnBlockBrush" Color="Transparent" />
                 <SolidColorBrush x:Key="RavnSaidEdgeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                 <SolidColorBrush x:Key="RavnMatchBrush" Color="Transparent" />
                 <SolidColorBrush x:Key="RavnMatchEdgeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -133,6 +134,7 @@ public static class Theme
             ["RavnAccentBrush"] = Tint(0xFF, accent),
             ["RavnInkBrush"] = Tint(0xFF, ink), ["RavnMutedBrush"] = Tint(0x9E, ink), ["RavnStillBrush"] = Tint(0x61, ink),
             ["RavnSaidBrush"] = Tint(dark ? 0x4D : 0x2E, accent), ["RavnSaidEdgeBrush"] = Tint(0, 0),
+            ["RavnBlockBrush"] = Tint(0x73, accent),
             ["RavnMatchBrush"] = Tint(dark ? 0x57 : 0x61, 0xE0AA3C), ["RavnMatchEdgeBrush"] = Tint(0, 0),
             // The one gone to: the field has the keyboard, so the selection is hardly seen.
             ["RavnNowBrush"] = Tint(dark ? 0xB3 : 0xCC, 0xE0961E),

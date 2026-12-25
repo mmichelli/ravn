@@ -3,9 +3,11 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
 namespace Ravn;
@@ -18,6 +20,12 @@ public sealed partial class MainWindow
     private readonly List<Action> keyed = new();
     private string? keysFile;
     private DateTime keysRead;
+
+    /// Those that are the app's; the other commands that keys have are only for the text, and the core does them.
+    private HashSet<string> actions = new();
+    private readonly Hands hands;
+    /// The sets of keys there are: "vim", and what it is called.
+    private List<(string Id, string Name)> sets = new();
 
     private string KeyOf(string id) => shownKeys.GetValueOrDefault(id, "");
     private void Tip(FrameworkElement what, string says, string id)
@@ -39,6 +47,9 @@ public sealed partial class MainWindow
             if (said["keys"] is null) return;
             keymap = new Keymap(said["keys"]!.AsArray().Select(k => (k![0]!.GetValue<string>(), k[1]!.GetValue<string>())));
             shownKeys = said["shown"]!.AsObject().ToDictionary(k => k.Key, k => k.Value!.GetValue<string>());
+            actions = shownKeys.Keys.ToHashSet();
+            sets = said["sets"]!.AsArray().Select(k => (k![0]!.GetValue<string>(), k[1]!.GetValue<string>())).ToList();
+            hands.Choose(said["chosen"]!.GetValue<string>(), said["block"]!.GetValue<bool>());
             foreach (var tell in keyed) tell();
             if (keysFile is null || open) { keysFile = said["path"]!.GetValue<string>(); keysRead = KeysChanged(); }
             if (!open) return;
@@ -47,7 +58,88 @@ public sealed partial class MainWindow
         });
     }
 
-    private static readonly HashSet<string> WithoutText = new() { "palette", "open", "import", "settings", "keys", "keymap", "about", "close" };
+    private void ChooseKeys(string id)
+    {
+        Ask("settings", new JsonObject { ["keys"] = id });
+        ReadKeys();
+    }
+
+    private static readonly HashSet<string> WithoutText = new() { "palette", "open", "import", "settings", "keys", "keymap", "keys-vscode", "keys-vim", "keys-emacs", "about", "close" };
+
+    /// An action that a key has.
+    private void Act(string id)
+    {
+        // Emacs looks further with the key it looks with.
+        if (id == "find" && hands.Chosen == "emacs" && IsShown(finding) && !InText && findText.Text.Length > 0) { GoMatch(true); return; }
+        // The keys that come before the list of commands is there are for its field, and not for the text.
+        if (id == "palette") { hands.Hold(done => _ = Palette(done)); return; }
+        Do(id);
+    }
+
+    // ---- what the hands ask of the window (Hands.cs) ----
+
+    public bool InText => IsOpen && ReferenceEquals(FocusManager.GetFocusedElement(root.XamlRoot), pane.Box);
+    bool IHanded.HalfPressed => keymap.Waits;
+    (int Anchor, int Active) IHanded.Picked { get => pane.Ends; set { StopFollowing(); pane.Pick(value); } }
+    bool IHanded.Behind { get { Look(); return sheet.Waiting; } }
+    void IHanded.WhenTold(Action then) => next.Enqueue(then);
+    void IHanded.Stand(int at) => pane.Stand(at);
+    void IHanded.AskHands(string cmd, Func<JsonObject> with, Action<JsonNode> then) => Change(cmd, with, then);
+    void IHanded.Put(Edit change)
+    {
+        sheet.Wait(pane.Caret);
+        selected = pane.Ends;
+        Answered(change);
+        StopFollowing();
+        // The places of the words are others now.
+        pane.Say(null, false);
+        showSaid = cueStale = true;
+        pane.Pick(pane.Ends);
+        if (IsShown(finding)) FindSoon();
+    }
+    void IHanded.PutOnClipboard(string text) { if (TextPane.PutOnClipboard(text)) ours = GetClipboardSequenceNumber(); }
+    /// Windows counts each time that something is put on the clipboard.
+    private uint ours;
+    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    async void IHanded.Clipboard(Action<string, bool> then)
+    {
+        if (ours != 0 && ours == GetClipboardSequenceNumber()) { then("", true); return; }
+        var text = "";
+        try
+        {
+            var there = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+            if (there.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text)) text = await there.GetTextAsync();
+        }
+        catch (COMException) { }   // another program has the clipboard just now
+        then(text.Replace("\r\n", "\n").Replace('\r', '\n'), false);
+    }
+    void IHanded.GoRows(int rows, bool select, bool stay) { StopFollowing(); pane.GoRows(rows, select, stay); }
+    void IHanded.GoHalves(int halves, bool select, bool stay) { StopFollowing(); pane.GoHalves(halves, select, stay); }
+    void IHanded.Middle() { StopFollowing(); pane.Middle(); }
+    void IHanded.Find(string text, bool on, Action done)
+    {
+        if (findText.Text != text) { put = findText.Text = text; alsoTaken.Clear(); }
+        GoMatch(on, done);
+    }
+    void IHanded.Run(string id, Action done)
+    {
+        switch (id)
+        {
+            case "palette": _ = Palette(done); break;
+            case "find-next" or "find-back": GoMatch(id == "find-next", done); break;
+            case "place-back" or "place-on": GoPlace(id == "place-on", done); break;
+            default: Do(id); done(); break;
+        }
+    }
+    void IHanded.ShowBlock() => pane.Blocks = hands.Block;
+
+    /// Where one was in the text before a jump, or after it.
+    private void GoPlace(bool on, Action done)
+    {
+        if (!IsOpen) { done(); return; }
+        pane.Box.Focus(FocusState.Programmatic);
+        hands.Go(on, done);
+    }
 
     /// Do something by its name.
     private void Do(string id)
@@ -55,7 +147,7 @@ public sealed partial class MainWindow
         if (!IsOpen && !WithoutText.Contains(id)) return;
         switch (id)
         {
-            case "palette": _ = Palette(); break;
+            case "palette": _ = Palette(() => { }); break;
             case "open": _ = Choose(); break;
             case "import": _ = Import(); break;
             case "export": _ = Export(); break;
@@ -68,6 +160,9 @@ public sealed partial class MainWindow
             case "undo" or "redo": Change(id); break;
             case "find": ShowFind(false); break;
             case "replace": ShowFind(true); break;
+            case "find-next" or "find-back": GoMatch(id == "find-next"); break;
+            case "place-back" or "place-on": hands.Hold(done => GoPlace(id == "place-on", done)); break;
+            case "keys-vscode" or "keys-vim" or "keys-emacs": ChooseKeys(id["keys-".Length..]); break;
             case "doubt": GoDoubt(back: false); break;
             case "doubt-back": GoDoubt(back: true); break;
             case "checked": Checked(true); break;
@@ -103,7 +198,7 @@ public sealed partial class MainWindow
 
     // ---- a key that is pressed ----
 
-    private static List<string> Named(VirtualKey key, bool ctrl, bool shift, bool alt)
+    private static Stroke Named(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
         var cmd = Held(VirtualKey.LeftWindows) || Held(VirtualKey.RightWindows);
         var word = key switch
@@ -113,13 +208,22 @@ public sealed partial class MainWindow
             >= VirtualKey.F1 and <= VirtualKey.F12 => $"f{key - VirtualKey.F1 + 1}",
             _ => "",
         };
-        return Keymap.Names(ctrl, alt, shift, cmd, word.Length > 0 ? word : Sign(key, false), word.Length > 0 ? "" : Sign(key, true));
+        // AltGr only chooses a sign, and to Windows it is Ctrl and Alt.
+        if (ctrl && Held(VirtualKey.RightMenu) && word.Length == 0 && Sign(key, shift, altGr: true) is { Length: > 0 } sign)
+            return new Stroke((int)key, new[] { sign }, sign, "", sign);
+        var names = Keymap.Names(ctrl, alt, shift, cmd, word.Length > 0 ? word : Sign(key, false), word.Length > 0 ? "" : Sign(key, true));
+        var typed = ctrl || alt || cmd || word.Length > 0 && word != "space" ? "" : Sign(key, shift, caps: true);
+        // "[" is on another key on many keyboards, so to Vim a sign is what it says and not where it is.
+        var says = word.Length == 0 && Sign(key, shift) is { Length: 1 } s && (char.IsPunctuation(s[0]) || char.IsSymbol(s[0])) ? Keymap.Names(ctrl, alt, shift, cmd, s, "")[0] : names.FirstOrDefault() ?? "";
+        return new Stroke((int)key, names, says, word, typed, ctrl, shift, alt);
     }
     /// What a key types on this keyboard, whatever else is held.
-    private static string Sign(VirtualKey key, bool shift)
+    private static string Sign(VirtualKey key, bool shift, bool altGr = false, bool caps = false)
     {
         var (held, typed) = (new byte[256], new char[8]);
         if (shift) held[(int)VirtualKey.Shift] = 0x80;
+        if (altGr) held[(int)VirtualKey.Control] = held[(int)VirtualKey.Menu] = 0x80;
+        if (caps && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.CapitalLock).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Locked)) held[(int)VirtualKey.CapitalLock] = 1;
         // 4: only looked up, so that an accent waiting for its letter goes on waiting.
         var n = ToUnicodeEx((uint)key, 0, held, typed, typed.Length, 4, GetKeyboardLayout(0));
         return n != 0 && !char.IsControl(typed[0]) ? typed[0].ToString() : "";
@@ -145,7 +249,7 @@ public sealed partial class MainWindow
     }
 
     /// Everything that can be done now, found by typing.
-    private async Task Palette()
+    private async Task Palette(Action opened)
     {
         var field = new TextBox { PlaceholderText = T("Search commands") };
         AutomationProperties.SetName(field, T("Search commands"));
@@ -193,9 +297,12 @@ public sealed partial class MainWindow
             e.Handled = e.Key is VirtualKey.Down or VirtualKey.Up or VirtualKey.Enter;
             if (e.Key == VirtualKey.Enter) Run(list.SelectedIndex); else if (e.Handled) Mark(list.SelectedIndex + (e.Key == VirtualKey.Down ? 1 : -1));
         };
-        dialog.Opened += (_, _) => field.Focus(FocusState.Programmatic);
+        // Once, also when it never opened.
+        void Open() { var then = opened; opened = () => { }; then(); }
+        dialog.Opened += (_, _) => { field.Focus(FocusState.Programmatic); DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Open); };
         Search();
         await Ask(dialog);
+        Open();
         // Once the list is gone, so that what is asked for has the window to itself.
         if (chosen is not null) Do(chosen);
     }

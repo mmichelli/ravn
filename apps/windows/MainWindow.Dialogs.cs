@@ -188,6 +188,8 @@ public sealed partial class MainWindow
         back.ValueChanged += (_, e) => { if (double.IsNaN(e.NewValue)) { back.Value = stepBack; return; } stepBack = e.NewValue; Ask("settings", new JsonObject { ["step_back"] = stepBack }); };
         var goes = new ToggleSwitch { Header = T("Click text to jump in the recording"), IsOn = clickGoes };
         goes.Toggled += (_, _) => Ask("settings", new JsonObject { ["click_goes"] = clickGoes = goes.IsOn });
+        var keys = new ComboBox { Header = T("Keyboard shortcuts"), ItemsSource = sets.Select(k => k.Name).ToList(), SelectedIndex = sets.FindIndex(k => k.Id == hands.Chosen), MinWidth = 160 };
+        keys.SelectionChanged += (_, _) => { if (keys.SelectedIndex >= 0) ChooseKeys(sets[keys.SelectedIndex].Id); };
         var own = new ToggleSwitch { Header = T("Use system colours"), IsOn = !Theme.Own };
         // WinUI takes its colours as it starts.  That is said when it matters, and not before.
         var later = Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14);
@@ -208,7 +210,7 @@ public sealed partial class MainWindow
             }
         }
         Ask("voices", null, ShowVoices);
-        var parts = new List<UIElement> { back, goes, voices, own, later, Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
+        var parts = new List<UIElement> { back, goes, keys, voices, own, later, Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
         foreach (var (name, folder) in new[] { ("Earlier versions", "versions"), ("Speech models", "models") })
         {
             var path = hello?["folders"]?[folder]?.GetValue<string>() ?? Path.Combine(App.Data, folder);
