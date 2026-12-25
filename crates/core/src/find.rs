@@ -28,7 +28,7 @@ pub fn find(doc: &Doc, what: &str, exact: bool, whole: bool) -> Vec<(usize, usiz
 pub fn doubtful(doc: &Doc, limit: f32) -> Vec<(usize, usize)> {
     let (mut found, mut start) = (Vec::new(), 0);
     for turn in &doc.turns {
-        found.extend(turn.words.iter().filter(|w| w.sure < limit).map(|w| (start + w.at, w.len)));
+        found.extend(turn.words.iter().filter(|w| (0.0..limit).contains(&w.sure)).map(|w| (start + w.at, w.len)));
         start += turn.len() + 1;
     }
     found

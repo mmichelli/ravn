@@ -15,14 +15,24 @@ mod speech;
 use ravn_core::{engine::{Event, Why}, Turn};
 use sound::RATE;
 use speech::Heard;
-use std::{io::Write, path::Path};
+use std::{collections::BTreeMap, io::Write, path::Path, sync::{mpsc, Arc, Mutex}};
 
 /// A turn is not made longer than this when there is a sentence to end it at, in seconds.
 const LONG: f64 = 45.0;
 /// A silence this long after a sentence begins a new paragraph.
 const PAUSE: f64 = 2.5;
 /// How different two voices must sound to be two people, when nobody has said how many there are.
-const APART: f32 = 0.6;
+const APART: f32 = 0.85;
+/// Stretches of speech no further apart than this are transcribed together, up to so much at once, in samples.
+/// With 14 seconds at once instead of 8, NB-Whisper left out a sixth of the words of a Norwegian phone call.
+const NEAR: usize = RATE;
+const AT_ONCE: usize = RATE * 8;
+/// This much speech without a word written for it is listened to again, in seconds.
+const MISSED: f64 = 2.0;
+/// What stands where somebody speaks and the model wrote nothing: nobody is to think it is all there.
+const UNHEARD: &str = "[…]";
+/// How many threads one stretch of speech is transcribed with.  More stretches at once do more than more threads on one.
+const EACH: i32 = 2;
 
 fn say(e: &Event) {
     let mut out = std::io::stdout().lock();
@@ -83,7 +93,7 @@ fn run(args: &[String]) -> Result<(), Why> {
     let sound = sound::read(Path::new(&args[0]))?;
     took("read");
     say(&Event::Opened { duration: sound.len() as f64 / RATE as f64 });
-    let mut speech = speech::Models::open(models, &languages, threads).ok_or(Why::Models)?;
+    let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
     took("models open");
     let voices = if count == Some(1) { vec![(0.0, sound.len() as f64 / RATE as f64, 0)] } else {
         let mut last = -1.0;
@@ -92,11 +102,51 @@ fn run(args: &[String]) -> Result<(), Why> {
     took("voices told apart");
     let skip = ((from.max(0.0) * RATE as f64) as usize).min(sound.len());
     let mut turns = Turns { voices, words: Vec::new(), speaker: None, lang: String::new(), out: Vec::new() };
-    speech::pieces(models, &sound[skip..], |piece| {
-        let at = (skip + piece.start) as f64 / RATE as f64;
-        let (heard, lang) = speech.write(&piece.samples);
-        turns.add(heard.into_iter().map(|(t, a, b, sure)| (t, at + a, at + b, sure)).collect(), &lang);
-        for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
+    let hands = (threads / EACH).max(1) as usize;
+    std::thread::scope(|scope| {
+        // Found in order, written down several at a time, and put together in order again.
+        let (give, take) = mpsc::sync_channel::<(usize, Vec<(f64, f64)>, String)>(hands);
+        let (take, (tell, told)) = (Arc::new(Mutex::new(take)), mpsc::channel());
+        for _ in 0..hands {
+            let (take, tell, speech, sound) = (take.clone(), tell.clone(), &speech, &sound);
+            scope.spawn(move || loop {
+                let Ok((n, stretches, lang)) = take.lock().expect("nobody panics with it").recv() else { break };
+                let heard = all_of(&stretches, |from, to| {
+                    let range = (from * RATE as f64) as usize..((to * RATE as f64) as usize).min(sound.len());
+                    speech.write(&sound[range], &lang).into_iter().map(|(t, a, b, sure)| (t, from + a, from + b, sure)).collect()
+                });
+                if tell.send((n, heard, lang)).is_err() { break }
+            });
+        }
+        drop((take, tell));
+        let (speech, sound) = (&speech, &sound);
+        let found = scope.spawn(move || {
+            let (mut n, mut lang) = (0, String::new());
+            let seconds = |p: &speech::Piece| (p.start as f64 / RATE as f64, p.end as f64 / RATE as f64);
+            let mut send = |(all, lang): (Vec<speech::Piece>, String)| { let _ = give.send((n, all.iter().map(seconds).collect(), lang)); n += 1; };
+            let mut held: Option<(Vec<speech::Piece>, String)> = None;
+            let done = speech::pieces(models, &sound[skip..], |piece| {
+                let piece = skip + piece.start..skip + piece.end;
+                lang = speech.language(&sound[piece.clone()], &lang);
+                match &mut held {
+                    // Neighbours are written down together: the model hears more of what is being talked about.
+                    Some((all, of)) if *of == lang && piece.start.saturating_sub(all[all.len() - 1].end) < NEAR && piece.end - all[0].start <= AT_ONCE => all.push(piece),
+                    _ => if let Some(full) = held.replace((vec![piece], lang.clone())) { send(full) },
+                }
+            });
+            if let Some(last) = held { send(last) }
+            done
+        });
+        let (mut early, mut next) = (BTreeMap::new(), 0);
+        for (n, heard, lang) in told {
+            early.insert(n, (heard, lang));
+            while let Some((heard, lang)) = early.remove(&next) {
+                next += 1;
+                turns.add(heard, &lang);
+                for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
+            }
+        }
+        found.join().ok().flatten()
     }).ok_or(Why::Models)?;
     turns.close();
     for (turn, heard) in turns.out.drain(..) { say(&Event::Turn { turn, heard }) }
@@ -109,6 +159,36 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0].starts_with("--") { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
     if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
+}
+
+/// Where there is speech and no words, in seconds: at least MISSED of it in one place.
+fn missed(speech: &[(f64, f64)], heard: &[Heard]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for &(from, to) in speech {
+        let mut at = from;
+        for w in heard.iter().filter(|w| w.2 > from && w.1 < to) {
+            if w.1 - at >= MISSED { out.push((at, w.1)) }
+            at = at.max(w.2);
+        }
+        if to - at >= MISSED { out.push((at, to)) }
+    }
+    out
+}
+
+/// The words of some stretches of speech.  A model may stop before the end or skip a part, and says
+/// nothing about it: what it left out is given to it once more by itself.
+fn all_of(speech: &[(f64, f64)], mut write: impl FnMut(f64, f64) -> Vec<Heard>) -> Vec<Heard> {
+    let (Some(first), Some(last)) = (speech.first(), speech.last()) else { return Vec::new() };
+    let mut heard = write(first.0, last.1);
+    for (from, to) in missed(speech, &heard) {
+        // Only what falls in the hole: the edges are written already.
+        heard.extend(write(from, to).into_iter().filter(|w| (w.1 + w.2) / 2.0 >= from && (w.1 + w.2) / 2.0 <= to));
+        heard.sort_by(|a, b| a.1.total_cmp(&b.1));
+    }
+    heard.extend(missed(speech, &heard).into_iter().map(|(from, to)| (UNHEARD.to_string(), from, to, 0.0)));
+    heard.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for i in 1..heard.len() { let start = heard[i].1; let w = &mut heard[i - 1]; w.2 = w.2.min(start).max(w.1) }
+    heard
 }
 
 #[cfg(test)]
@@ -147,5 +227,22 @@ mod tests {
         let mut t = turns(&[(0.0, 500.0, 0)]);
         t.add(said(&"one two three four five. ".repeat(30).trim_end(), 0.0), "en");
         assert!(t.out.len() >= 2 && t.out.iter().all(|(t, heard)| t.text.ends_with("five.") && *heard == t.ends()));
+    }
+
+    #[test]
+    fn what_a_model_left_out_is_asked_for_again_and_marked_when_it_stays_away() {
+        let mut asked = Vec::new();
+        let all = all_of(&[(0.0, 4.0), (5.0, 12.0)], |from, to| {
+            asked.push((from, to));
+            if asked.len() == 1 { said("one two three four", 0.0) } else if from < 6.0 { said("five six", 5.0) } else { vec![] }
+        });
+        assert_eq!(asked, [(0.0, 12.0), (5.0, 12.0)]);
+        assert_eq!(all.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "four", "five", "six", UNHEARD]);
+        assert_eq!(all.last().unwrap().3, 0.0);
+    }
+
+    #[test]
+    fn a_pause_is_not_missing_speech() {
+        assert!(missed(&[(0.0, 2.0), (9.0, 11.0)], &[said("a b", 0.0), said("c d", 9.0)].concat()).is_empty());
     }
 }

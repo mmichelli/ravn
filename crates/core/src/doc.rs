@@ -11,6 +11,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// How sure a model was that does not say (NB-Whisper).  It is not the same as being sure.
+pub const UNKNOWN: f32 = -1.0;
+
 /// A word: where it is in its turn's text, in characters, and when it was said, in seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "(usize, usize, f64, f64, f32)", into = "(usize, usize, f64, f64, f32)")]
@@ -19,7 +22,7 @@ pub struct Word {
     pub len: usize,
     pub start: f64,
     pub end: f64,
-    /// How sure the speech model was, from 0 to 1.  A word somebody typed is certain.
+    /// How sure the speech model was, from 0 to 1, or [`UNKNOWN`].  A word somebody typed is certain.
     pub sure: f32,
 }
 
@@ -82,6 +85,10 @@ pub struct Doc {
     undo: Vec<Step>,
     #[serde(skip)]
     redo: Vec<Step>,
+    /// Where words were taken out by the last edit, and when they were said.  An editor replaces
+    /// a word by deleting it and then typing: the new one gets the time of the old.
+    #[serde(skip)]
+    hole: Option<(usize, f64, f64)>,
 }
 
 pub(crate) fn chars(s: &str) -> usize { s.chars().count() }
@@ -129,7 +136,8 @@ impl Turn {
 
     /// Replace characters `from..to` with `new`, which has no line break in it.
     /// Words that are neither changed nor joined to what is new keep their times.
-    fn replace(&mut self, from: usize, to: usize, new: &str) {
+    /// `hole` is when the words were said that stood here until a moment ago.
+    fn replace(&mut self, from: usize, to: usize, new: &str, hole: Option<(f64, f64)>) {
         let added = chars(new);
         let (starts, ends) = (self.starts(), self.ends());
         let text = format!("{}{}{}", cut(&self.text, 0, from), new, cut(&self.text, to, self.len()));
@@ -156,8 +164,8 @@ impl Turn {
                 .filter(|w| before.is_none_or(|b| w.start >= b.end) && after.is_none_or(|a| w.end <= a.start)).collect();
             let low = before.map_or(starts, |b| b.end);
             let high = after.map_or(ends, |a| a.start).max(low);
-            let start = gone.first().map_or(low, |w| w.start).clamp(low, high);
-            let end = gone.last().map_or(high, |w| w.end).clamp(start, high);
+            let start = gone.first().map(|w| w.start).or(hole.map(|h| h.0)).unwrap_or(low).clamp(low, high);
+            let end = gone.last().map(|w| w.end).or(hole.map(|h| h.1)).unwrap_or(high).clamp(start, high);
             let letters: usize = found[run.clone()].iter().map(|f| f.1).sum();
             let mut t = start;
             for j in run.clone() {
@@ -270,25 +278,30 @@ impl Doc {
         let ((first, from), (last, to)) = (self.place(at), self.place(at + removed));
         let before: Vec<Turn> = self.turns[first..=last].to_vec();
         let mut turn = before[0].clone();
+        let hole = self.hole.take().filter(|h| h.0 == at && removed == 0).map(|h| (h.1, h.2));
+        if first == last && removed > 0 && new.is_empty() {
+            let gone: Vec<&Word> = turn.words.iter().filter(|w| w.at < to && w.at + w.len > from).collect();
+            if let (Some(a), Some(b)) = (gone.first(), gone.last()) { self.hole = Some((at, a.start, b.end)) }
+        }
         let mut cursor = None;
         let mut turns = Vec::new();
         let mut lines = new.split('\n');
         let head = lines.next().unwrap_or_default();
         // Taking out and putting in is one replacement, so that what is new gets the time of what went.
-        if first == last { turn.replace(from, to, head) } else {
+        if first == last { turn.replace(from, to, head, hole) } else {
             let end = before[last - first].clone();
             let whole = turn.len();
             let join = turn.join(end);
             // Only the line break was taken away: the two are one turn, with a space between.
             if removed == 1 && new.is_empty() { cursor = Some((0, join)) } else {
                 let gap = turn.len() - whole - before[last - first].len();
-                turn.replace(from, join + gap + to, head);
+                turn.replace(from, join + gap + to, head, None);
             }
         }
         let mut c = from + chars(head);
         for line in lines {
             let mut rest = turn.split_off(c);
-            rest.replace(0, 0, line);
+            rest.replace(0, 0, line, None);
             turns.push(std::mem::replace(&mut turn, rest));
             c = chars(line);
         }
@@ -367,7 +380,7 @@ impl Doc {
         let n = self.turns.len();
         self.step(0, n, cursor, |_, turns| for &(t, c, len) in spots.iter().rev() {
             let end = (c + len).min(turns[t].len());
-            turns[t].replace(c, end, new);
+            turns[t].replace(c, end, new, None);
         })
     }
 
@@ -456,7 +469,7 @@ mod tests {
         for (i, c) in "Tromsø".chars().enumerate() { d.edit(10 + i, 0, &c.to_string()); }
         assert_eq!(d.turns[0].text, "we met in Tromsø last year");
         let w = &d.turns[0].words[3];
-        assert!(w.start >= 2.8 && w.end <= 4.0, "between its neighbours: {w:?}");
+        assert_eq!((w.start, w.end), (3.0, 3.8), "the time of the word that was deleted");
         sound(&d);
         // The run of typing is one step, the deletion another.
         d.undo();

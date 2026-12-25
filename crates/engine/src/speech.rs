@@ -1,6 +1,7 @@
 //! The models: finding speech, telling voices and languages apart, and writing down what is said.
 
 use crate::sound::RATE;
+use ravn_core::doc::UNKNOWN;
 use sherpa_onnx::*;
 use std::path::{Path, PathBuf};
 
@@ -13,8 +14,8 @@ const TINY: &str = "sherpa-onnx-whisper-tiny";
 
 fn file(dir: &Path, name: &str) -> Option<String> { Some(dir.join(name)).filter(|p| p.is_file()).map(|p| p.display().to_string()) }
 
-/// A stretch with somebody speaking in it: where it starts, in samples, and its sound.
-pub struct Piece { pub start: usize, pub samples: Vec<f32> }
+/// A stretch with somebody speaking in it, in samples.
+pub type Piece = std::ops::Range<usize>;
 
 /// The stretches of speech in `sound`, none longer than 20 seconds.
 pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Option<()> {
@@ -26,7 +27,8 @@ pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Opti
     let vad = VoiceActivityDetector::create(&config, 60.0)?;
     let mut drain = |vad: &VoiceActivityDetector| while !vad.is_empty() {
         let Some(s) = vad.front() else { break };
-        let piece = Piece { start: s.start().max(0) as usize, samples: s.samples().to_vec() };
+        let start = s.start().max(0) as usize;
+        let piece = start..(start + s.samples().len()).min(sound.len());
         vad.pop();
         each(piece);
     };
@@ -41,6 +43,8 @@ pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Opti
 pub fn voices(models: &Path, sound: &[f32], count: Option<usize>, threads: i32, apart: f32, mut done: impl FnMut(f64)) -> Option<Vec<(f64, f64, usize)>> {
     let mut config = OfflineSpeakerDiarizationConfig::default();
     config.segmentation.pyannote.model = Some(file(models, TURNS)?);
+    // A quarter of a window at a time: as good as a tenth on what it was tried on, in under half the time.
+    config.segmentation.pyannote.window_shift_ratio = 0.25;
     config.segmentation.num_threads = threads;
     config.embedding = SpeakerEmbeddingExtractorConfig { model: Some(file(models, VOICE)?), num_threads: threads, ..Default::default() };
     config.clustering = FastClusteringConfig { num_clusters: count.map_or(-1, |n| n as i32), threshold: apart, ..Default::default() };
@@ -52,10 +56,38 @@ pub fn voices(models: &Path, sound: &[f32], count: Option<usize>, threads: i32, 
     }).collect())
 }
 
+/// A model may cut a letter such as å in two, and writes each half as a byte: "<0xC3>", "<0xA5>".
+/// The letter is put together in the first of the pieces it is in.
+fn whole_letters(tokens: &[String]) -> Vec<String> {
+    let byte = |t: &str| t.strip_prefix("<0x")?.strip_suffix('>').and_then(|h| u8::from_str_radix(h, 16).ok());
+    // A piece may also hold a whole word and end in half a letter: "p<0xC3>".
+    let bytes = |t: &str| -> Vec<u8> {
+        let (mut out, mut rest) = (Vec::new(), t);
+        while !rest.is_empty() {
+            match rest.get(..6).and_then(byte) {
+                Some(b) => { out.push(b); rest = &rest[6..] }
+                None => { let c = rest.chars().next().expect("not empty"); out.extend(c.to_string().bytes()); rest = &rest[c.len_utf8()..] }
+            }
+        }
+        out
+    };
+    let mut out = vec![String::new(); tokens.len()];
+    let (mut held, mut from): (Vec<u8>, usize) = (Vec::new(), 0);
+    for (i, t) in tokens.iter().enumerate() {
+        if held.is_empty() { from = i }
+        held.extend(bytes(t));
+        let half = std::str::from_utf8(&held).is_err_and(|e| e.error_len().is_none());
+        if half && i + 1 < tokens.len() && held.len() < 64 { continue }
+        out[from] = String::from_utf8_lossy(&held).replace('\u{fffd}', "");
+        held.clear();
+    }
+    out
+}
+
 /// A word as it was heard: the text, start and end in seconds from the start of the piece, how sure.
 pub type Heard = (String, f64, f64, f32);
 
-pub struct Models { main: Option<OfflineRecognizer>, norwegian: Option<OfflineRecognizer>, detector: Option<SpokenLanguageIdentification>, languages: Vec<String>, last: String }
+pub struct Models { main: Option<OfflineRecognizer>, norwegian: Option<OfflineRecognizer>, detector: Option<SpokenLanguageIdentification>, languages: Vec<String> }
 
 impl Models {
     /// The models that `languages` need.  None when one of them is not here.
@@ -89,30 +121,32 @@ impl Models {
             Some(SpokenLanguageIdentification::create(&c)?)
         } else { None };
         let languages: Vec<String> = languages.iter().map(|l| if norwegian_code(l) { "no".into() } else { l.clone() }).collect();
-        Some(Models { main, norwegian, detector, last: languages.first().cloned().unwrap_or_default(), languages })
+        Some(Models { main, norwegian, detector, languages })
     }
 
-    /// What is said in a piece, and in which language.
-    pub fn write(&mut self, samples: &[f32]) -> (Vec<Heard>, String) {
-        // Too short to tell a language by: it is taken to be the one spoken last.
-        if let Some(d) = self.detector.as_ref().filter(|_| samples.len() > 2 * RATE) {
-            let stream = d.create_stream();
-            stream.accept_waveform(RATE as i32, samples);
-            if let Some(found) = d.compute(&stream) {
-                // Its neighbours are what a small model takes Norwegian for.
-                let found = if matches!(found.lang.as_str(), "nn" | "da" | "sv") && !self.languages.contains(&found.lang) { "no".to_string() } else { found.lang };
-                if self.languages.contains(&found) { self.last = found }
-            }
-        }
-        let norwegian = self.main.is_none() || (self.last == "no" && self.norwegian.is_some());
-        let Some(model) = (if norwegian { self.norwegian.as_ref() } else { self.main.as_ref() }) else { return Default::default() };
+    /// The language of a piece: what it sounds like, or for a short one, that of the piece before.
+    pub fn language(&self, samples: &[f32], before: &str) -> String {
+        let last = if before.is_empty() { self.languages.first().cloned().unwrap_or_default() } else { before.to_string() };
+        let Some(d) = self.detector.as_ref().filter(|_| samples.len() > 2 * RATE) else { return last };
+        let stream = d.create_stream();
+        stream.accept_waveform(RATE as i32, samples);
+        let Some(found) = d.compute(&stream).map(|f| f.lang) else { return last };
+        // Its neighbours are what a small model takes Norwegian for.
+        let found = if matches!(found.as_str(), "nn" | "da" | "sv") && !self.languages.contains(&found) { "no".to_string() } else { found };
+        if self.languages.contains(&found) { found } else { last }
+    }
+
+    /// What is said in a piece in `language`.  Several may be asked for at once.
+    pub fn write(&self, samples: &[f32], language: &str) -> Vec<Heard> {
+        let norwegian = self.main.is_none() || (language == "no" && self.norwegian.is_some());
+        let Some(model) = (if norwegian { self.norwegian.as_ref() } else { self.main.as_ref() }) else { return Vec::new() };
         let stream = model.create_stream();
         // The library stops a Whisper at six tokens a second, which cuts quick Norwegian speech short.
         if norwegian { stream.set_option("max_tokens_per_second", "12") }
         stream.accept_waveform(RATE as i32, samples);
         model.decode(&stream);
-        let Some(r) = stream.get_result() else { return Default::default() };
-        (words(&r.tokens, r.timestamps.as_deref().unwrap_or_default(), r.durations.as_deref().unwrap_or_default(), &r.ys_log_probs, &r.text, samples.len() as f64 / RATE as f64), self.last.clone())
+        let Some(r) = stream.get_result() else { return Vec::new() };
+        words(&r.tokens, r.timestamps.as_deref().unwrap_or_default(), r.durations.as_deref().unwrap_or_default(), &r.ys_log_probs, &r.text, samples.len() as f64 / RATE as f64)
     }
 }
 
@@ -125,13 +159,14 @@ fn words(tokens: &[String], starts: &[f32], lengths: &[f32], logs: &[f32], text:
         let all: Vec<&str> = text.split_whitespace().collect();
         let letters: usize = all.iter().map(|w| w.chars().count() + 1).sum();
         let mut at = 0.0;
-        return all.iter().map(|w| { let from = at; at += whole * (w.chars().count() + 1) as f64 / letters as f64; (w.to_string(), from, at, 1.0) }).collect();
+        return all.iter().map(|w| { let from = at; at += whole * (w.chars().count() + 1) as f64 / letters as f64; (w.to_string(), from, at, UNKNOWN) }).collect();
     }
+    let tokens = whole_letters(tokens);
     let mut out: Vec<Heard> = Vec::new();
     for (i, t) in tokens.iter().enumerate() {
         let start = starts[i] as f64;
         let end = lengths.get(i).map(|d| start + *d as f64).filter(|e| *e > start).or(starts.get(i + 1).map(|n| *n as f64)).unwrap_or(whole).clamp(start, whole.max(start));
-        let sure = logs.get(i).map_or(1.0, |l| l.exp());
+        let sure = logs.get(i).map_or(UNKNOWN, |l| l.exp());
         let piece = t.trim();
         if piece.is_empty() { continue }
         let mark = piece.chars().all(|c| c.is_ascii_punctuation() || "…«»”“".contains(c));
@@ -161,6 +196,13 @@ mod tests {
         assert_eq!((w[0].0.as_str(), w[0].1 as f32, w[0].2 as f32), ("Tromsø.", 1.0, 1.6));
         assert!((w[0].3 - 0.1).abs() < 0.01, "as doubtful as its worst part, and the full stop does not count");
         assert_eq!(w[1].0, "Ja");
+    }
+
+    #[test]
+    fn a_letter_in_two_halves_is_one_letter() {
+        assert_eq!(whole_letters(&t(&[" mer", " p", "<0xC3>", "<0xA5>", " b", "l<0xC3>", "<0xA5>", "<0xC3>"])).concat(), " mer på blå");
+        let w = words(&t(&[" p", "<0xC3>", "<0xA5>", " ja"]), &[0.0, 0.1, 0.2, 0.5], &[], &[], "", 1.0);
+        assert_eq!((w[0].0.as_str(), w[1].0.as_str(), w[0].2 as f32), ("på", "ja", 0.2));
     }
 
     #[test]
