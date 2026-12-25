@@ -101,6 +101,9 @@ pub fn amount(bytes: u64, language: &str) -> String {
     if language == "en" { said } else { said.replace('.', ",") }
 }
 
+/// Every text in the language now spoken, for an app that is not written in Rust.
+pub fn all() -> Words { now(|(_, words)| words.clone()) }
+
 /// The code of the language now spoken.
 pub fn language() -> String { now(|(code, _)| if code.is_empty() { "en".to_string() } else { code.clone() }) }
 

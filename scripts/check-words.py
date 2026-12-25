@@ -5,7 +5,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 texts = set()
-for file in ["crates/gtk/src/window.rs", "crates/gtk/src/main.rs", "crates/core/src/export.rs"]:
+for file in ["crates/gtk/src/window.rs", "crates/gtk/src/main.rs", "crates/core/src/export.rs", "crates/service/src/main.rs"]:
     source = (root / file).read_text().split("#[cfg(test)]")[0]
     source = re.sub(r"^\s*//.*$", "", source, flags=re.M)
     for text in re.findall(r'"((?:[^"\\]|\\.)*)"', source):

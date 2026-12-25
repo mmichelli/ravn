@@ -1,0 +1,676 @@
+//! The core as a helper process, for the Mac and Windows apps.
+//!
+//! The app starts one for each window and talks to it over standard input and output, a line of
+//! JSON each way.  Nothing listens on a network port.  Places and lengths in the text are counted
+//! in UTF-16 units, as NSTextView and RichEditBox count them.
+//!
+//! A request has an "id" and a "cmd"; its answer has the same id, and "ok".  What is said without
+//! being asked has an "event" and no id.  Either may carry any of these, always in this order of use:
+//!
+//!   "change": {"at","removed","text","cursor"}   do this to the text on screen; "cursor" is null when it stays
+//!   "rows":   {"from","removed","rows":[ROW…]}    the margin: a row for each line of the text
+//!   "state":  STATE                               the rest of the window, whole
+//!   "toast":  "…"                                 to show for a moment
+//!
+//!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
+//!         by the same; "who" is the speaker's number from 0, or null; "doubts" are places in the line
+//!   STATE {"title","path","recording"|null,"duration","speakers":["…"],"note","progress"|null,
+//!          "banner"|null: {"text","button"|null},"undo","redo","doubtful","unsaved"}
+//!
+//! What can be asked:
+//!   hello    data_dir, engine?, models?, system? (the computer's language, "nb-NO")
+//!              → words {english: shown}, language, settings, recent [{"path","name","folder"}], exports [{"to","name","about","extension"}], media ["mp3"…], languages [{"name","codes"}]
+//!   open     path → either "ask": {"name","languages"} for a new recording, to be answered with "begin",
+//!              or "opened": {"text","cursor","time","speed"} and rows and state; "error": "…" when it cannot be
+//!   begin    path, languages [codes], people (0: find out)     → "opened", and it listens
+//!   edit     at, removed, text                                → change…   (do it when the answer comes, or at once and then only check it)
+//!   undo, redo                                                → change…
+//!   speaker  from, to (places in the text), who               → give these turns to a speaker there is
+//!   somebody from, to, text                                   → give them to somebody by name, new or not
+//!   rename   who, text                                        → a name everywhere; one that is taken makes the two one
+//!   find     text, whole                                      → "places": [[at,len]…]
+//!   replace  text, whole, with, only? (a place)               → change…, "count"
+//!   doubt    at, back?                                        → "place": [at,len] | null, and a toast when there is none
+//!   check    at, on                                           → checked up to and with the turn at a place, or not from it
+//!   said     time                                             → "place": [at,len] | null: the word being said
+//!   time     at                                               → "time"
+//!   place    at, time                                         → keeps where the user is
+//!   quote    from, to                                         → "text"
+//!   export   to, path                                         → writes it
+//!   listen                                                    → go on transcribing; "download": {"size"} when models must be asked for first
+//!   download                                                  → the user said yes: fetch them, then listen
+//!   stop                                                      → stop transcribing
+//!   recording path                                            → this is where the recording is
+//!   versions                                                  → "versions": [{"when" (seconds since 1970),"path"}]
+//!   restore  path                                             → "path": a copy beside the transcript, to open in another window
+//!   settings speed?, computer_colours?, step_back?            → kept
+//!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
+
+use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, words::{self, fill, t}, Change, Project};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Req {
+    id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
+    at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, only: Option<usize>, back: bool, on: bool,
+    time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
+
+enum Msg { Line(String), Engine(u32, Event), Ended(u32), Saved(Done), Tick, Eof }
+
+struct Open { project: Project, saver: Saver, recording: PathBuf }
+
+struct App {
+    tx: mpsc::Sender<Msg>, data: PathBuf, engine_path: PathBuf, models: PathBuf,
+    open: Option<Open>, rows: Vec<Row>,
+    engine: Option<Child>, run: u32, getting: bool, done: bool, told_why: bool, taken: bool, progress: Option<f64>, note: String,
+    /// Asked to close: answered when all is saved.
+    closing: Option<u64>,
+}
+
+/// UTF-16 units in the first `chars` characters, and the other way.
+fn wide(text: &str, chars: usize) -> usize { text.chars().take(chars).map(char::len_utf16).sum() }
+fn narrow(text: &str, units: usize) -> usize {
+    let mut at = 0;
+    text.chars().take_while(|c| { let more = at < units; at += c.len_utf16(); more }).count()
+}
+
+const LANGUAGES: [(&str, &[&str]); 4] = [("Norwegian", &["no"]), ("English", &["en"]), ("Norwegian and English", &["no", "en"]), ("Another European language", &[])];
+const TO: [(&str, To); 9] = [("word", To::Word), ("srt", To::Srt), ("vtt", To::Vtt), ("nvivo", To::Nvivo), ("nvivo_mac", To::NvivoMac), ("maxqda", To::Maxqda), ("atlas", To::Atlas), ("text", To::Text), ("markdown", To::Markdown)];
+
+type Out = Map<String, Value>;
+
+impl App {
+    fn new(tx: mpsc::Sender<Msg>) -> App {
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), closing: None }
+    }
+
+    // ---- places ----
+
+    /// A place in the text from UTF-16 units to characters, and back.
+    fn inn(&self, units: usize) -> usize { self.walk(units, |t| t.encode_utf16().count(), |t, n| narrow(t, n), |t| t.chars().count()) }
+    fn out(&self, chars: usize) -> usize { self.walk(chars, |t| t.chars().count(), wide, |t| t.encode_utf16().count()) }
+    fn walk(&self, mut left: usize, long: impl Fn(&str) -> usize, within: impl Fn(&str, usize) -> usize, other: impl Fn(&str) -> usize) -> usize {
+        let Some(o) = &self.open else { return 0 };
+        let mut at = 0;
+        for (i, turn) in o.project.doc.turns.iter().enumerate() {
+            let n = long(&turn.text);
+            if left <= n || i + 1 == o.project.doc.turns.len() { return at + within(&turn.text, left.min(n)) }
+            left -= n + 1;
+            at += other(&turn.text) + 1;
+        }
+        at
+    }
+    fn places(&self, all: &[(usize, usize)]) -> Vec<(usize, usize)> { all.iter().map(|&(a, n)| { let from = self.out(a); (from, self.out(a + n) - from) }).collect() }
+
+    // ---- what the app is told ----
+
+    /// Do something to the document and say what that changes on screen.
+    fn change(&mut self, out: &mut Out, f: impl FnOnce(&mut Project) -> Option<Change>, cursor: bool) -> bool {
+        // Lengths are of the text as it was, places of a text whose beginning is the same in both.
+        let before = self.open.as_ref().map(|o| o.project.doc.turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+        let Some(c) = self.open.as_mut().and_then(|o| f(&mut o.project)) else { return false };
+        let removed = before.map_or(0, |t| units_between(&t, c.at, c.at + c.removed));
+        if let Some(o) = &mut self.open { o.saver.changed() }
+        let to = if cursor { Some(self.out(c.cursor)) } else { None };
+        out.insert("change".into(), json!({ "at": self.out(c.at), "removed": removed, "text": c.inserted, "cursor": to }));
+        self.show(out);
+        true
+    }
+
+    /// The rows that are not as they were, and the state.
+    fn show(&mut self, out: &mut Out) {
+        let now = self.rows();
+        let same = now.iter().zip(&self.rows).take_while(|(a, b)| a == b).count();
+        let tail = now[same..].iter().rev().zip(self.rows[same..].iter().rev()).take_while(|(a, b)| a == b).count();
+        if same + tail < now.len().max(self.rows.len()) { out.insert("rows".into(), json!({ "from": same, "removed": self.rows.len() - same - tail, "rows": now[same..now.len() - tail] })); }
+        self.rows = now;
+        out.insert("state".into(), self.state());
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let Some(o) = &self.open else { return Vec::new() };
+        let (p, mut before) = (&o.project, None);
+        p.doc.turns.iter().enumerate().map(|(i, turn)| {
+            let same = i > 0 && before == turn.speaker;
+            before = turn.speaker;
+            Row {
+                name: turn.speaker.filter(|_| !same).and_then(|s| p.doc.speakers.get(s)).map(|s| s.name.clone()).unwrap_or_default(),
+                who: turn.speaker, time: clock(turn.starts()), start: turn.starts(), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01,
+                doubts: turn.words.iter().filter(|w| (0.0..DOUBT).contains(&w.sure)).map(|w| { let a = wide(&turn.text, w.at); (a, wide(&turn.text, w.at + w.len) - a) }).collect(),
+            }
+        }).collect()
+    }
+
+    fn state(&self) -> Value {
+        let Some(o) = &self.open else { return Value::Null };
+        let p = &o.project;
+        let doubtful: usize = self.rows.iter().map(|r| r.doubts.len()).sum();
+        let listening = self.engine.is_some();
+        let mut note = Vec::new();
+        if listening && !self.note.is_empty() { note.push(self.note.clone()) }
+        else if listening && p.duration > 0.0 { note.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
+        if p.checked > 0.0 { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
+        if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
+        let there = o.recording.is_file();
+        let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null }) }
+            else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…") }) }
+            else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on") }) }
+            else { Value::Null };
+        json!({
+            "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path, "recording": there.then_some(&o.recording), "duration": p.duration,
+            "speakers": p.doc.speakers.iter().map(|s| &s.name).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
+            "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(),
+        })
+    }
+
+    // ---- what the app asks ----
+
+    fn hello(&mut self, r: &Req, out: &mut Out) {
+        self.data = PathBuf::from(&r.data_dir);
+        let here = std::env::current_exe().unwrap_or_default();
+        self.engine_path = if r.engine.is_empty() { here.with_file_name(if cfg!(windows) { "ravn-engine.exe" } else { "ravn-engine" }) } else { r.engine.clone().into() };
+        self.models = if r.models.is_empty() { self.data.join("models") } else { r.models.clone().into() };
+        words::set(&self.data, &words::choose(&self.data, "", if r.system.is_empty() { "en" } else { &r.system }));
+        let settings = Settings::load(&self.data);
+        let recent: Vec<Value> = settings.recent.iter().filter(|p| p.exists()).take(8).map(|p| json!({ "path": p, "name": p.file_stem().unwrap_or_default().to_string_lossy(), "folder": p.parent() })).collect();
+        out.insert("words".into(), json!(words::all()));
+        out.insert("language".into(), json!(words::language()));
+        out.insert("exports".into(), TO.iter().map(|(to, e)| { let (name, about) = e.says(); json!({ "to": to, "name": t(name), "about": t(about), "extension": e.extension() }) }).collect());
+        out.insert("media".into(), json!(MEDIA));
+        out.insert("languages".into(), LANGUAGES.iter().map(|(name, codes)| json!({ "name": t(name), "codes": codes })).collect());
+        out.insert("settings".into(), json!(settings));
+        out.insert("recent".into(), json!(recent));
+    }
+
+    fn open(&mut self, r: &Req, out: &mut Out) -> Result<(), String> {
+        if self.open.is_some() { return Err("one transcript, one service".into()) }
+        let path = plain(Path::new(&r.path));
+        let is = |end: &str| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
+        if is("srt") || is("vtt") {
+            let (project, saver) = import::beside(&path).ok_or_else(|| t("There are no subtitles in this file."))?;
+            let recording = project.recording(&saver.path);
+            self.opened(Open { project, saver, recording }, out);
+            return Ok(());
+        }
+        let file = if is("ravn") { path.clone() } else { Project::beside(&path) };
+        if !file.exists() {
+            if is("ravn") { return Err(fill("The file cannot be opened: {why}", &[("why", &path.display())])) }
+            out.insert("ask".into(), json!({ "name": path.file_name().unwrap_or_default().to_string_lossy(), "languages": Settings::load(&self.data).languages }));
+            return Ok(());
+        }
+        let project = Project::load(&file).map_err(|e| match e {
+            Error::Newer => t("This transcript was made with a newer Ravn. Update Ravn to open it."),
+            Error::NotOurs => t("This file is not a transcript Ravn can read. It is left as it is."),
+            Error::Disk(why) => fill("The file cannot be opened: {why}", &[("why", &why)]),
+        })?;
+        let recording = project.recording(&file);
+        self.opened(Open { project, saver: Saver::new(file), recording }, out);
+        Ok(())
+    }
+
+    fn opened(&mut self, mut open: Open, out: &mut Out) {
+        open.saver.versions = Some(self.data.join("versions"));
+        if open.saver.path.exists() { Settings::opened(&self.data, &open.saver.path) }
+        let (cursor, time, text) = (open.project.cursor, open.project.time, open.project.doc.text());
+        self.open = Some(open);
+        out.insert("opened".into(), json!({ "text": text, "cursor": self.out(cursor), "time": time, "speed": Settings::load(&self.data).speed }));
+        self.show(out);
+    }
+
+    fn begin(&mut self, r: &Req, out: &mut Out) -> Result<(), String> {
+        if self.open.is_some() { return Err("one transcript, one service".into()) }
+        let recording = plain(Path::new(&r.path));
+        Settings::change(&self.data, |s| s.languages = r.languages.clone());
+        let mut project = Project::new(&recording, 0.0);
+        (project.languages, project.people) = (r.languages.clone(), r.people);
+        let saver = Saver::new(Project::beside(&recording));
+        self.opened(Open { project, saver, recording }, out);
+        self.listen(out);
+        Ok(())
+    }
+
+    fn turns(&self, r: &Req) -> std::ops::RangeInclusive<usize> {
+        let (a, z) = (self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(r.from as u64) as usize));
+        self.open.as_ref().map_or(0..=0, |o| o.project.doc.place(a).0..=o.project.doc.place(z).0)
+    }
+
+    /// Answer a request.  `None`: the answer comes later.
+    fn answer(&mut self, r: &Req) -> Option<Value> {
+        let mut out = Out::new();
+        let result = self.request(r, &mut out);
+        if r.cmd == "close" && result.is_ok() && self.closing.is_some() { return None }
+        out.insert("id".into(), json!(r.id));
+        out.insert("ok".into(), json!(result.is_ok()));
+        if let Err(why) = result { out.insert("error".into(), json!(why)); }
+        Some(Value::Object(out))
+    }
+
+    fn request(&mut self, r: &Req, out: &mut Out) -> Result<(), String> {
+        match r.cmd.as_str() {
+            "hello" => { self.hello(r, out); return Ok(()) }
+            "open" => return self.open(r, out),
+            "begin" => return self.begin(r, out),
+            "settings" => {
+                Settings::change(&self.data, |s| {
+                    if let Some(v) = r.speed { s.speed = v.clamp(0.5, 2.0) }
+                    if let Some(v) = r.computer_colours { s.computer_colours = v }
+                    if let Some(v) = r.step_back { s.step_back = v.clamp(0.0, 10.0) }
+                });
+                return Ok(());
+            }
+            "close" if self.open.is_none() => return Ok(()),
+            _ if self.open.is_none() => return Err("nothing is open".into()),
+            _ => {}
+        }
+        let at = self.inn(r.at);
+        let o = self.open.as_ref().expect("looked at above");
+        match r.cmd.as_str() {
+            "edit" => { let end = self.inn(r.at + r.removed); self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true); }
+            "undo" => { self.change(out, |p| p.doc.undo(), true); }
+            "redo" => { self.change(out, |p| p.doc.redo(), true); }
+            "speaker" => {
+                if r.who >= o.project.doc.speakers.len() { out.insert("toast".into(), json!(fill("There is no speaker {n}. Click in the margin to add one.", &[("n", &(r.who + 1))]))); return Ok(()) }
+                let (turns, cursor) = (self.turns(r), self.inn(r.from));
+                self.change(out, |p| Some(p.doc.set_speaker(turns, Some(r.who), cursor)), false);
+            }
+            "somebody" => {
+                if r.text.trim().is_empty() { return Ok(()) }
+                let (turns, cursor) = (self.turns(r), self.inn(r.from));
+                self.change(out, |p| { let who = p.doc.speaker_named(&r.text); Some(p.doc.set_speaker(turns, Some(who), cursor)) }, false);
+            }
+            "rename" => { if r.who < o.project.doc.speakers.len() { self.change(out, |p| Some(p.doc.rename_speaker(r.who, &r.text, 0)), false); } }
+            "find" => { out.insert("places".into(), json!(self.places(&find::find(&o.project.doc, &r.text, false, r.whole)))); }
+            "replace" => {
+                let mut all = find::find(&o.project.doc, &r.text, false, r.whole);
+                if let Some(only) = r.only { let only = self.inn(only); all.retain(|p| p.0 == only) }
+                out.insert("count".into(), json!(all.len()));
+                let Some(&(first, _)) = all.first() else { return Ok(()) };
+                let cursor = if r.only.is_some() { first + r.with.chars().count() } else { first };
+                self.change(out, |p| Some(p.doc.replace_all(&all, &r.with, cursor)), true);
+            }
+            "doubt" => {
+                let all = find::doubtful(&o.project.doc, DOUBT);
+                let to = if r.back { all.iter().rev().find(|d| d.0 < at).or(all.last()) } else { all.iter().find(|d| d.0 > at).or(all.first()) };
+                out.insert("place".into(), json!(to.map(|p| self.places(&[*p])[0])));
+                if to.is_none() {
+                    let silent = o.project.doc.turns.iter().flat_map(|t| &t.words).any(|w| w.sure < 0.0);
+                    out.insert("toast".into(), json!(t(if silent { "The Norwegian model does not say which words it is unsure of." } else { "No doubtful words are left. The model can still be wrong where it was sure." })));
+                }
+            }
+            "check" => {
+                let o = self.open.as_mut().expect("looked at above");
+                let (turn, turns) = (o.project.doc.place(at).0, &o.project.doc.turns);
+                if let Some(t) = turns.get(turn) { o.project.checked = if r.on { t.ends() } else if turn == 0 { 0.0 } else { turns[turn - 1].ends() } }
+                o.saver.changed();
+                self.show(out);
+            }
+            "said" => { let span = o.project.doc.word_at_time(r.time).and_then(|(t, w)| o.project.doc.span(t, w)); out.insert("place".into(), json!(span.map(|p| self.places(&[p])[0]))); }
+            "time" => { out.insert("time".into(), json!(o.project.doc.time_at(at))); }
+            "place" => {
+                let o = self.open.as_mut().expect("looked at above");
+                // Kept with the next change, or when the window closes: looking around is no reason to write to the disk.
+                (o.project.cursor, o.project.time) = (at, r.time);
+            }
+            "quote" => { out.insert("text".into(), json!(export::quote(&o.project.doc, self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(0) as usize)))); }
+            "export" => {
+                let to = TO.iter().find(|(n, _)| Some(*n) == r.to.as_str()).ok_or("no such export")?.1;
+                let title = o.saver.path.file_stem().unwrap_or_default().to_string_lossy();
+                ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project.doc, to, &title)).map_err(|e| fill("Not saved: {why}", &[("why", &e)]))?;
+            }
+            "listen" => self.listen(out),
+            "download" => self.start("--get", out),
+            "stop" => { self.stop(); self.show(out) }
+            "recording" => {
+                let o = self.open.as_mut().expect("looked at above");
+                (o.recording, o.project.media) = (r.path.clone().into(), r.path.clone().into());
+                o.saver.changed();
+                self.show(out);
+            }
+            "versions" => { out.insert("versions".into(), versions::all(&self.data.join("versions"), &o.saver.path).into_iter().map(|(when, path)| json!({ "when": when, "path": path })).collect()); }
+            "restore" => {
+                let to = saver::free(&o.saver.path);
+                std::fs::copy(&r.path, &to).map_err(|e| fill("Not saved: {why}", &[("why", &e)]))?;
+                out.insert("path".into(), json!(to));
+            }
+            "close" => {
+                self.stop();
+                if r.lose { self.open = None; return Ok(()) }
+                let o = self.open.as_mut().expect("looked at above");
+                if let Some(why) = o.saver.failed.take() { return Err(fill("{why}. If you close now, they are lost.", &[("why", &why)])) }
+                // Where the user was is worth keeping, even when nothing was typed.
+                if o.saver.path.exists() { o.saver.changed() }
+                if o.saver.unsaved() { self.closing = Some(r.id); self.save() }
+            }
+            other => return Err(format!("no such request: {other}")),
+        }
+        Ok(())
+    }
+
+    // ---- saving ----
+
+    fn save(&mut self) {
+        let Some(job) = self.open.as_mut().and_then(|o| o.saver.begin(&o.project)) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || { let _ = tx.send(Msg::Saved(job.run())); });
+    }
+
+    fn saved(&mut self, done: Done) -> Vec<Value> {
+        let Some(o) = &mut self.open else { return Vec::new() };
+        let was = o.saver.failed.is_some();
+        let moved = o.saver.end(done);
+        let (path, failed, unsaved) = (o.saver.path.clone(), o.saver.failed.clone(), o.saver.unsaved());
+        let mut out = Out::new();
+        if moved { out.insert("toast".into(), json!(t("Another program has changed this file. Yours is saved beside it, under a name of its own."))); }
+        if failed.is_none() && Settings::load(&self.data).recent.first() != Some(&path) { Settings::opened(&self.data, &path) }
+        if let Some(id) = self.closing {
+            if let Some(why) = failed { self.closing = None; return vec![json!({ "id": id, "ok": false, "error": fill("{why}. If you close now, they are lost.", &[("why", &why)]) })] }
+            if unsaved { self.save(); return Vec::new() }
+            (self.closing, self.open) = (None, None);
+            return vec![json!({ "id": id, "ok": true })];
+        }
+        if moved || was != failed.is_some() || !unsaved { out.insert("event".into(), json!("saved")); self.show(&mut out); vec![Value::Object(out)] } else { Vec::new() }
+    }
+
+    // ---- the engine ----
+
+    fn stop(&mut self) { self.run += 1; (self.progress, self.note) = (None, String::new()); if let Some(mut c) = self.engine.take() { let _ = c.kill(); let _ = c.wait(); } }
+
+    /// Transcribe what is left; if models are missing, take those Elg has, and ask for the rest.
+    fn listen(&mut self, out: &mut Out) {
+        let Some(o) = &self.open else { return };
+        let missing = models::missing(&self.models, &o.project.languages);
+        if missing.is_empty() { return self.start("", out) }
+        if models::beside(&self.models).is_some() && !std::mem::replace(&mut self.taken, true) { return self.start("--take", out) }
+        out.insert("download".into(), json!({ "size": words::amount(missing.iter().map(|f| f.size).sum(), &words::language()) }));
+        self.show(out);
+    }
+
+    /// Run the engine: to listen, or to get its models and then listen.
+    fn start(&mut self, how: &str, out: &mut Out) {
+        self.stop();
+        let Some(o) = &self.open else { return };
+        let mut c = Command::new(&self.engine_path);
+        if how.is_empty() { c.arg(&o.recording).args(["--from", &o.project.heard.to_string(), "--speakers", &o.project.people.to_string()]); } else { c.arg(how); }
+        c.arg("--models").arg(&self.models).args(["--languages", &o.project.languages.join(",")]);
+        quiet(&mut c);
+        match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            Err(_) => { out.insert("toast".into(), json!(t("The part of Ravn that listens is missing. Install Ravn again."))); }
+            Ok(mut child) => {
+                let (from, tx, run) = (child.stdout.take().expect("asked for"), self.tx.clone(), self.run);
+                (self.engine, self.getting, self.done, self.told_why, self.progress) = (Some(child), !how.is_empty(), false, false, Some(0.0));
+                thread::spawn(move || {
+                    for line in BufReader::new(from).lines().map_while(Result::ok) { if let Ok(e) = serde_json::from_str(&line) { if tx.send(Msg::Engine(run, e)).is_err() { return } } }
+                    let _ = tx.send(Msg::Ended(run));
+                });
+            }
+        }
+        self.show(out);
+    }
+
+    fn heard(&mut self, e: Event) -> Value {
+        let mut out = Out::new();
+        out.insert("event".into(), json!("engine"));
+        match e {
+            Event::Opened { duration } => { if let Some(o) = &mut self.open { o.project.duration = duration } self.note = t("Listening for who is speaking…") }
+            Event::Voices { done } => self.progress = Some(done * 0.15),
+            Event::Fetching { done, all } => {
+                self.progress = Some(done as f64 / all.max(1) as f64);
+                let said = |n| words::amount(n, &words::language());
+                self.note = fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]);
+            }
+            Event::Turn { turn, heard } => {
+                self.note.clear();
+                if let Some(o) = &self.open { self.progress = Some(0.15 + 0.85 * heard / o.project.duration.max(1.0)) }
+                self.change(&mut out, |p| { p.heard = heard; Some(p.doc.hear(turn, |n| fill("Speaker {n}", &[("n", &n)]))) }, false);
+            }
+            Event::Done => {
+                self.done = true;
+                if !self.getting {
+                    let some = self.open.as_mut().is_some_and(|o| { (o.project.finished, o.project.heard) = (true, o.project.duration); o.saver.changed(); !o.project.doc.turns.is_empty() });
+                    out.insert("toast".into(), json!(t(if some { "All of it is written down." } else { "No speech was found in this recording." })));
+                }
+            }
+            Event::Failed { why } => {
+                self.told_why = true;
+                out.insert("toast".into(), json!(t(match why {
+                    Why::Unreadable => "The recording cannot be read.",
+                    Why::UnknownFormat => "Ravn does not know this kind of file. Save it as MP3, M4A or WAV and try again.",
+                    Why::NoSound => "There is no sound in this file.",
+                    Why::Models => "A speech model is damaged or missing.",
+                    Why::Offline => "The speech models could not be downloaded. Is there a connection? What has come is kept.",
+                    Why::Full => "There is no room for the speech models on this disk. What has come is kept.",
+                })));
+            }
+        }
+        if !out.contains_key("state") { self.show(&mut out) }
+        Value::Object(out)
+    }
+
+    fn ended(&mut self) -> Value {
+        let (then, broke) = (self.getting && self.done, !self.done && !self.told_why);
+        self.stop();
+        let mut out = Out::new();
+        out.insert("event".into(), json!("engine"));
+        if then { self.listen(&mut out) } else { self.show(&mut out) }
+        if broke { out.insert("toast".into(), json!(t("The part of Ravn that listens stopped by itself. What it wrote is here, and it can go on."))); }
+        Value::Object(out)
+    }
+
+    /// What comes of a message, to be said in this order.
+    fn take(&mut self, m: Msg) -> Vec<Value> {
+        match m {
+            Msg::Line(line) => match serde_json::from_str::<Req>(&line) {
+                Ok(r) => self.answer(&r).into_iter().collect(),
+                Err(e) => vec![json!({ "ok": false, "error": e.to_string() })],
+            },
+            Msg::Engine(run, e) if run == self.run => vec![self.heard(e)],
+            Msg::Ended(run) if run == self.run => vec![self.ended()],
+            Msg::Saved(done) => self.saved(done),
+            Msg::Tick => { self.save(); Vec::new() }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// UTF-16 units between two places, counted in characters, of a text in lines.
+fn units_between(lines: &[String], from: usize, to: usize) -> usize {
+    let (mut at, mut units) = (0, 0);
+    for line in lines {
+        let n = line.chars().count();
+        if at > to { break }
+        if at + n >= from { let (a, z) = (from.saturating_sub(at).min(n), (to - at).min(n)); units += line.chars().skip(a).take(z.saturating_sub(a)).map(char::len_utf16).sum::<usize>(); if to > at + n && from <= at + n { units += 1 } }
+        at += n + 1;
+    }
+    units
+}
+
+/// The whole path, without the "\\?\" Windows puts before it, which other programs do not understand.
+fn plain(path: &Path) -> PathBuf {
+    let whole = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    match whole.to_str().and_then(|s| s.strip_prefix(r"\\?\")) { Some(s) if !s.starts_with("UNC") => s.into(), Some(_) => path.into(), None => whole }
+}
+
+/// No black window for the engine on Windows.
+#[cfg(windows)]
+fn quiet(c: &mut Command) { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+#[cfg(not(windows))]
+fn quiet(_: &mut Command) {}
+
+fn main() {
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(tx.clone());
+    let lines = tx.clone();
+    thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) { if !line.trim().is_empty() && lines.send(Msg::Line(line)).is_err() { return } }
+        let _ = lines.send(Msg::Eof);
+    });
+    thread::spawn(move || while tx.send(Msg::Tick).is_ok() { thread::sleep(Duration::from_secs(1)) });
+    for m in rx {
+        // The app is gone, perhaps it crashed: what was typed is saved all the same.
+        if matches!(m, Msg::Eof) {
+            app.stop();
+            for _ in 0..2 { if let Some(o) = &mut app.open { if let Some(job) = o.saver.begin(&o.project) { o.saver.end(job.run()); } } }
+            return;
+        }
+        for said in app.take(m) {
+            let mut out = std::io::stdout().lock();
+            let _ = serde_json::to_writer(&mut out, &said);
+            let _ = out.write_all(b"\n").and_then(|()| out.flush());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window that does only what it is told, and must end up with the text and margin the core has.
+    struct Window { app: App, rx: mpsc::Receiver<Msg>, text: Vec<u16>, rows: Vec<Value>, state: Value, id: u64 }
+    impl Window {
+        fn new(dir: &Path) -> Window {
+            let (tx, rx) = mpsc::channel();
+            let mut w = Window { app: App::new(tx), rx, text: vec![], rows: vec![], state: Value::Null, id: 0 };
+            w.ask(json!({ "cmd": "hello", "data_dir": dir.join("data"), "system": "en" }));
+            w
+        }
+        fn see(&mut self, v: &Value) {
+            if let Some(o) = v.get("opened") { self.text = o["text"].as_str().unwrap().encode_utf16().collect() }
+            if let Some(c) = v.get("change") {
+                let (at, removed) = (c["at"].as_u64().unwrap() as usize, c["removed"].as_u64().unwrap() as usize);
+                self.text.splice(at..at + removed, c["text"].as_str().unwrap().encode_utf16());
+            }
+            if let Some(r) = v.get("rows") {
+                let (from, removed) = (r["from"].as_u64().unwrap() as usize, r["removed"].as_u64().unwrap() as usize);
+                self.rows.splice(from..from + removed, r["rows"].as_array().unwrap().iter().cloned());
+            }
+            if let Some(s) = v.get("state") { self.state = s.clone() }
+        }
+        fn ask(&mut self, mut r: Value) -> Value {
+            self.id += 1;
+            r["id"] = json!(self.id);
+            for v in self.app.take(Msg::Line(r.to_string())) { self.see(&v); if v["id"] == json!(self.id) { return v } }
+            // It comes later.
+            loop { let m = self.rx.recv_timeout(Duration::from_secs(5)).unwrap(); for v in self.app.take(m) { self.see(&v); if v["id"] == json!(self.id) { return v } } }
+        }
+        fn right(&self) {
+            let Some(o) = &self.app.open else { return };
+            assert_eq!(String::from_utf16(&self.text).unwrap(), o.project.doc.text());
+            assert_eq!(json!(self.rows), json!(self.app.rows()));
+            assert_eq!(self.rows.len(), o.project.doc.turns.len());
+        }
+    }
+
+    fn some(dir: &Path) -> PathBuf {
+        let file = dir.join("a.srt");
+        std::fs::write(&file, "1\n00:00:01,000 --> 00:00:03,000\nKARI: Hei 🐦 på deg\n\n2\n00:00:04,000 --> 00:00:05,000\nOLA: Ja 🎉🎉 da\n\n3\n00:00:09,000 --> 00:00:10,000\nKARI: hei igjen\n").unwrap();
+        file
+    }
+
+    #[test]
+    fn the_window_has_the_text_the_core_has_whatever_is_done_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));
+        w.right();
+        let mut seed = 7_u64;
+        let mut dice = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as usize % n.max(1) };
+        for i in 0..3000 {
+            let end = w.text.len();
+            // Never in the middle of a bird: no text view puts its cursor there.
+            let mut place = |w: &Window| { let mut p = dice(end + 1); while p < end && (0xDC00..0xE000).contains(&w.text[p]) { p += 1 } p };
+            let (a, z) = (place(&w), place(&w));
+            let (a, z) = (a.min(z), a.max(z).min(a.min(z) + 9));
+            let z = if z < end && (0xDC00..0xE000).contains(&w.text[z]) { z + 1 } else { z };
+            let new = ["", "x", " ", "\n", "🐦", "to ord", "å\nø"][dice(7)];
+            match dice(9) {
+                0 => { w.ask(json!({ "cmd": "undo" })); }
+                1 => { w.ask(json!({ "cmd": "redo" })); }
+                2 => { w.ask(json!({ "cmd": "speaker", "from": a, "to": z, "who": dice(3) })); }
+                3 => { w.ask(json!({ "cmd": "replace", "text": "hei", "with": "🐦!", "only": null })); }
+                4 => { w.ask(json!({ "cmd": "check", "at": a, "on": i % 2 == 0 })); }
+                _ => { w.ask(json!({ "cmd": "edit", "at": a, "removed": z - a, "text": new })); }
+            }
+            w.right();
+        }
+    }
+
+    #[test]
+    fn places_are_counted_as_the_app_counts_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));
+        assert_eq!(w.ask(json!({ "cmd": "find", "text": "på" }))["places"], json!([[7, 2]]), "a bird is two");
+        assert_eq!(w.ask(json!({ "cmd": "find", "text": "da" }))["places"], json!([[22, 2]]));
+        let said = w.ask(json!({ "cmd": "said", "time": 4.9 }))["place"].clone();
+        assert_eq!(said, json!([22, 2]));
+        assert!(w.ask(json!({ "cmd": "time", "at": 22 }))["time"].as_f64().unwrap() > 4.5);
+        assert_eq!(w.ask(json!({ "cmd": "quote", "from": 7, "to": 9 }))["text"], json!("«på» (KARI, 0:01)"));
+        w.ask(json!({ "cmd": "rename", "who": 0, "text": "Kari" }));
+        assert_eq!(w.rows[0]["name"], json!("Kari"));
+        assert_eq!(w.state["speakers"], json!(["Kari", "OLA"]));
+    }
+
+    #[test]
+    fn closing_waits_until_all_is_saved_and_opening_again_is_where_one_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));
+        w.ask(json!({ "cmd": "edit", "at": 0, "removed": 3, "text": "Hallo" }));
+        w.ask(json!({ "cmd": "place", "at": 6, "time": 2.5 }));
+        assert_eq!(w.ask(json!({ "cmd": "close" }))["ok"], json!(true));
+        let mut w = Window::new(dir.path());
+        let again = w.ask(json!({ "cmd": "open", "path": dir.path().join("a.ravn") }));
+        assert!(again["opened"]["text"].as_str().unwrap().starts_with("Hallo 🐦"));
+        assert_eq!((&again["opened"]["cursor"], &again["opened"]["time"]), (&json!(6), &json!(2.5)));
+        // The subtitles opened once more do not go over what was corrected.
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "open", "path": dir.path().join("a.srt") }));
+        assert_eq!(w.state["title"], json!("a (2)"));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_keeps_the_window_open_until_the_user_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("there");
+        std::fs::create_dir(&there).unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "open", "path": some(&there) }));
+        w.ask(json!({ "cmd": "edit", "at": 0, "removed": 0, "text": "x" }));
+        std::fs::remove_dir_all(&there).unwrap();
+        let no = w.ask(json!({ "cmd": "close" }));
+        assert_eq!(no["ok"], json!(false));
+        assert!(w.app.open.is_some());
+        assert_eq!(w.ask(json!({ "cmd": "close", "lose": true }))["ok"], json!(true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_recording_is_asked_about_and_then_written_down() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (sound, engine, models) = (dir.path().join("b.mp3"), dir.path().join("engine"), dir.path().join("models"));
+        std::fs::write(&sound, "sound").unwrap();
+        // A pretend engine; and pretend models, which have only to be as long as the real ones.
+        std::fs::write(&engine, "#!/bin/sh\necho '{\"kind\":\"opened\",\"duration\":9.0}'\necho '{\"kind\":\"turn\",\"heard\":2.0,\"turn\":{\"speaker\":0,\"text\":\"Hei du\",\"words\":[[0,3,0.5,1.0,0.9],[4,2,1.0,2.0,0.2]],\"start\":0.5,\"end\":2.0,\"lang\":\"en\"}}'\necho '{\"kind\":\"done\"}'\n").unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "hello", "data_dir": dir.path().join("data"), "engine": engine, "models": models }));
+        assert_eq!(w.ask(json!({ "cmd": "open", "path": sound }))["ask"]["name"], json!("b.mp3"));
+        let asks = w.ask(json!({ "cmd": "begin", "path": sound, "languages": ["en"], "people": 0 }));
+        assert_eq!(asks["download"]["size"], json!("707 MB"), "nothing is fetched before the user says yes");
+        for f in models::needed(&["en".into()]) { let p = models.join(f.path); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::File::create(p).unwrap().set_len(f.size).unwrap(); }
+        w.ask(json!({ "cmd": "listen" }));
+        while w.state["progress"] != Value::Null { let m = w.rx.recv_timeout(Duration::from_secs(5)).unwrap(); for v in w.app.take(m) { w.see(&v) } }
+        w.right();
+        assert_eq!(String::from_utf16(&w.text).unwrap(), "Hei du");
+        assert_eq!((&w.rows[0]["name"], &w.rows[0]["doubts"]), (&json!("Speaker 1"), &json!([[4, 2]])));
+        assert_eq!(w.state["banner"], Value::Null);
+    }
+}

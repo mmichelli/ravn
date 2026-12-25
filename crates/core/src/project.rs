@@ -12,6 +12,9 @@ pub const EXTENSION: &str = "ravn";
 /// The layout of the file.  A newer one than this is not opened, so that nothing in it is lost.
 const LAYOUT: u32 = 1;
 
+/// The kinds of recording the engine reads, by the ends of their names.
+pub const MEDIA: &[&str] = &["mp3", "m4a", "mp4", "wav", "flac", "ogg", "oga", "opus", "webm", "mkv", "mov", "aac", "aif", "aiff", "caf", "m4b", "m4v", "mka"];
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Project {
     ravn: u32,

@@ -6,7 +6,7 @@
 use crate::{margin::{Beside, Margin}, player::Player, settings::{data, Settings}};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::Error, saver::{self, Saver}, versions, words::{self, fill, t}, Change, Project};
+use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::{Error, MEDIA}, saver::{self, Saver}, versions, words::{self, fill, t}, Change, Project};
 use std::{cell::{Cell, RefCell}, io::{BufRead, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, rc::Rc, time::Duration};
 
 pub const KEYS: &[(&str, &[&str])] = &[
@@ -19,9 +19,7 @@ fn models_dir() -> PathBuf { std::env::var_os("RAVN_MODELS").map_or_else(|| data
 fn engine() -> Command {
     Command::new(std::env::var_os("RAVN_ENGINE").map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.with_file_name("ravn-engine"))).unwrap_or_default())
 }
-/// Below this the model was unsure of a word.
-const DOUBT: f32 = 0.5;
-const MEDIA: &[&str] = &["mp3", "m4a", "mp4", "wav", "flac", "ogg", "oga", "opus", "webm", "mkv", "mov", "aac", "aif", "aiff", "caf", "m4b", "m4v", "mka"];
+use find::DOUBT;
 
 pub struct Open { pub project: Project, pub saver: Saver, recording: PathBuf }
 
@@ -686,15 +684,9 @@ impl Win {
 
     /// Subtitles from somewhere else, with the recording that lies beside them, if there is one.
     fn import(&self, path: &Path) {
-        let Some(doc) = std::fs::read(path).ok().and_then(|b| import::subtitles(&b)) else { return self.toast(&t("There are no subtitles in this file.")) };
-        let recording = MEDIA.iter().flat_map(|e| [path.with_extension(e), path.with_extension(e.to_uppercase())]).find(|p| p.exists());
-        let end = doc.turns.last().map_or(0.0, |t| t.ends());
-        let mut project = Project::new(recording.as_deref().unwrap_or(Path::new("")), end);
-        (project.heard, project.finished, project.doc) = (end, true, doc);
-        let plain = path.with_extension("ravn");
-        let mut saver = Saver::new(if plain.exists() { saver::free(&plain) } else { plain });
-        saver.changed();
-        self.show(Open { project, saver, recording: recording.unwrap_or_default() });
+        let Some((project, saver)) = import::beside(path) else { return self.toast(&t("There are no subtitles in this file.")) };
+        let recording = project.recording(&saver.path);
+        self.show(Open { project, saver, recording });
     }
 
     /// The transcript as it was at another time: opened beside this one, which stays as it is.

@@ -24,6 +24,9 @@ pub fn find(doc: &Doc, what: &str, exact: bool, whole: bool) -> Vec<(usize, usiz
     found
 }
 
+/// Below this the model was unsure of a word.
+pub const DOUBT: f32 = 0.5;
+
 /// The words the model was less sure of than `limit`: first character and length.
 pub fn doubtful(doc: &Doc, limit: f32) -> Vec<(usize, usize)> {
     let (mut found, mut start) = (Vec::new(), 0);

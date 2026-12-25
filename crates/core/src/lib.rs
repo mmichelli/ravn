@@ -9,6 +9,7 @@ pub mod project;
 pub mod import;
 pub mod models;
 pub mod saver;
+pub mod settings;
 pub mod versions;
 pub mod words;
 

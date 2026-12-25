@@ -1,6 +1,7 @@
 //! Subtitles made somewhere else (SRT, WebVTT), as a transcript to go on with.
 
-use crate::{doc::UNKNOWN, Doc, Turn};
+use crate::{doc::UNKNOWN, project::MEDIA, saver::{free, Saver}, Doc, Project, Turn};
+use std::path::Path;
 
 /// A cue belongs to the turn before it when the same person goes on within this time, in seconds.
 const NEAR: f64 = 2.0;
@@ -30,6 +31,20 @@ pub fn subtitles(bytes: &[u8]) -> Option<Doc> {
     }
     if let Some((s, all)) = open { doc.turns.push(Turn::heard(s, "", &all)) }
     (!doc.turns.is_empty()).then_some(doc)
+}
+
+/// A transcript from a file of subtitles, with the recording that lies beside it, if there is one.
+/// It is saved beside them, and never over a transcript that is there.
+pub fn beside(path: &Path) -> Option<(Project, Saver)> {
+    let doc = subtitles(&std::fs::read(path).ok()?)?;
+    let recording = MEDIA.iter().flat_map(|e| [path.with_extension(e), path.with_extension(e.to_uppercase())]).find(|p| p.exists());
+    let end = doc.turns.last().map_or(0.0, Turn::ends);
+    let mut project = Project::new(&recording.unwrap_or_default(), end);
+    (project.heard, project.finished, project.doc) = (end, true, doc);
+    let plain = path.with_extension("ravn");
+    let mut saver = Saver::new(if plain.exists() { free(&plain) } else { plain });
+    saver.changed();
+    Some((project, saver))
 }
 
 fn goes_on(all: &[(String, f64, f64, f32)], next: f64) -> bool {
