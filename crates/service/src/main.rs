@@ -21,7 +21,7 @@
 //!
 //! What can be asked:
 //!   hello    data_dir, engine?, models?, system? (the computer's language, "nb-NO")
-//!              → words {english: shown}, language, settings, recent [{"path","name","folder"}], exports [{"to","name","about","extension"}], media ["mp3"…], imports ["docx"…], folders {"models","versions"}, languages [{"name","codes"}]
+//!              → words {english: shown}, language, settings, recent [{"path","name","folder"}], exports [{"to","name","about","extension","needs_times"}] (one that needs times is offered grey, with "Needs the time of each word", while the banner says "fit"), media ["mp3"…], imports ["docx"…], folders {"models","versions"}, languages [{"name","codes"}]
 //!   open     path (a recording, a transcript, or one to import: see "imports" from hello) → either "ask": {"name","languages"} for a new recording, to be answered with "begin",
 //!              or "opened": {"text","cursor","time","speed"} and rows and state; "error": "…" when it cannot be
 //!   begin    path, languages [codes], people (0: find out)     → "opened", and it listens
@@ -213,7 +213,7 @@ impl App {
         let recent: Vec<Value> = settings.recent.iter().filter(|p| p.exists()).take(8).map(|p| json!({ "path": p, "name": p.file_stem().unwrap_or_default().to_string_lossy(), "folder": p.parent() })).collect();
         out.insert("words".into(), json!(words::all()));
         out.insert("language".into(), json!(words::language()));
-        out.insert("exports".into(), TO.iter().map(|(to, e)| { let (name, about) = e.says(); json!({ "to": to, "name": t(name), "about": t(about), "extension": e.extension() }) }).collect());
+        out.insert("exports".into(), TO.iter().map(|(to, e)| { let (name, about) = e.says(); json!({ "to": to, "name": t(name), "about": t(about), "extension": e.extension(), "needs_times": e.needs_times() }) }).collect());
         out.insert("media".into(), json!(MEDIA));
         out.insert("imports".into(), json!(import::KINDS));
         out.insert("folders".into(), json!({ "models": self.models, "versions": self.data.join("versions") }));

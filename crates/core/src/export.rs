@@ -14,7 +14,7 @@ impl To {
         match self { To::Word | To::Nvivo | To::Maxqda => "docx", To::NvivoMac | To::Text => "txt", To::Markdown => "md", To::Srt => "srt", To::Vtt | To::Atlas => "vtt" }
     }
     /// Whether it is no use, or misleading, without the times.
-    fn needs_times(self) -> bool { !matches!(self, To::Word | To::Text | To::Markdown | To::NvivoMac) }
+    pub fn needs_times(self) -> bool { !matches!(self, To::Word | To::Text | To::Markdown | To::NvivoMac) }
     /// The name, and what is in it.
     pub fn says(self) -> (&'static str, &'static str) {
         match self {

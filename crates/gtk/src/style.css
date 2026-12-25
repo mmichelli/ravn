@@ -6,7 +6,7 @@
 .time { font-feature-settings: "tnum"; }
 .quiet { opacity: 0.7; }
 .bar-below { padding: 4px 12px 8px; }
-.drop-here { border: 2px dashed alpha(currentColor, 0.25); border-radius: 18px; padding: 36px 44px; }
+.drop-here { border: 2px dashed alpha(currentColor, 0.25); border-radius: 18px; padding: 36px 28px; }
 .drop-here:drop(active) { border-color: var(--accent-color); background: alpha(var(--accent-color), 0.08); box-shadow: none; }
 .recent row { padding: 6px 4px; }
 .follow { margin-bottom: 14px; }
@@ -18,3 +18,4 @@
 .whole > trough > highlight { border-radius: 0; min-height: 3px; }
 .whole > trough > slider { min-width: 12px; min-height: 12px; margin: -5px; background: @accent_color; box-shadow: none; opacity: 0; }
 .whole:hover > trough > slider, .whole:focus-visible > trough > slider { opacity: 1; }
+flowboxchild.bare { padding: 0; background: none; }

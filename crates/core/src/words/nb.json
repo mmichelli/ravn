@@ -242,5 +242,6 @@
  "A part of Ravn is missing. Install it again.": "En del av Ravn mangler. Installer på nytt.",
  "This needs the time of each word. Find the times first.": "Dette trenger tiden til hvert ord. Finn tidene først.",
  "Next doubtful word ({n})": "Neste usikre ord ({n})",
- "Something is wrong in Ravn": "Noe er galt i Ravn"
+ "Something is wrong in Ravn": "Noe er galt i Ravn",
+ "Needs the time of each word": "Trenger tiden til hvert ord"
 }

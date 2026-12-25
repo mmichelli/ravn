@@ -106,13 +106,16 @@ impl Win {
         let drop = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["drop-here"]).build();
         drop.append(&gtk::Label::builder().label(t("Drop a recording or a transcript")).css_classes(["start-title"]).wrap(true).justify(gtk::Justification::Center).build());
         drop.append(&gtk::Label::builder().label(t("Ravn writes down what is said, on this computer. Then you correct it while you listen.")).css_classes(["start-text", "quiet"]).wrap(true).max_width_chars(46).justify(gtk::Justification::Center).build());
-        let both = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).margin_top(8).build();
+        // Beside each other, or in a narrow window one above the other.
+        let both = gtk::FlowBox::builder().column_spacing(12).row_spacing(10).min_children_per_line(1).max_children_per_line(2).selection_mode(gtk::SelectionMode::None).halign(gtk::Align::Center).margin_top(8).build();
         both.append(&gtk::Button::builder().label(t("Open a recording…")).css_classes(["pill", "suggested-action"]).action_name("win.open").build());
         both.append(&gtk::Button::builder().label(t("Import a transcript…")).css_classes(["pill"]).tooltip_text(t("Word, text, Markdown, subtitles or Whisper's JSON")).action_name("win.import").build());
+        let mut each = both.first_child();
+        while let Some(c) = each { c.set_focusable(false); c.add_css_class("bare"); each = c.next_sibling() }
         drop.append(&both);
         start.append(&drop);
         start.append(&self.recent);
-        let start = gtk::ScrolledWindow::builder().child(&adw::Clamp::builder().maximum_size(560).child(&start).build()).build();
+        let start = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&adw::Clamp::builder().maximum_size(560).child(&start).build()).build();
 
         // The transcript.
         let over = gtk::Overlay::builder().child(&adw::Clamp::builder().maximum_size(920).tightening_threshold(920).child(&self.scroll).build()).build();
@@ -1245,11 +1248,13 @@ impl Win {
     // ---- out ----
 
     fn export(&self) {
+        let untimed = self.doc(|p| p.untimed).unwrap_or(false);
         let d = adw::Dialog::builder().title(t("Export")).content_width(460).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
         for to in export::To::ALL {
             let (name, about) = to.says();
-            let row = adw::ActionRow::builder().title(t(name)).subtitle(t(about)).activatable(true).build();
+            let can = !(untimed && to.needs_times());
+            let row = adw::ActionRow::builder().title(t(name)).subtitle(t(if can { about } else { "Needs the time of each word" })).activatable(true).sensitive(can).build();
             row.add_suffix(&gtk::Label::builder().label(format!(".{}", to.extension())).css_classes(["quiet"]).build());
             let (f, shut) = (self.with(move |w, ()| w.export_to(to)), d.clone());
             row.connect_activated(move |_| { shut.close(); f(()) });
