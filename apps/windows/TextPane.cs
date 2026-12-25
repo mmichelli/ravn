@@ -152,8 +152,8 @@ public sealed partial class TextPane : Grid
 
         edge.Tapped += (_, e) => { var at = e.GetPosition(edge); if (LineAt(at.Y) is { } line) WhoAsked?.Invoke(line, at); };
         // What is selected may go on outside the box.
-        Box.CopyingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Copy(); };
-        Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Cut(); };
+        Box.CopyingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Copy(); else Copied?.Invoke(); };
+        Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Cut(); else Copied?.Invoke(); };
         edge.PointerWheelChanged += (_, e) => { ScrollTo(Scrolled - e.GetCurrentPoint(edge).Properties.MouseWheelDelta, still: false); e.Handled = true; };
     }
     public FrameworkElement Beside => edge;
@@ -335,7 +335,14 @@ public sealed partial class TextPane : Grid
     public string Words(int from, int to) => Holds(from) && Holds(to) ? text[In(from)..In(to)] : sheet.Whole.Text(from, to);
 
     /// False: another program has the clipboard just now, and nothing may be cut.
-    public bool Copy() => PutOnClipboard(Words(Selected.From, Selected.To));
+    public bool Copy()
+    {
+        if (!PutOnClipboard(Words(Selected.From, Selected.To))) return false;
+        Copied?.Invoke();
+        return true;
+    }
+    /// The user has copied something, or is about to cut it.
+    public event Action? Copied;
     public void Cut() { if (Selected is var (a, z) && a < z && Copy() && Home()) Box.Document.Selection.SetText(TextSetOptions.None, ""); }
     public static bool PutOnClipboard(string text)
     {
@@ -355,7 +362,7 @@ public sealed partial class TextPane : Grid
     }
 
     private int In(int at) => at - sheet.From;
-    private bool Holds(int at) => at >= sheet.From && at <= sheet.From + text.Length;
+    public bool Holds(int at) => at >= sheet.From && at <= sheet.From + text.Length;
     /// How much longer the text is than the core has said.
     private int Ahead => text.Length - sheet.Shown.Length + sheet.Ahead;
     public int Length => sheet.Whole.Length + Ahead;

@@ -310,7 +310,7 @@ public sealed partial class MainWindow : Window, IHanded
         findText.TextChanged += (_, _) => Sought();
         findText.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { GoMatch(!Held(VirtualKey.Shift)); e.Handled = true; } };
         withText.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { Replace(false); e.Handled = true; } };
-        whole.Click += (_, _) => FindAgain(go: true);
+        whole.Click += (_, _) => { wholeOnce = false; FindAgain(go: true); };
 
         // The text.
         follow = Worded("Back to the sound", GoToSound);
@@ -324,9 +324,12 @@ public sealed partial class MainWindow : Window, IHanded
         pane.UserScrolls += StopFollowing;
         var box = pane.Box;
         pane.Edited += Look;
+        // No place is in it, so it need not wait; and it comes before the edit of a cut.
+        pane.Copied += () => { Look(); Ask("copied"); };
         pane.WhoAsked += Who;
         box.TextCompositionStarted += (_, _) => Composing(true);
-        box.TextCompositionEnded += (_, _) => Composing(false);
+        // Where letters are commands, not before all it wrote is there: it is taken away again.
+        box.TextCompositionEnded += (_, _) => { if (refused is null) Composing(false); else DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (composing) Composing(false); }); };
         box.LostFocus += (_, _) => { if (composing) Composing(false); };
         box.Paste += (_, e) => { e.Handled = true; _ = Paste(); };
         // The styling comes with a selection, once the pointer rests, so that nothing comes and goes while something is being selected.
@@ -386,12 +389,18 @@ public sealed partial class MainWindow : Window, IHanded
     private bool Pressed(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
         // The keys of an input method are its own; it says 229 for those it has taken.
-        if (composing || (int)key == 229 || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return false;
+        if (composing) return false;
+        if ((int)key == 229)
+        {
+            if (InText) { Look(); before = pane.Ends; hands.Begins(); }
+            return false;
+        }
+        if (key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return false;
         Measure("typed", when: InText && !hands.Block && !ctrl && !alt && key is VirtualKey.Space or (>= VirtualKey.A and <= VirtualKey.Z));
         return hands.Press(Named(key, ctrl, shift, alt));
     }
 
-    /// What a key does when it is not Vim's.  `held`: the box never got it.  True: it was for the window.
+    /// What a key does when the core leaves it to the window.  `held`: the box never got it.  True: it was for the window.
     bool IHanded.Key(Stroke stroke, bool held)
     {
         var (key, ctrl, shift, alt) = ((VirtualKey)stroke.Code, stroke.Ctrl, stroke.Shift, stroke.Alt);
@@ -456,7 +465,7 @@ public sealed partial class MainWindow : Window, IHanded
         pane.KeepClear();
         return false;
     }
-    /// A key that came while the answer to another was awaited, or that Vim was asked about, does here what it does in the box.
+    /// A key that came while the answer to another was awaited, or that the core was asked about, does here what it does in the box.
     private void TypeHeld(Stroke key)
     {
         if (key.Ctrl && key.Code == (int)VirtualKey.C) { if (pane.Selected is var (a, z) && a < z) pane.Copy(); return; }
@@ -475,7 +484,8 @@ public sealed partial class MainWindow : Window, IHanded
             case VirtualKey.Home: selection.HomeKey(Microsoft.UI.Text.TextRangeUnit.Line, key.Shift); break;
             case VirtualKey.End: selection.EndKey(Microsoft.UI.Text.TextRangeUnit.Line, key.Shift); break;
             case VirtualKey.Enter: selection.TypeText("\r"); break;
-            default: if (key.Typed.Length > 0) selection.TypeText(key.Typed); break;
+            // An accent that was held writes nothing by itself.
+            default: if (key.Typed.Length > 0 && !key.Dead) selection.TypeText(key.Typed); break;
         }
         pane.KeepClear();
     }
@@ -485,7 +495,7 @@ public sealed partial class MainWindow : Window, IHanded
         if (focus is not TextBox field) return;
         if (key.Word == "enter" && ReferenceEquals(field, findText)) { GoMatch(!key.Shift); return; }
         if (key.Word == "backspace" && field.SelectionLength == 0 && field.SelectionStart > 0) field.Select(field.SelectionStart - 1, 1);
-        if (key.Typed.Length == 0 && key.Word != "backspace") return;
+        if (key.Dead || key.Typed.Length == 0 && key.Word != "backspace") return;
         field.SelectedText = key.Typed;
         field.Select(field.SelectionStart + field.SelectionLength, 0);
     }
@@ -507,7 +517,7 @@ public sealed partial class MainWindow : Window, IHanded
             var there = Clipboard.GetContent();
             if (!there.Contains(StandardDataFormats.Text)) return;
             var text = (await there.GetTextAsync()).Replace("\r\n", "\r").Replace('\n', '\r');
-            pane.Home();
+            if (!pane.Home()) return;
             var selection = pane.Box.Document.Selection;
             selection.SetText(Microsoft.UI.Text.TextSetOptions.None, text);
             selection.SetRange(selection.EndPosition, selection.EndPosition);
@@ -726,10 +736,13 @@ public sealed partial class MainWindow : Window, IHanded
         foreach (var card in new[] { timing, picked }) card.Visibility = Visibility.Collapsed;
         var (from, to) = pane.Selected;
         if (from < to && pane.Line(from) == pane.Line(to)) findText.Text = pane.Words(from, to);
+        if (wholeOnce) whole.IsChecked = wholeOnce = false;
         findText.Focus(FocusState.Programmatic);
         findText.SelectAll();
         FindAgain();
     }
+    /// Whole words are looked for only because Vim looked for one.
+    private bool wholeOnce;
     private void HideFind()
     {
         finding.Visibility = Visibility.Collapsed;

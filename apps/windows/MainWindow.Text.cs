@@ -142,10 +142,19 @@ public sealed partial class MainWindow
         waited = Ask(cmd, with?.Invoke(), then);
     }
 
+    /// What was selected before an input method began, and that when letters are commands.
+    private (int Anchor, int Active)? before, refused;
     private void Composing(bool now)
     {
         composing = now;
-        if (now) return;
+        if (now) { refused = hands.Block ? before ?? pane.Ends : null; return; }
+        if (refused is { } ends)
+        {
+            // An input method knows nothing of Vim.  Nothing it wrote stays, and nothing it wrote over is gone.
+            pane.Show(ReadBox(), sheet.Shown, ends);
+            refused = null;
+        }
+        before = null;
         Look();
         while (held.Count > 0 && !composing) { var first = held[0]; held.RemoveAt(0); Take(first); }
     }

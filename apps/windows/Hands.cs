@@ -7,11 +7,11 @@ using System.Text.Json.Nodes;
 namespace Ravn;
 
 /// A key that was pressed.  `Names` are for the keymap, `Vim` is what it is to Vim, `Word` is "enter", "left" and so on, or "" for one
-/// that types, and `Typed` the letter it writes.
-public sealed record Stroke(int Code, IReadOnlyList<string> Names, string Vim, string Word, string Typed, bool Ctrl = false, bool Shift = false, bool Alt = false)
+/// that types, and `Typed` the letter it writes.  `Dead`: an accent, and the letter it goes on comes after it.
+public sealed record Stroke(int Code, IReadOnlyList<string> Names, string Vim, string Word, string Typed, bool Ctrl = false, bool Shift = false, bool Alt = false, bool Dead = false)
 {
-    /// Neither Vim nor the text has those with Alt or the F keys, and Windows is to get the ones it knows, as Alt+F4.
-    public bool Theirs => !Alt && (Typed.Length > 0 || Ctrl || Word is "escape" or "enter" or "backspace" or "delete" or "left" or "right" or "up" or "down" or "home" or "end");
+    /// Neither the core nor the text has those with Alt or the F keys, and Windows is to get the ones it knows, as Alt+F4.
+    public bool Theirs => !Alt && (Typed.Length > 0 || Ctrl || Word is "escape" or "enter" or "backspace" or "delete" or "left" or "right" or "up" or "down" or "home" or "end" or "pageup" or "pagedown");
 }
 
 /// What the window does.  A place is one in the whole text, and may be outside the part in the box.
@@ -27,6 +27,8 @@ public interface IHanded
     /// The core has something on its way that may change what is around the cursor; `WhenTold` is called when it has come.
     bool Behind { get; }
     void WhenTold(Action then);
+    /// The cursor is outside the part in the box, which cannot be given another before the core has answered.
+    bool Away { get; }
     /// Ask when the core has all of the text; `with` is called then.  Nothing else is sent before the answer.
     void AskHands(string cmd, Func<JsonObject> with, Action<JsonNode> then);
     void Put(Edit change);
@@ -36,10 +38,11 @@ public interface IHanded
     void GoRows(int rows, bool select, bool stay);
     void GoHalves(int halves, bool select, bool stay);
     void Middle();
+    /// As a whole word.
     void Find(string text, bool on, Action done);
     /// One of the app's own actions.
     void Run(string id, Action done);
-    /// The key is not Vim's.  `held`: the box did not get it, so all that it does has to be done here.  True: it was for the window.
+    /// The core leaves the key to the window.  `held`: the box did not get it, so all that it does has to be done here.  True: it was for the window.
     bool Key(Stroke key, bool held);
     void ShowBlock();
 }
@@ -51,6 +54,7 @@ public sealed class Hands
     private bool busy;
     private int round;    // answers from before a new beginning are not for this one
     private (int, int)? stood;
+    private int? mark;    // where Emacs' mark is
 
     public Hands(IHanded window) => this.window = window;
 
@@ -58,12 +62,13 @@ public sealed class Hands
     public string Chosen { get; private set; } = "vscode";
     /// Letters are commands, which a block for a cursor shows.
     public bool Block { get; private set; }
-    private bool waits;
+    /// Half of a command of Vim's has been pressed; and Emacs' mark is set, and what moves the cursor selects from it.
+    private bool waits, marked;
     public bool Idle => !busy && held.Count == 0;
 
-    public void Choose(string keys, bool block) { (Chosen, Block, waits) = (keys, block, false); window.ShowBlock(); }
+    public void Choose(string keys, bool block) { (Chosen, Block, waits, marked) = (keys, block, false, false); window.ShowBlock(); }
     /// The core has stopped: what was asked for does not come.
-    public void Reset() { round++; busy = false; held.Clear(); (waits, stood) = (false, null); }
+    public void Reset() { round++; busy = false; held.Clear(); (waits, marked, stood, mark) = (false, false, null, null); }
 
     /// True: the box is not to have it.
     public bool Press(Stroke key)
@@ -74,8 +79,26 @@ public sealed class Hands
         return true;
     }
 
+    /// Something begins that writes a letter when it is done, as an accent does, or an input method.  The box writes it, so in Emacs with
+    /// the mark set what is selected is let go of first: it is not to be replaced.
+    public void Begins()
+    {
+        if (marked && window.Picked is var (anchor, active) && anchor == mark && anchor != active) window.Picked = (active, active);
+        marked = false;
+    }
+
     private bool Do(Stroke key, bool wasHeld)
     {
+        if (key.Dead && window.InText && !window.HalfPressed)
+        {
+            // These are Vim's by themselves, and the others are nothing to it.
+            if (Block && key.Typed is not ("^" or "~" or "`")) return true;
+            if (!Block)
+            {
+                if (!wasHeld) Begins();
+                return window.Key(key, wasHeld);
+            }
+        }
         // Letters go where the cursor will be (Sheet.cs), and need not wait.  Where Left or Backspace goes is not known yet, nor whether
         // what is selected still will be.
         if (key.Theirs && window.InText && (key.Typed.Length == 0 || window.Picked is var (a, z) && a != z) && window.Behind)
@@ -85,8 +108,14 @@ public sealed class Hands
             window.WhenTold(() => { if (mine != round) return; busy = false; Do(key, true); Next(); });
             return true;
         }
-        var asks = Chosen == "vim" && key.Theirs && window.InText && !window.HalfPressed && (Block || waits || key.Ctrl || key.Word == "escape");
-        if (!asks) return window.Key(key, wasHeld);
+        // The box would let it go.  This is answered after all that is on its way.
+        if (key.Theirs && window.InText && window.Away)
+        {
+            Ask("rest", new JsonObject(), said => { Stand(said); busy = false; Do(key, true); Next(); });
+            return true;
+        }
+        var asks = Chosen == "vim" ? Block || waits || key.Ctrl || key.Word == "escape" : marked;
+        if (!asks || !key.Theirs || !window.InText || window.HalfPressed) return window.Key(key, wasHeld);
         Ask("press", new JsonObject { ["key"] = key.Vim, ["typed"] = key.Typed }, said =>
         {
             if (said["taken"]?.GetValue<bool>() == true) { Perform(said, Free); return; }
@@ -135,7 +164,7 @@ public sealed class Hands
     private void Hear(JsonNode said)
     {
         if (said["block"] is null) return;
-        (Block, waits) = (said["block"]!.GetValue<bool>(), said["waits"]!.GetValue<bool>());
+        (Block, waits, marked) = (said["block"]!.GetValue<bool>(), said["waits"]!.GetValue<bool>(), said["mark"]!.GetValue<bool>());
         window.ShowBlock();
     }
 
@@ -143,7 +172,7 @@ public sealed class Hands
     {
         var all = said["do"] as JsonArray ?? new JsonArray();
         if (all.Count == 0) { done(); return; }
-        Perform(all, 0, () => Rest(done));
+        Perform(all, 0, () => { mark = marked ? window.Picked.Anchor : null; Rest(done); });
     }
     private void Perform(JsonArray all, int from, Action done)
     {

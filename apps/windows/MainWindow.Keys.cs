@@ -82,6 +82,7 @@ public sealed partial class MainWindow
     bool IHanded.HalfPressed => keymap.Waits;
     (int Anchor, int Active) IHanded.Picked { get => pane.Ends; set { StopFollowing(); pane.Pick(value); } }
     bool IHanded.Behind { get { Look(); return sheet.Waiting; } }
+    bool IHanded.Away { get { Look(); return !sheet.Settled && !pane.Holds(pane.Ends.Active); } }
     void IHanded.WhenTold(Action then) => next.Enqueue(then);
     void IHanded.Stand(int at) => pane.Stand(at);
     void IHanded.AskHands(string cmd, Func<JsonObject> with, Action<JsonNode> then) => Change(cmd, with, then);
@@ -118,6 +119,7 @@ public sealed partial class MainWindow
     void IHanded.Middle() { StopFollowing(); pane.Middle(); }
     void IHanded.Find(string text, bool on, Action done)
     {
+        if (whole.IsChecked != true) whole.IsChecked = wholeOnce = true;
         if (findText.Text != text) { put = findText.Text = text; alsoTaken.Clear(); }
         GoMatch(on, done);
     }
@@ -210,15 +212,17 @@ public sealed partial class MainWindow
         };
         // AltGr only chooses a sign, and to Windows it is Ctrl and Alt.
         if (ctrl && Held(VirtualKey.RightMenu) && word.Length == 0 && Sign(key, shift, altGr: true) is { Length: > 0 } sign)
-            return new Stroke((int)key, new[] { sign }, sign, "", sign);
+            return new Stroke((int)key, new[] { sign }, sign, "", sign, Dead: IsDead(key, shift, altGr: true));
         var names = Keymap.Names(ctrl, alt, shift, cmd, word.Length > 0 ? word : Sign(key, false), word.Length > 0 ? "" : Sign(key, true));
         var typed = ctrl || alt || cmd || word.Length > 0 && word != "space" ? "" : Sign(key, shift, caps: true);
         // "[" is on another key on many keyboards, so to Vim a sign is what it says and not where it is.
         var says = word.Length == 0 && Sign(key, shift) is { Length: 1 } s && (char.IsPunctuation(s[0]) || char.IsSymbol(s[0])) ? Keymap.Names(ctrl, alt, shift, cmd, s, "")[0] : names.FirstOrDefault() ?? "";
-        return new Stroke((int)key, names, says, word, typed, ctrl, shift, alt);
+        return new Stroke((int)key, names, says, word, typed, ctrl, shift, alt, typed.Length > 0 && IsDead(key, shift));
     }
     /// What a key types on this keyboard, whatever else is held.
-    private static string Sign(VirtualKey key, bool shift, bool altGr = false, bool caps = false)
+    private static string Sign(VirtualKey key, bool shift, bool altGr = false, bool caps = false) => Looked(key, shift, altGr, caps).Sign;
+    private static bool IsDead(VirtualKey key, bool shift, bool altGr = false) => Looked(key, shift, altGr, false).Dead;
+    private static (string Sign, bool Dead) Looked(VirtualKey key, bool shift, bool altGr, bool caps)
     {
         var (held, typed) = (new byte[256], new char[8]);
         if (shift) held[(int)VirtualKey.Shift] = 0x80;
@@ -226,7 +230,7 @@ public sealed partial class MainWindow
         if (caps && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.CapitalLock).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Locked)) held[(int)VirtualKey.CapitalLock] = 1;
         // 4: only looked up, so that an accent waiting for its letter goes on waiting.
         var n = ToUnicodeEx((uint)key, 0, held, typed, typed.Length, 4, GetKeyboardLayout(0));
-        return n != 0 && !char.IsControl(typed[0]) ? typed[0].ToString() : "";
+        return (n != 0 && !char.IsControl(typed[0]) ? typed[0].ToString() : "", n < 0);
     }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int ToUnicodeEx(uint key, uint scan, byte[] state, [Out] char[] typed, int size, uint flags, IntPtr layout);
     [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
