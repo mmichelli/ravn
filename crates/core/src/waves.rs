@@ -30,6 +30,8 @@ impl Waves {
         for (s, h) in self.heights.iter_mut().enumerate() { *h = if s == 0 { 0.0 } else { 10_f32.powf((s as f32 - loud as f32) / 10.0).min(1.0).powf(0.7) } }
     }
     pub fn is_empty(&self) -> bool { self.steps.is_empty() }
+    /// How high the waves are from a letter on, as letters again: from '0' to 'O', the highest there is.
+    pub fn heights(&self, from: usize) -> String { self.steps[from.min(self.steps.len())..].iter().map(|&s| (b'0' + (self.heights[s as usize] * (STEPS - 1) as f32).round() as u8) as char).collect() }
     /// How many letters have come.
     pub fn len(&self) -> usize { self.steps.len() }
     /// How high the wave is between two times in seconds, from 0 to 1.  0 where nothing is known.
@@ -66,6 +68,7 @@ mod tests {
         w.add(0, "OOOOO");
         assert_eq!((w.height(-3.0, -1.0), w.height(-1.0, 0.0), w.height(5.0, 6.0)), (0.0, 0.0, 0.0));
         assert!(w.height(-0.5, 0.05) > 0.9);
+        assert_eq!(w.heights(3), "OO");
         // A piece that comes again takes the place of what was there; one that is silent is silent.
         w.add(0, "00");
         assert_eq!((w.len(), w.height(0.0, 1.0)), (2, 0.0));

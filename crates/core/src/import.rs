@@ -41,6 +41,9 @@ pub const KINDS: &[&str] = &["srt", "vtt", "docx", "txt", "md", "json"];
 /// Whether a file is one to import, and not a recording or a transcript of Ravn's.
 pub fn is(path: &Path) -> bool { path.extension().is_some_and(|e| KINDS.iter().any(|k| e.eq_ignore_ascii_case(k))) }
 
+/// Whether it is text of a kind Ravn cannot read, so that it can say so.
+pub fn is_other_text(path: &Path) -> bool { path.extension().is_some_and(|e| ["doc", "odt", "rtf", "pdf", "pages", "html", "htm"].iter().any(|k| e.eq_ignore_ascii_case(k))) }
+
 /// A transcript from a file made elsewhere, with the recording that lies beside it, if there is one.
 /// It is saved beside the file, and never over a transcript that is there.
 pub fn beside(path: &Path) -> Option<(Project, Saver)> {

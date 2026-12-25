@@ -18,3 +18,4 @@ Ctrl+↑ ↓
 Tab
 Ctrl+Shift+C
 Ctrl+,
+Zoom

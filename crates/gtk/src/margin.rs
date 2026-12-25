@@ -10,7 +10,7 @@ pub const WIDTH: i32 = 176;
 pub struct Beside { pub name: String, pub colour: usize, pub time: String, pub checked: bool }
 
 /// Colours for people, told apart in light and in dark, and by those who mix up red and green.
-const PEOPLE: [[&str; 2]; 6] = [["#2F63B0", "#8FB1EA"], ["#9A4A12", "#E8A667"], ["#1B7461", "#6CCDB4"], ["#8A3A86", "#DE9BD9"], ["#7A6200", "#D9C24F"], ["#4F5B6B", "#B4BECB"]];
+const PEOPLE: [[&str; 2]; 6] = [["#2F63B0", "#8FB1EA"], ["#9A4A12", "#E8A667"], ["#1B7461", "#6CCDB4"], ["#B0342C", "#F2958C"], ["#7A6200", "#D9C24F"], ["#4F5B6B", "#B4BECB"]];
 
 pub fn colour(person: usize, dark: bool) -> gdk::RGBA { gdk::RGBA::parse(PEOPLE[person % PEOPLE.len()][usize::from(dark)]).expect("they are written above") }
 

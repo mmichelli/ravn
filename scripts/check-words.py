@@ -12,9 +12,14 @@ for file in ["crates/gtk/src/window.rs", "crates/gtk/src/main.rs", "crates/core/
         # What is shown starts with a capital or a number to be filled in; names of actions, icons and styles do not.
         if re.search(r"[A-Za-z]{2}", re.sub(r"\{\w*\}", "", text)) and re.match(r"[A-Z{]", text) and re.search(r"[a-z]{2}", text) and not re.search(r"[<>]|\{\}|\{:", text): texts.add(text)
 same = {line for line in (root / "crates/core/src/words/same.txt").read_text().splitlines() if line}
+# The other two apps ask for their texts by name.
+for file in [*(root / "apps/mac/Sources").rglob("*.swift"), *(root / "apps/windows").glob("*.cs")]:
+    source = re.sub(r"^\s*//.*$", "", file.read_text(), flags=re.M)
+    others = {t for t in re.findall(r'"((?:[^"\\]|\\.)*)"', source)}
+    elsewhere = globals().setdefault("elsewhere", set()); elsewhere |= others
 words = json.loads((root / "crates/core/src/words/nb.json").read_text())
 wrong = [f"no translation: {t}" for t in sorted(texts - words.keys() - same)]
-wrong += [f"not used: {t}" for t in sorted(words.keys() - texts - {"_language", "Stop"})]
+wrong += [f"not used: {t}" for t in sorted(words.keys() - texts - elsewhere - {"_language", "Stop"})]
 hole = lambda s: set(re.findall(r"\{(\w+)\}", s))
 wrong += [f"other holes: {k}" for k, v in words.items() if hole(k) != hole(v)]
 print("\n".join(wrong) or f"{len(words)} texts, all of them in Norwegian")

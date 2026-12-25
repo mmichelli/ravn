@@ -15,13 +15,13 @@
 //!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
 //!         by the same; "who" is the speaker's number from 0, or null; "doubts" are places in the line
 //!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"note","progress"|null,
-//!          "banner"|null: {"text","button"|null},"undo","redo","doubtful","unsaved"}
+//!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved"}
 //!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them
 //!
 //! What can be asked:
 //!   hello    data_dir, engine?, models?, system? (the computer's language, "nb-NO")
-//!              → words {english: shown}, language, settings, recent [{"path","name","folder"}], exports [{"to","name","about","extension"}], media ["mp3"…], languages [{"name","codes"}]
-//!   open     path → either "ask": {"name","languages"} for a new recording, to be answered with "begin",
+//!              → words {english: shown}, language, settings, recent [{"path","name","folder"}], exports [{"to","name","about","extension"}], media ["mp3"…], imports ["docx"…], folders {"models","versions"}, languages [{"name","codes"}]
+//!   open     path (a recording, a transcript, or one to import: see "imports" from hello) → either "ask": {"name","languages"} for a new recording, to be answered with "begin",
 //!              or "opened": {"text","cursor","time","speed"} and rows and state; "error": "…" when it cannot be
 //!   begin    path, languages [codes], people (0: find out)     → "opened", and it listens
 //!   edit     at, removed, text                                → change…   (do it when the answer comes, or at once and then only check it)
@@ -38,6 +38,11 @@
 //!   time     at                                               → "time"
 //!   place    at, time                                         → keeps where the user is
 //!   quote    from, to                                         → "text"
+//!   waves                                                     → the sound as waves, for as long as it takes, as events:
+//!              "event": "waves", "from": a letter's number, "heights": "0O7…", "done": true | false.  There are 50 letters to a second, from
+//!              '0' (nothing) to 'O' (full height): (letter - '0') / 31.  What comes takes the place of what was there from "from" on
+//!   fit      languages? [codes]                               → listen to the recording to give each word of the text its time; or
+//!              "ask": {"name","languages"} when the language is not known: ask, without the number of people, and send "fit" again
 //!   export   to, path                                         → writes it
 //!   listen                                                    → go on transcribing; "download": {"size"} when models must be asked for first
 //!   download                                                  → the user said yes: fetch them, then listen
@@ -48,7 +53,7 @@
 //!   settings speed?, computer_colours?, step_back?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
-use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, words::{self, fill, t}, Change, Project};
+use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, waves::Waves, words::{self, fill, t}, Change, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
@@ -67,7 +72,7 @@ fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).c
 #[derive(Clone, PartialEq, Serialize)]
 struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
 
-enum Msg { Line(String), Engine(u32, Event), Ended(u32), Saved(Done), Tick, Eof }
+enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Saved(Done), Tick, Eof }
 
 struct Open { project: Project, saver: Saver, recording: PathBuf }
 
@@ -75,6 +80,10 @@ struct App {
     tx: mpsc::Sender<Msg>, data: PathBuf, engine_path: PathBuf, models: PathBuf,
     open: Option<Open>, rows: Vec<Row>,
     engine: Option<Child>, run: u32, getting: bool, done: bool, told_why: bool, taken: bool, progress: Option<f64>, note: String,
+    /// The outline of the sound, and who reads it.
+    waves: Waves, outline: Option<Child>, reading: u32,
+    /// The words heard so far, while listening for the times of a text there is.
+    fitting: Option<Vec<(String, f64, f64)>>,
     /// Asked to close: answered when all is saved.
     closing: Option<u64>,
 }
@@ -93,7 +102,7 @@ type Out = Map<String, Value>;
 
 impl App {
     fn new(tx: mpsc::Sender<Msg>) -> App {
-        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), closing: None }
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, closing: None }
     }
 
     // ---- places ----
@@ -171,10 +180,11 @@ impl App {
         if p.checked > 0.0 { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
         if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
         let there = o.recording.is_file();
-        let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null }) }
-            else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…") }) }
-            else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…") }) }
-            else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on") }) }
+        let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null, "does": null }) }
+            else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…"), "does": "recording" }) }
+            else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…"), "does": "recording" }) }
+            else if p.untimed && !listening { json!({ "text": t("This text has no times yet. Ravn can find them in the recording."), "button": t("Find them"), "does": "fit" }) }
+            else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on"), "does": "listen" }) }
             else { Value::Null };
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path, "recording": there.then_some(&o.recording), "duration": p.duration,
@@ -197,6 +207,8 @@ impl App {
         out.insert("language".into(), json!(words::language()));
         out.insert("exports".into(), TO.iter().map(|(to, e)| { let (name, about) = e.says(); json!({ "to": to, "name": t(name), "about": t(about), "extension": e.extension() }) }).collect());
         out.insert("media".into(), json!(MEDIA));
+        out.insert("imports".into(), json!(import::KINDS));
+        out.insert("folders".into(), json!({ "models": self.models, "versions": self.data.join("versions") }));
         out.insert("languages".into(), LANGUAGES.iter().map(|(name, codes)| json!({ "name": t(name), "codes": codes })).collect());
         out.insert("settings".into(), json!(settings));
         out.insert("recent".into(), json!(recent));
@@ -206,8 +218,8 @@ impl App {
         if self.open.is_some() { return Err("one transcript, one service".into()) }
         let path = plain(Path::new(&r.path));
         let is = |end: &str| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
-        if is("srt") || is("vtt") {
-            let (project, saver) = import::beside(&path).ok_or_else(|| t("There are no subtitles in this file."))?;
+        if import::is(&path) {
+            let (project, saver) = import::beside(&path).ok_or_else(|| t("Ravn found no transcript in this file."))?;
             let recording = project.recording(&saver.path);
             self.opened(Open { project, saver, recording }, out);
             return Ok(());
@@ -341,15 +353,27 @@ impl App {
                 // Kept with the next change, or when the window closes: looking around is no reason to write to the disk.
                 (o.project.cursor, o.project.time) = (at, r.time);
             }
+            "waves" => self.read_waves(),
+            "fit" => {
+                if !o.recording.is_file() { return Err(t("Ravn needs the recording to find the times.")) }
+                if self.engine.is_some() { return Err(t("Ravn is still writing. It can find the times when it is done.")) }
+                if r.languages.is_empty() && o.project.languages.is_empty() {
+                    out.insert("ask".into(), json!({ "name": o.recording.file_name().unwrap_or_default().to_string_lossy(), "languages": Settings::load(&self.data).languages }));
+                    return Ok(());
+                }
+                if !r.languages.is_empty() { if let Some(o) = &mut self.open { o.project.languages = r.languages.clone() } Settings::change(&self.data, |s| s.languages = r.languages.clone()) }
+                self.fitting = Some(Vec::new());
+                self.listen(out);
+            }
             "quote" => { out.insert("text".into(), json!(export::quote(&o.project.doc, self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(0) as usize)))); }
             "export" => {
                 let to = TO.iter().find(|(n, _)| Some(*n) == r.to.as_str()).ok_or("no such export")?.1;
                 let title = o.saver.path.file_stem().unwrap_or_default().to_string_lossy();
                 ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project.doc, to, &title)).map_err(|e| fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))]))?;
             }
-            "listen" => self.listen(out),
+            "listen" => { self.fitting = None; self.listen(out) },
             "download" => self.start("--get", out),
-            "stop" => { self.stop(); self.show(out) }
+            "stop" => { self.fitting = None; self.stop(); self.show(out) }
             "recording" => {
                 let o = self.open.as_mut().expect("looked at above");
                 (o.recording, o.project.media) = (r.path.clone().into(), r.path.clone().into());
@@ -364,6 +388,7 @@ impl App {
             }
             "close" => {
                 self.stop();
+                self.stop_waves();
                 if r.lose { self.open = None; return Ok(()) }
                 let o = self.open.as_mut().expect("looked at above");
                 if let Some(why) = o.saver.failed.take() { return Err(fill("{why}. If you close now, they are lost.", &[("why", &why)])) }
@@ -420,7 +445,7 @@ impl App {
         self.stop();
         let Some(o) = &self.open else { return };
         let mut c = Command::new(&self.engine_path);
-        if how.is_empty() { c.arg(&o.recording).args(["--from", &o.project.heard.to_string(), "--speakers", &o.project.people.to_string()]); } else { c.arg(how); }
+        if how.is_empty() { let (from, people) = if self.fitting.is_some() { (0.0, 1) } else { (o.project.heard, o.project.people) }; c.arg(&o.recording).args(["--from", &from.to_string(), "--speakers", &people.to_string()]); } else { c.arg(how); }
         c.arg("--models").arg(&self.models).args(["--languages", &o.project.languages.join(",")]);
         quiet(&mut c);
         match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -440,6 +465,7 @@ impl App {
     fn heard(&mut self, e: Event) -> Value {
         let mut out = Out::new();
         out.insert("event".into(), json!("engine"));
+        if self.fitting.is_some() && !self.getting { return self.heard_time(e, out) }
         match e {
             Event::Opened { duration } => { if let Some(o) = &mut self.open { o.project.duration = duration } self.note = t("Listening for who is speaking…") }
             Event::Waves { .. } => {}
@@ -477,8 +503,67 @@ impl App {
         Value::Object(out)
     }
 
+    /// What is heard while looking for times: nothing of it is put in the text.
+    fn heard_time(&mut self, e: Event, mut out: Out) -> Value {
+        let Some(o) = &mut self.open else { return Value::Object(out) };
+        match e {
+            Event::Opened { duration } => o.project.duration = duration,
+            Event::Turn { turn, heard } => {
+                if let Some(all) = &mut self.fitting { all.extend(turn.words.iter().map(|w| (turn.word(w).to_string(), w.start, w.end))) }
+                self.progress = Some(heard / o.project.duration.max(1.0));
+                self.note = fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(o.project.duration))]);
+            }
+            Event::Done => {
+                self.done = true;
+                let fits = o.project.doc.fit(&self.fitting.take().unwrap_or_default());
+                if fits { o.project.untimed = false; o.saver.changed() }
+                out.insert("toast".into(), json!(t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." })));
+            }
+            Event::Failed { why } => { self.fitting = None; return self.heard(Event::Failed { why }) }
+            _ => return Value::Object(out),
+        }
+        self.show(&mut out);
+        Value::Object(out)
+    }
+
+    /// Have the engine say how loud the recording is all the way through.
+    fn read_waves(&mut self) {
+        self.stop_waves();
+        self.waves = Waves::default();
+        let Some(o) = self.open.as_ref().filter(|o| o.recording.is_file()) else { return };
+        let mut c = Command::new(&self.engine_path);
+        c.arg("--waves").arg(&o.recording);
+        quiet(&mut c);
+        let Ok(mut child) = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let (from, tx, run) = (child.stdout.take().expect("asked for"), self.tx.clone(), self.reading);
+        self.outline = Some(child);
+        thread::spawn(move || {
+            for line in BufReader::new(from).lines().map_while(Result::ok) { if let Ok(e) = serde_json::from_str(&line) { if tx.send(Msg::Waves(run, Some(e))).is_err() { return } } }
+            let _ = tx.send(Msg::Waves(run, None));
+        });
+    }
+    fn stop_waves(&mut self) { self.reading += 1; if let Some(mut c) = self.outline.take() { let _ = c.kill(); let _ = c.wait(); } }
+    fn heard_waves(&mut self, e: Option<Event>) -> Vec<Value> {
+        let mut out = Vec::new();
+        match e {
+            Some(Event::Waves { at, letters }) => { self.waves.add(at, &letters); out.push(json!({ "event": "waves", "from": at, "heights": self.waves.heights(at), "done": false })) }
+            Some(_) => {}
+            None => {
+                self.stop_waves();
+                if self.waves.is_empty() { return out }
+                // All of it again, now that it is known how loud the loudest of it is.
+                out.push(json!({ "event": "waves", "from": 0, "heights": self.waves.heights(0), "done": true }));
+                // A text from elsewhere does not say how long its recording is.
+                let long = self.waves.len() as f64 / ravn_core::waves::A_SECOND as f64;
+                if let Some(o) = self.open.as_mut().filter(|o| long > o.project.duration) { o.project.duration = long; out.push(json!({ "event": "engine", "state": self.state() })) }
+            }
+        }
+        out
+    }
+
     fn ended(&mut self) -> Value {
         let (then, broke) = (self.getting && self.done, !self.done && !self.told_why);
+        if !then { self.fitting = None }
         self.stop();
         let mut out = Out::new();
         out.insert("event".into(), json!("engine"));
@@ -496,6 +581,7 @@ impl App {
             },
             Msg::Engine(run, e) if run == self.run => vec![self.heard(e)],
             Msg::Ended(run) if run == self.run => vec![self.ended()],
+            Msg::Waves(run, e) if run == self.reading => self.heard_waves(e),
             Msg::Saved(done) => self.saved(done),
             Msg::Tick => { self.save(); Vec::new() }
             _ => Vec::new(),
@@ -540,6 +626,7 @@ fn main() {
         // The app is gone, perhaps it crashed: what was typed is saved all the same.
         if matches!(m, Msg::Eof) {
             app.stop();
+            app.stop_waves();
             for _ in 0..2 { if let Some(o) = &mut app.open { if let Some(job) = o.saver.begin(&o.project) { o.saver.end(job.run()); } } }
             return;
         }
@@ -692,7 +779,7 @@ mod tests {
         let (sound, engine, models) = (dir.path().join("b.mp3"), dir.path().join("engine"), dir.path().join("models"));
         std::fs::write(&sound, "sound").unwrap();
         // A pretend engine; and pretend models, which have only to be as long as the real ones.
-        std::fs::write(&engine, "#!/bin/sh\necho '{\"kind\":\"opened\",\"duration\":9.0}'\necho '{\"kind\":\"turn\",\"heard\":2.0,\"turn\":{\"speaker\":0,\"text\":\"Hei du\",\"words\":[[0,3,0.5,1.0,0.9],[4,2,1.0,2.0,0.2]],\"start\":0.5,\"end\":2.0,\"lang\":\"en\"}}'\necho '{\"kind\":\"done\"}'\n").unwrap();
+        std::fs::write(&engine, "#!/bin/sh\nif [ \"$1\" = --waves ]; then echo '{\"kind\":\"waves\",\"at\":0,\"letters\":\"00OO\"}'; exit; fi\necho '{\"kind\":\"opened\",\"duration\":9.0}'\necho '{\"kind\":\"turn\",\"heard\":2.0,\"turn\":{\"speaker\":0,\"text\":\"Hei du\",\"words\":[[0,3,0.5,1.0,0.9],[4,2,1.0,2.0,0.2]],\"start\":0.5,\"end\":2.0,\"lang\":\"en\"}}'\necho '{\"kind\":\"done\"}'\n").unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut w = Window::new(dir.path());
         w.ask(json!({ "cmd": "hello", "data_dir": dir.path().join("data"), "engine": engine, "models": models }));
@@ -706,5 +793,22 @@ mod tests {
         assert_eq!(String::from_utf16(&w.text).unwrap(), "Hei du");
         assert_eq!((&w.rows[0]["name"], &w.rows[0]["doubts"]), (&json!("Speaker 1"), &json!([[4, 2]])));
         assert_eq!(w.state["banner"], Value::Null);
+        // The sound as waves, and once more when all of it is known.
+        w.ask(json!({ "cmd": "waves" }));
+        let mut said = Vec::new();
+        while said.last().is_none_or(|v: &Value| v["done"] != json!(true)) { let m = w.rx.recv_timeout(Duration::from_secs(5)).unwrap(); said.extend(w.app.take(m).into_iter().filter(|v| v["event"] == "waves")) }
+        assert_eq!((said.len(), &said[1]["heights"]), (2, &json!("00OO")));
+
+        // A text written by hand, without times: they are found, and no letter is changed.
+        std::fs::write(dir.path().join("b.txt"), "Hei, du!").unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "hello", "data_dir": dir.path().join("data"), "engine": engine, "models": models }));
+        w.ask(json!({ "cmd": "open", "path": dir.path().join("b.txt") }));
+        assert_eq!(w.state["banner"]["does"], json!("fit"));
+        assert_eq!(w.ask(json!({ "cmd": "fit" }))["ask"]["name"], json!("b.mp3"));
+        w.ask(json!({ "cmd": "fit", "languages": ["en"] }));
+        while w.state["progress"] != Value::Null { let m = w.rx.recv_timeout(Duration::from_secs(5)).unwrap(); for v in w.app.take(m) { w.see(&v) } }
+        w.right();
+        assert_eq!((String::from_utf16(&w.text).unwrap().as_str(), &w.rows[0]["start"], &w.state["banner"]), ("Hei, du!", &json!(0.5), &Value::Null));
     }
 }

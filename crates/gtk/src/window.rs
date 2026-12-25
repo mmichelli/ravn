@@ -39,6 +39,8 @@ pub struct Win {
     sound: Rc<Sound>, near: gtk::Revealer, outline: RefCell<Option<Child>>, reading: Cell<u32>,
     /// The models Elg has have been looked at.
     taken: Cell<bool>,
+    /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
+    fitting: RefCell<Option<Vec<(String, f64, f64)>>>,
 }
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
@@ -84,7 +86,7 @@ impl Win {
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
-                sound: Rc::default(), near: gtk::Revealer::new(), outline: RefCell::new(None), reading: Cell::new(0) };
+                sound: Rc::default(), near: gtk::Revealer::new(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
             w.build();
             w
         }).started()
@@ -98,9 +100,12 @@ impl Win {
         // The start page.
         let start = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(22).valign(gtk::Align::Center).margin_top(24).margin_bottom(36).margin_start(24).margin_end(24).build();
         let drop = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["drop-here"]).build();
-        drop.append(&gtk::Label::builder().label(t("Drop a recording here")).css_classes(["start-title"]).wrap(true).justify(gtk::Justification::Center).build());
+        drop.append(&gtk::Label::builder().label(t("Drop a recording or a transcript")).css_classes(["start-title"]).wrap(true).justify(gtk::Justification::Center).build());
         drop.append(&gtk::Label::builder().label(t("Ravn writes down what is said, on this computer. Then you correct it while you listen.")).css_classes(["start-text", "quiet"]).wrap(true).max_width_chars(46).justify(gtk::Justification::Center).build());
-        drop.append(&gtk::Button::builder().label(t("Choose a file…")).css_classes(["pill", "suggested-action"]).halign(gtk::Align::Center).margin_top(8).action_name("win.open").build());
+        let both = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).margin_top(8).build();
+        both.append(&gtk::Button::builder().label(t("Open a recording…")).css_classes(["pill", "suggested-action"]).action_name("win.open").build());
+        both.append(&gtk::Button::builder().label(t("Import a transcript…")).css_classes(["pill"]).tooltip_text(t("Word, text, Markdown, subtitles or Whisper's JSON")).action_name("win.import").build());
+        drop.append(&both);
         start.append(&drop);
         start.append(&self.recent);
         let start = gtk::ScrolledWindow::builder().child(&adw::Clamp::builder().maximum_size(560).child(&start).build()).build();
@@ -151,7 +156,7 @@ impl Win {
         bar.append(&self.speed);
         bar.append(&faster);
         let below = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let line = gtk::Box::builder().spacing(10).margin_start(16).margin_end(12).margin_top(4).build();
+        let line = gtk::Box::builder().spacing(10).margin_start(16).margin_end(8).margin_bottom(4).build();
         line.append(&self.note);
         self.doubt.set_label(&t("Next doubtful word"));
         self.doubt.set_tooltip_text(Some(&t("Go to the next word the model was unsure of (F8)")));
@@ -164,8 +169,8 @@ impl Win {
         strip.set_tooltip_text(Some(&t("Click to go there, drag to pull, scroll to see more or less")));
         self.near.set_child(Some(&strip));
         below.append(&self.near);
-        below.append(&line);
         below.append(&bar);
+        below.append(&line);
         let edit = adw::ToolbarView::builder().content(&over).build();
         edit.add_top_bar(&self.banner);
         edit.add_top_bar(&self.find_bar);
@@ -180,7 +185,7 @@ impl Win {
         head.pack_start(&button("edit-undo-symbolic", "Undo (Ctrl+Z)", "undo"));
         head.pack_start(&button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Find the time of each word", "win.fit"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
         head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program (Ctrl+E)")).action_name("win.export").build());
         head.pack_end(&button("edit-find-symbolic", "Find (Ctrl+F)", "find"));
@@ -223,7 +228,9 @@ impl Win {
         act("go-on", |w| w.go_unchecked());
         act("settings", |w| w.settings());
         act("export", |w| w.export());
-        act("open", |w| w.choose());
+        act("open", |w| w.choose(false));
+        act("import", |w| w.choose(true));
+        act("fit", |w| w.fit());
         act("quote", |w| w.quote());
         act("earlier", |w| w.earlier());
         act("keys", |w| w.keys());
@@ -734,7 +741,7 @@ impl Win {
         let all: Vec<PathBuf> = Settings::load().recent.into_iter().filter(|p| p.exists()).take(8).collect();
         self.recent.set_visible(!all.is_empty());
         for path in all {
-            let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+            let folder = path.parent().map(|p| p.strip_prefix(glib::home_dir()).map_or(p.display().to_string(), |p| Path::new("~").join(p).display().to_string())).unwrap_or_default();
             let row = adw::ActionRow::builder().title(glib::markup_escape_text(&path.file_stem().unwrap_or_default().to_string_lossy())).subtitle(glib::markup_escape_text(&folder)).activatable(true).build();
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let f = self.with(move |w, ()| w.open(&path));
@@ -743,14 +750,15 @@ impl Win {
         }
     }
 
-    fn choose(&self) {
+    /// Choose a file to open: anything, or only transcripts made elsewhere.
+    fn choose(&self, import: bool) {
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some(&t("Recordings and transcripts")));
-        for e in MEDIA.iter().chain(&["ravn", "srt", "vtt"]) { filter.add_suffix(e) }
+        filter.set_name(Some(&t(if import { "Transcripts" } else { "Recordings and transcripts" })));
+        for e in import::KINDS.iter().chain(if import { &[] } else { MEDIA }).chain(if import { &[][..] } else { &["ravn"] }) { filter.add_suffix(e) }
         let list = gio::ListStore::new::<gtk::FileFilter>();
         list.append(&filter);
         let f = self.with(|w, p: PathBuf| w.open(&p));
-        gtk::FileDialog::builder().title(t("Open a recording or a transcript")).filters(&list).build()
+        gtk::FileDialog::builder().title(t(if import { "Import a transcript" } else { "Open a recording or a transcript" })).filters(&list).build()
             .open(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });
     }
 
@@ -762,7 +770,8 @@ impl Win {
             if let Some(app) = self.win.application().and_downcast::<adw::Application>() { let w = Win::new(&app); w.win.present(); w.open(&path) }
             return;
         }
-        if path.extension().is_some_and(|e| ["srt", "vtt"].iter().any(|s| e.eq_ignore_ascii_case(s))) { return self.import(&path) }
+        if import::is(&path) { return self.import(&path) }
+        if import::is_other_text(&path) { return self.toast(&t("Ravn cannot read this kind of file. Save it as Word (.docx) or plain text, and import that.")) }
         let ours = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ravn"));
         let file = if ours { path.clone() } else { Project::beside(&path) };
         if file.exists() {
@@ -774,12 +783,12 @@ impl Win {
             }
             return;
         }
-        self.ask(path, file);
+        self.ask_new(path, file);
     }
 
-    /// Subtitles from somewhere else, with the recording that lies beside them, if there is one.
+    /// A transcript from somewhere else, with the recording that lies beside them, if there is one.
     fn import(&self, path: &Path) {
-        let Some((project, saver)) = import::beside(path) else { return self.toast(&t("There are no subtitles in this file.")) };
+        let Some((project, saver)) = import::beside(path) else { return self.toast(&t("Ravn found no transcript in this file.")) };
         let recording = project.recording(&saver.path);
         self.show(Open { project, saver, recording });
     }
@@ -816,11 +825,33 @@ impl Win {
         self.toast(&t("Copied, with who said it and when."));
     }
 
-    /// What a new recording needs to be asked about: the language, and how many people there are.
-    fn ask(&self, recording: PathBuf, file: PathBuf) {
+    /// Listen to the recording to give each word of the text the time it was said.
+    fn fit(&self) {
+        let Some((recording, languages)) = self.open.borrow().as_ref().map(|o| (o.recording.clone(), o.project.languages.clone())) else { return };
+        if !recording.is_file() { return self.toast(&t("Ravn needs the recording to find the times.")) }
+        if self.engine.borrow().is_some() { return self.toast(&t("Ravn is still writing. It can find the times when it is done.")) }
+        let go = self.with(|w, (languages, _): (Vec<String>, usize)| {
+            w.doc(|p| p.languages = languages);
+            *w.fitting.borrow_mut() = Some(Vec::new());
+            w.listen();
+        });
+        if languages.is_empty() { self.ask(&recording, "Find the times", false, go) } else { go((languages, 0)) }
+    }
+
+    fn ask_new(&self, recording: PathBuf, file: PathBuf) {
+        let media = recording.clone();
+        self.ask(&media, "Write it down", true, self.with(move |w, (languages, people)| {
+            let mut project = Project::new(&recording, 0.0);
+            (project.languages, project.people) = (languages, people);
+            w.show(Open { project, saver: Saver::new(file.clone()), recording: recording.clone() });
+            w.listen();
+        }));
+    }
+    /// What must be known before Ravn listens: the language, and for a new recording how many people there are.
+    fn ask(&self, recording: &Path, button: &str, new: bool, go: impl Fn((Vec<String>, usize)) + 'static) {
         let name = recording.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let d = adw::AlertDialog::builder().heading(t("What is spoken here?")).body(name).close_response("no").default_response("go").build();
-        d.add_responses(&[("no", &t("Cancel")), ("go", &t("Write it down"))]);
+        d.add_responses(&[("no", &t("Cancel")), ("go", &t(button))]);
         d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
         let choices: [(&str, &[&str]); 4] = [("Norwegian", &["no"]), ("English", &["en"]), ("Norwegian and English", &["no", "en"]), ("Another European language", &[])];
         let before = Settings::load().languages;
@@ -832,17 +863,13 @@ impl Win {
         // Room for the choices to be read whole.
         list.set_width_request(360);
         list.append(&language);
-        list.append(&people);
+        if new { list.append(&people) }
         d.set_extra_child(Some(&list));
-        let f = self.with(move |w, ()| {
+        let f = move |()| {
             let languages: Vec<String> = choices[language.selected() as usize].1.iter().map(|s| s.to_string()).collect();
             Settings::change(|s| s.languages = languages.clone());
-            let mut project = Project::new(&recording, 0.0);
-            project.languages = languages;
-            project.people = people.selected() as usize;
-            w.show(Open { project, saver: Saver::new(file.clone()), recording: recording.clone() });
-            w.listen();
-        });
+            go((languages, people.selected() as usize));
+        };
         d.connect_response(Some("go"), move |_, _| f(()));
         // Enter goes on, wherever one is, except in an open list of choices.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -873,6 +900,7 @@ impl Win {
         self.mark_doubts(0, usize::MAX);
         self.show_length(duration);
         self.stack.set_visible_child_name("edit");
+        self.toasts.add_css_class("over-player");
         self.view.grab_focus();
         self.find_sound(&recording, time);
         let b = self.view.buffer();
@@ -917,7 +945,11 @@ impl Win {
                 let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) else { return };
                 if let Event::Waves { at, letters } = e { w.sound.waves.borrow_mut().add(at, &letters); w.near.set_reveal_child(true); w.draw_waves() }
             }
-            if let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) { w.stop_waves() }
+            let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) else { return };
+            w.stop_waves();
+            // A text from elsewhere does not say how long its recording is.
+            let long = w.sound.waves.borrow().len() as f64 / ravn_core::waves::A_SECOND as f64;
+            if long > w.sound.duration.get() { w.doc(|p| p.duration = long); w.show_length(long); w.show_time() }
         });
     }
     fn stop_waves(&self) { self.reading.set(self.reading.get() + 1); if let Some(mut c) = self.outline.take() { let _ = c.kill(); let _ = c.wait(); } }
@@ -929,6 +961,7 @@ impl Win {
         let (text, button) = if let Some(why) = &o.saver.failed { (fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), None) }
             else if o.project.media.as_os_str().is_empty() { (t("This text has no recording yet."), Some(t("Choose one…"))) }
             else if !o.recording.is_file() { (t("The recording is not where it was. The text is here."), Some(t("Find it…"))) }
+            else if o.project.untimed && self.engine.borrow().is_none() { (t("This text has no times yet. Ravn can find them in the recording."), Some(t("Find them"))) }
             else if self.engine.borrow().is_none() && (o.project.duration == 0.0 || o.project.heard + 1.0 < o.project.duration) && !o.project.finished { (fill("Written down to {time}.", &[("time", &clock(o.project.heard))]), Some(t("Go on"))) }
             else { (String::new(), None) };
         self.banner.set_title(&text);
@@ -936,8 +969,8 @@ impl Win {
         self.banner.set_revealed(!text.is_empty());
     }
     fn finish_or_find(&self) {
-        let there = self.open.borrow().as_ref().is_some_and(|o| o.recording.is_file());
-        if there { return self.listen() }
+        let (there, untimed) = self.open.borrow().as_ref().map_or((false, false), |o| (o.recording.is_file(), o.project.untimed));
+        if there { return if untimed { self.fit() } else { self.listen() } }
         let f = self.with(|w, path: PathBuf| {
             if let Some(o) = w.open.borrow_mut().as_mut() { o.recording = path.clone(); o.project.media = path.clone(); }
             w.touched();
@@ -990,12 +1023,32 @@ impl Win {
 
     // ---- the engine ----
 
+    /// What is heard while looking for times: nothing of it is put in the text.
+    fn heard_time(&self, e: Event) {
+        match e {
+            Event::Turn { turn, heard } => {
+                if let Some(all) = self.fitting.borrow_mut().as_mut() { all.extend(turn.words.iter().map(|w| (turn.word(w).to_string(), w.start, w.end))) }
+                let duration = self.doc(|p| p.duration).unwrap_or(0.0).max(1.0);
+                self.progress.set_fraction(heard / duration);
+                self.note.set_label(&fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(duration))]));
+            }
+            Event::Done => {
+                let all = self.fitting.take().unwrap_or_default();
+                let fits = self.doc(|p| { let fits = p.doc.fit(&all); p.untimed &= !fits; fits }) == Some(true);
+                if fits { self.touched(); self.allow(); self.margin.queue_draw(); self.show_said(true) }
+                self.toast(&t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." }));
+            }
+            _ => {}
+        }
+    }
+
     fn stop_engine(&self) { self.run.set(self.run.get() + 1); if let Some(mut c) = self.engine.take() { let _ = c.kill(); let _ = c.wait(); } }
 
     /// Transcribe what is left of the recording; first, if need be, ask to download what that takes.
     fn listen(&self) {
         let Some((recording, from, languages, people)) = self.open.borrow().as_ref().map(|o| (o.recording.clone(), o.project.heard, o.project.languages.clone(), o.project.people)) else { return };
         let models = models_dir();
+        let (from, people) = if self.fitting.borrow().is_some() { (0.0, 1) } else { (from, people) };
         let missing = models::missing(&models, &languages);
         let languages = languages.join(",");
         if missing.is_empty() {
@@ -1014,6 +1067,8 @@ impl Win {
         let get = RefCell::new(Some(get));
         let f = self.with(move |w, ()| if let Some(c) = get.take() { w.start(c, true) });
         d.connect_response(Some("go"), move |_, _| f(()));
+        let f = self.with(|w, ()| { w.fitting.take(); });
+        d.connect_response(Some("no"), move |_, _| f(()));
         d.present(Some(&self.win));
         self.say_state();
     }
@@ -1040,6 +1095,7 @@ impl Win {
             }
             let Some(w) = w.upgrade().filter(|w| w.run.get() == run) else { return };
             w.stop_engine();
+            if !then { w.fitting.take(); }
             w.progress.set_visible(false);
             w.say_state();
             w.allow();
@@ -1049,6 +1105,7 @@ impl Win {
     }
 
     fn heard(&self, e: Event) {
+        if self.fitting.borrow().is_some() && matches!(e, Event::Turn { .. } | Event::Done | Event::Voices { .. }) { return self.heard_time(e) }
         match e {
             Event::Opened { duration } => { self.doc(|p| p.duration = duration); self.show_length(duration); self.note.set_label(&t("Listening for who is speaking…")) }
             Event::Fetching { done, all } => {
