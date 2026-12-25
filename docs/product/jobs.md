@@ -279,8 +279,9 @@ question to put to a real one):
   the programs, and the page now says so where it first names them.
 
 What the app could do about it (not done): a way to turn earlier versions off or keep them beside the
-recording, a way to take the voice switch away for an installation, a private place to report a security
-hole, and a signed or attested download.
+recording, a way to take the voice switch away for an installation, and a signed or attested download.
+A private place to report a security hole is there since 25 December 2026: GitHub's private vulnerability
+reporting is on for the repository, and the page for IT links to it.
 
 ## What the next tool reads
 
