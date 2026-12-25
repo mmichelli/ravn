@@ -9,16 +9,12 @@ use gtk::{gdk, gio, glib, pango};
 use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::{Error, MEDIA}, saver::{self, Saver}, versions, voices::{self, Voices}, words::{self, fill, t}, Change, Project};
 use std::{cell::{Cell, RefCell}, io::{BufRead, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, rc::Rc, time::Duration};
 
-pub const KEYS: &[(&str, &[&str])] = &[
-    ("play", &["<Ctrl>space"]), ("play-here", &["<Ctrl>j"]), ("back", &["<Alt>Left"]), ("on", &["<Alt>Right"]),
-    ("slower", &["<Alt>minus"]), ("faster", &["<Alt>plus", "<Alt>equal"]), ("undo", &["<Ctrl>z"]), ("redo", &["<Ctrl><Shift>z", "<Ctrl>y"]),
-    ("find", &["<Ctrl>f"]), ("replace", &["<Ctrl>h"]), ("doubt", &["F8"]), ("doubt-back", &["<Shift>F8"]), ("checked", &["<Ctrl>Return"]), ("unchecked", &["<Ctrl><Shift>Return"]), ("go-on", &["F7"]), ("settings", &["<Ctrl>comma"]),
-    ("export", &["<Ctrl>e"]), ("quote", &["<Ctrl><Shift>c"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]), ("timing", &["<Ctrl>t"]), ("video", &["F9"]),
-];
 fn models_dir() -> PathBuf { std::env::var_os("RAVN_MODELS").map_or_else(|| data().join("models"), PathBuf::from) }
 fn engine() -> Command {
     Command::new(std::env::var_os("RAVN_ENGINE").map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.with_file_name("ravn-engine"))).unwrap_or_default())
 }
+use crate::commands;
+use ravn_core::look::{Dress, Font, Style};
 use find::DOUBT;
 
 pub struct Open { pub project: Project, pub saver: Saver, recording: PathBuf }
@@ -28,7 +24,7 @@ pub struct Win {
     me: std::rc::Weak<Win>,
     toasts: adw::ToastOverlay, stack: gtk::Stack, title: adw::WindowTitle, recent: gtk::ListBox, banner: adw::Banner,
     view: gtk::TextView, margin: Margin, scroll: gtk::ScrolledWindow, follow_btn: gtk::Revealer,
-    play: gtk::Button, time: gtk::Label, place: gtk::Scale, length: gtk::Label, speed: gtk::Label, note: gtk::Label, doubt: gtk::Button, progress: gtk::ProgressBar,
+    play: gtk::Button, time: gtk::Label, place: gtk::Scale, length: gtk::Label, speed: gtk::Label, doubt: gtk::Button, progress: gtk::ProgressBar,
     find_bar: gtk::SearchBar, find_text: gtk::SearchEntry, with: gtk::Entry, count: gtk::Label, with_row: gtk::Box, whole: gtk::ToggleButton,
     /// Other spellings of what is looked for, and those the user has taken along.
     also: gtk::Box, taken_along: RefCell<Vec<String>>,
@@ -49,12 +45,23 @@ pub struct Win {
     film: gtk::Picture, frame: gtk::AspectFrame, beside: gtk::Paned,
     /// Moving the times, and what it says to do next.
     timing: gtk::Revealer, tie: gtk::Label,
+    /// Styling, and what shows how the whole text is set.  All that stands low in the window is in `below`.
+    style: gtk::Revealer, sized: gtk::Label, fonts: [gtk::ToggleButton; 3], aparts: [gtk::ToggleButton; 3], dress: gtk::CssProvider, below: gtk::Box,
     /// Where the pointer was pressed in the text, until it is let go.
     pressed: Cell<Option<(f64, f64)>>,
 }
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
-    gtk::Button::builder().icon_name(icon).tooltip_text(t(tip)).action_name(format!("win.{action}")).build()
+    let b = gtk::Button::builder().icon_name(icon).tooltip_text(t(tip)).action_name(format!("win.{action}")).build();
+    if let Some(a) = ravn_core::keys::ACTIONS.iter().find(|a| a.id == action) { commands::show_key(&b, a.id, t(tip)) }
+    b
+}
+
+/// What stands above the bar.
+fn card(rows: &[&gtk::Widget]) -> gtk::Box {
+    let c = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["floatbar", "card-above"]).margin_top(12).margin_start(2).margin_end(2).margin_bottom(2).build();
+    for r in rows { c.append(*r) }
+    c
 }
 
 impl Win {
@@ -63,6 +70,12 @@ impl Win {
             .left_margin(6).right_margin(28).top_margin(20).bottom_margin(260).build();
         view.buffer().set_enable_undo(false);
         view.update_property(&[gtk::accessible::Property::Label(&t("Transcript"))]);
+        // Under what is looked for and what is said, whose colours go over them.
+        for style in Style::ALL {
+            let tag = gtk::TextTag::new(Some(style.id()));
+            match style { Style::Bold => tag.set_weight(700), Style::Italic => tag.set_style(pango::Style::Italic), Style::Underline => tag.set_underline(pango::Underline::Single), _ => {} }
+            view.buffer().tag_table().add(&tag);
+        }
         for (name, set) in [("match", 0), ("doubt", 1), ("said", 2), ("now", 3)] {
             let tag = gtk::TextTag::new(Some(name));
             if set == 1 { tag.set_underline(pango::Underline::Error); tag.set_underline_rgba(Some(&gdk::RGBA::new(0.80, 0.55, 0.15, 0.9))) }
@@ -87,8 +100,8 @@ impl Win {
                 view, margin, scroll, follow_btn: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).valign(gtk::Align::End).css_classes(["follow"]).build(),
                 play: button("media-playback-start-symbolic", "Play (Tab)", "play"), time: gtk::Label::builder().css_classes(["time"]).label("0:00").width_chars(7).build(),
                 place: gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.1), length: gtk::Label::builder().css_classes(["time", "quiet"]).build(),
-                speed: gtk::Label::builder().css_classes(["time"]).width_chars(5).build(), note: gtk::Label::builder().css_classes(["caption", "quiet"]).ellipsize(pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build(),
-                doubt: gtk::Button::builder().css_classes(["flat", "caption"]).visible(false).build(),
+                speed: gtk::Label::builder().css_classes(["time"]).width_chars(5).build(),
+                doubt: gtk::Button::builder().css_classes(["chip"]).valign(gtk::Align::Center).visible(false).build(),
                 progress: gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).build(),
                 find_bar: gtk::SearchBar::new(), find_text: gtk::SearchEntry::builder().placeholder_text(t("Find a word, or a time such as 12:34")).hexpand(true).build(), with: gtk::Entry::builder().placeholder_text(t("Replace with")).hexpand(true).build(),
                 count: gtk::Label::builder().css_classes(["time", "quiet"]).width_chars(12).build(), with_row: gtk::Box::new(gtk::Orientation::Horizontal, 6),
@@ -99,7 +112,10 @@ impl Win {
                 sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
                 film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
                 frame: gtk::AspectFrame::builder().obey_child(false).ratio(16.0 / 9.0).yalign(0.0).visible(false).build(), beside: gtk::Paned::new(gtk::Orientation::Horizontal),
-                timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).build(), tie: gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build(), pressed: Cell::new(None) };
+                timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build(),
+                style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
+                fonts: ["Plain", "Serif", "Typewriter"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Usual", "Open"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
+                dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
@@ -107,7 +123,7 @@ impl Win {
 
     fn weak(&self) -> std::rc::Weak<Win> { self.me.clone() }
     /// Do something with the window, for as long as there is one.
-    fn with<T: 'static>(&self, f: impl Fn(&Rc<Win>, T) + 'static) -> impl Fn(T) + 'static { let w = self.weak(); move |x| if let Some(w) = w.upgrade() { f(&w, x) } }
+    pub fn with<T: 'static>(&self, f: impl Fn(&Rc<Win>, T) + 'static) -> impl Fn(T) + 'static { let w = self.weak(); move |x| if let Some(w) = w.upgrade() { f(&w, x) } }
 
     fn build(&self) {
         // The start page.
@@ -132,7 +148,6 @@ impl Win {
         let follow = gtk::Button::builder().label(t("Back to the sound")).css_classes(["pill", "suggested-action"]).build();
         follow.connect_clicked({ let f = self.with(|w, ()| { w.following.set(true); w.follow_btn.set_reveal_child(false); w.show_said(true) }); move |_| f(()) });
         self.follow_btn.set_child(Some(&follow));
-        over.add_overlay(&self.follow_btn);
         self.progress.set_valign(gtk::Align::Start);
         over.add_overlay(&self.progress);
 
@@ -151,14 +166,12 @@ impl Win {
         self.find_bar.set_child(Some(&adw::Clamp::builder().maximum_size(720).child(&both).build()));
         self.find_bar.connect_entry(&self.find_text);
 
-        let bar = gtk::Box::builder().spacing(8).css_classes(["bar-below"]).build();
-        let skips = (button("media-seek-backward-symbolic", "Five seconds back (Alt+←)", "back"), button("media-seek-forward-symbolic", "Five seconds on (Alt+→)", "on"));
-        bar.append(&skips.0);
+        // The bar: one card low in the window, and above it whatever is asked for.
+        let bar = gtk::Box::builder().spacing(6).css_classes(["bar-row"]).build();
+        let skips = (button("media-seek-backward-symbolic", "Five seconds back", "back"), button("media-seek-forward-symbolic", "Five seconds on", "on"));
         self.play.add_css_class("circular");
         self.play.add_css_class("suggested-action");
-        bar.append(&self.play);
-        bar.append(&skips.1);
-        bar.append(&self.time);
+        for x in [skips.0.upcast_ref::<gtk::Widget>(), self.play.upcast_ref(), skips.1.upcast_ref(), self.time.upcast_ref()] { bar.append(x) }
         self.place.set_hexpand(true);
         self.place.update_property(&[gtk::accessible::Property::Label(&t("Place in the recording"))]);
         self.place.add_css_class("whole");
@@ -167,24 +180,21 @@ impl Win {
         strip.set_hexpand(true);
         strip.set_valign(gtk::Align::Center);
         let _ = self.strip.set(strip.clone());
-        bar.append(&strip);
-        bar.append(&self.length);
-        let faster = gtk::Box::builder().css_classes(["linked"]).build();
-        faster.append(&button("list-remove-symbolic", "Slower (Alt+−)", "slower"));
-        faster.append(&button("list-add-symbolic", "Faster (Alt++)", "faster"));
-        bar.append(&self.speed);
-        bar.append(&faster);
-        let below = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let line = gtk::Box::builder().spacing(10).margin_start(16).margin_end(8).margin_bottom(4).build();
-        line.append(&self.note);
-        self.doubt.set_label(&t("Next doubtful word"));
-        self.doubt.set_tooltip_text(Some(&t("Go to the next word the model was unsure of (F8)")));
+        let (slower, faster) = (button("list-remove-symbolic", "Slower", "slower"), button("list-add-symbolic", "Faster", "faster"));
+        let checked = button("object-select-symbolic", "Checked to here", "checked");
+        let style = gtk::Button::builder().label("Aa").tooltip_text(t("Style the text")).action_name("win.style").build();
+        for x in [strip.upcast_ref::<gtk::Widget>(), self.length.upcast_ref(), slower.upcast_ref(), self.speed.upcast_ref(), faster.upcast_ref(), checked.upcast_ref(), style.upcast_ref()] { bar.append(x) }
+        for b in [&skips.0, &skips.1, &slower, &faster, &checked, &style] { b.add_css_class("flat") }
+        for b in [&skips.0, &skips.1, &slower, &faster, &checked, &style, &self.play] { b.set_focus_on_click(false) }
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["floatbar"]).overflow(gtk::Overflow::Hidden).build();
+        card.append(&self.place);
+        card.append(&bar);
+        self.build_timing();
+        self.build_style();
+        self.below.set_valign(gtk::Align::End);
+        for x in [self.follow_btn.upcast_ref::<gtk::Widget>(), self.timing.upcast_ref(), self.style.upcast_ref(), card.upcast_ref()] { self.below.append(x) }
+        commands::show_key(&self.doubt, "doubt", t("Go to the next word the model was unsure of"));
         self.doubt.set_action_name(Some("win.doubt"));
-        line.append(&self.doubt);
-        line.append(&gtk::Button::builder().label(t("Checked to here")).tooltip_text(t("Mark the text above the cursor as checked (Ctrl+Enter)")).css_classes(["flat", "caption"]).action_name("win.checked").build());
-        below.append(&self.place);
-        below.append(&bar);
-        below.append(&line);
         self.film.update_property(&[gtk::accessible::Property::Label(&t("The video"))]);
         self.film.set_tooltip_text(Some(&t("Click to play or stop. F9 hides it")));
         self.film.set_cursor_from_name(Some("pointer"));
@@ -193,33 +203,32 @@ impl Win {
         self.beside.set_shrink_start_child(false);
         self.beside.set_shrink_end_child(false);
         self.lay_out(&over, false);
-        self.build_timing();
-        let edit = adw::ToolbarView::builder().content(&self.beside).build();
+        let whole = gtk::Overlay::builder().child(&self.beside).build();
+        whole.add_overlay(&adw::Clamp::builder().maximum_size(760).valign(gtk::Align::End).child(&self.below).build());
+        let edit = adw::ToolbarView::builder().content(&whole).build();
         edit.add_top_bar(&self.banner);
-        edit.add_top_bar(&self.timing);
         edit.add_top_bar(&self.find_bar);
-        edit.add_bottom_bar(&below);
-        edit.set_bottom_bar_style(adw::ToolbarStyle::Raised);
 
         self.stack.add_named(&start, Some("start"));
         self.stack.add_named(&edit, Some("edit"));
         self.stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         let head = adw::HeaderBar::builder().title_widget(&self.title).build();
-        head.pack_start(&button("document-open-symbolic", "Open a recording or a transcript (Ctrl+O)", "open"));
-        head.pack_start(&button("edit-undo-symbolic", "Undo (Ctrl+Z)", "undo"));
-        head.pack_start(&button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "redo"));
+        head.pack_start(&button("document-open-symbolic", "Open a recording or a transcript", "open"));
+        head.pack_start(&button("edit-undo-symbolic", "Undo", "undo"));
+        head.pack_start(&button("edit-redo-symbolic", "Redo", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Timing", "win.timing"), ("Find the time of each word", "win.fit"), ("Use another recording…", "win.another"), ("Show the video", "win.video"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Show all commands", "win.palette"), ("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Style the text", "win.style"), ("Timing", "win.timing"), ("Find the time of each word", "win.fit"), ("Use another recording…", "win.another"), ("Show the video", "win.video"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
-        head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program (Ctrl+E)")).action_name("win.export").build());
-        head.pack_end(&button("edit-find-symbolic", "Find (Ctrl+F)", "find"));
+        head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program")).action_name("win.export").build());
+        head.pack_end(&button("edit-find-symbolic", "Find", "find"));
+        head.pack_end(&self.doubt);
         let all = adw::ToolbarView::builder().content(&self.stack).build();
         all.add_top_bar(&head);
         self.toasts.set_child(Some(&all));
         self.win.set_content(Some(&self.toasts));
         // A narrow window keeps what has no key everybody knows: the rest is on the keyboard and in the menu.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px));
-        for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), faster.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
+        for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), slower.upcast_ref(), faster.upcast_ref(), self.doubt.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
         // The last one that fits counts.
         let middle = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 900.0, adw::LengthUnit::Px));
         self.win.add_breakpoint(middle);
@@ -257,16 +266,98 @@ impl Win {
         }
         second.append(&by);
         second.append(&gtk::Box::builder().hexpand(true).build());
-        second.append(&gtk::Button::builder().child(&gtk::Label::builder().label(t("Find them in the recording")).ellipsize(pango::EllipsizeMode::End).build()).tooltip_text(t("Ravn listens, and gives each word the time it is said")).css_classes(["flat"]).action_name("win.fit").build());
-        let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(6).margin_bottom(8).margin_start(12).margin_end(12).build();
-        both.append(&first);
-        both.append(&second);
-        self.timing.set_child(Some(&adw::Clamp::builder().maximum_size(720).child(&both).build()));
+        second.append(&gtk::Button::builder().child(&gtk::Label::builder().label(t("Find them")).ellipsize(pango::EllipsizeMode::End).build()).tooltip_text(t("Ravn listens, and gives each word the time it is said")).css_classes(["flat"]).action_name("win.fit").build());
+        self.timing.set_child(Some(&card(&[first.upcast_ref(), second.upcast_ref()])));
         let keys = gtk::EventControllerKey::new();
         let f = self.with(|w, ()| if w.timing.reveals_child() { w.show_timing(false) });
         keys.connect_key_pressed(move |_, key, _, _| if key == gdk::Key::Escape { f(()); glib::Propagation::Stop } else { glib::Propagation::Proceed });
         self.timing.add_controller(keys);
     }
+
+    fn build_style(&self) {
+        let act = |icon: &str, tip: &str, action: &'static str| { let b = button(icon, tip, action); b.set_focus_on_click(false); b.add_css_class("flat"); b };
+        let first = gtk::Box::builder().spacing(4).build();
+        first.append(&gtk::Label::builder().label(t("This turn, or what is selected")).ellipsize(pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build());
+        for (icon, tip, action) in [("format-text-bold-symbolic", "Bold", "bold"), ("format-text-italic-symbolic", "Italic", "italic"), ("format-text-underline-symbolic", "Underline", "underline")] { first.append(&act(icon, tip, action)) }
+        for (tip, action) in [("Mark in yellow", "mark-yellow"), ("Mark in green", "mark-green"), ("Mark in blue", "mark-blue")] {
+            let b = act("", tip, action);
+            b.set_child(Some(&gtk::Box::builder().css_classes(["swatch", action]).valign(gtk::Align::Center).halign(gtk::Align::Center).build()));
+            first.append(&b);
+        }
+        first.append(&act("edit-clear-symbolic", "Take the styling away", "plain"));
+        let shut = act("window-close-symbolic", "Close (Esc)", "style");
+        shut.set_tooltip_text(Some(&t("Close (Esc)")));
+        shut.add_css_class("circular");
+        first.append(&shut);
+        let second = gtk::FlowBox::builder().column_spacing(14).row_spacing(6).max_children_per_line(3).selection_mode(gtk::SelectionMode::None).build();
+        let linked = || gtk::Box::builder().css_classes(["linked"]).build();
+        let (fonts, aparts, size) = (linked(), linked(), linked());
+        for (i, b) in self.fonts.iter().enumerate() {
+            b.add_css_class(["", "serif", "typewriter"][i]);
+            if i > 0 { b.set_group(Some(&self.fonts[0])) }
+            let f = self.with(move |w, ()| w.dress(|d| d.font = [Font::Plain, Font::Serif, Font::Typewriter][i]));
+            b.connect_clicked(move |_| f(()));
+            fonts.append(b);
+        }
+        for (i, b) in self.aparts.iter().enumerate() {
+            if i > 0 { b.set_group(Some(&self.aparts[0])) }
+            b.set_tooltip_text(Some(&t("How far apart the lines are")));
+            let f = self.with(move |w, ()| w.dress(|d| d.apart = Dress::APART[i]));
+            b.connect_clicked(move |_| f(()));
+            aparts.append(b);
+        }
+        for b in [act("list-remove-symbolic", "Smaller text", "smaller").upcast_ref::<gtk::Widget>(), self.sized.upcast_ref(), act("list-add-symbolic", "Larger text", "larger").upcast_ref()] { size.append(b) }
+        for x in [&fonts, &size, &aparts] { second.append(x) }
+        let mut each = second.first_child();
+        while let Some(c) = each { c.set_focusable(false); c.set_halign(gtk::Align::Center); c.add_css_class("bare"); each = c.next_sibling() }
+        self.style.set_child(Some(&card(&[first.upcast_ref::<gtk::Widget>(), &gtk::Label::builder().label(t("All of the text")).css_classes(["quiet"]).xalign(0.0).build().upcast_ref(), second.upcast_ref()])));
+        // Only this window's text.
+        let name = format!("transcript-{:x}", Rc::as_ptr(&self.sound) as usize);
+        self.view.set_widget_name(&name);
+        gtk::style_context_add_provider_for_display(&self.view.display(), &self.dress, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    }
+    /// Set the whole text otherwise.
+    fn dress(&self, f: impl Fn(&mut Dress)) {
+        let Some((was, now)) = self.doc(|p| { let was = p.dress; f(&mut p.dress); (was, p.dress) }) else { return };
+        if was == now { return }
+        Settings::change(|s| s.dress = now);
+        self.wear();
+        self.touched();
+        // What was in sight stays in sight, once the lines are laid out.
+        let f = self.with(|w, ()| { let b = w.view.buffer(); w.view.scroll_to_mark(&b.get_insert(), 0.2, false, 0.0, 0.0); });
+        glib::timeout_add_local_once(Duration::from_millis(80), move || f(()));
+    }
+    fn wear(&self) {
+        let Some(d) = self.doc(|p| p.dress) else { return };
+        let font = match d.font { Font::Plain => "", Font::Serif => "font-family: Georgia, 'Noto Serif', 'DejaVu Serif', serif;", Font::Typewriter => "font-family: monospace;" };
+        // GTK counts the distance from the font's own, which is about 1.17.
+        self.dress.load_from_string(&format!("#{} {{ {font} font-size: {}rem; line-height: {}; }}", self.view.widget_name(), d.size as f64 / 16.0, d.apart as f64 / 117.0));
+        self.sized.set_label(&d.size.to_string());
+        self.fonts[d.font as usize].set_active(true);
+        if let Some(i) = Dress::APART.iter().position(|a| *a == d.apart) { self.aparts[i].set_active(true) }
+    }
+    /// Style what is selected, or the turn the cursor is in.
+    fn give_style(&self, style: Option<Style>) {
+        let b = self.view.buffer();
+        let at = self.cursor();
+        let (from, to) = b.selection_bounds().map_or((at, at), |(a, z)| (a.offset() as usize, z.offset() as usize));
+        let Some(c) = self.doc(|p| p.doc.style(from, to, style, at)) else { return };
+        if c.looks.is_none() { return }
+        // What is selected stays so: one may want it bold and marked.
+        self.put(&c);
+        self.touched();
+    }
+    /// How much of the text the bar and the card above it stand over.
+    fn covered(&self) -> i32 { self.below.height() + 24 }
+    /// The line being worked on is never behind the bar.
+    fn clear_of_bar(&self) {
+        let b = self.view.buffer();
+        let (seen, line) = (self.view.visible_rect(), self.view.iter_location(&b.iter_at_mark(&b.get_insert())));
+        let hidden = line.y() + line.height() - (seen.y() + seen.height() - self.covered());
+        if hidden > 0 && line.y() < seen.y() + seen.height() + 40 { let a = self.scroll.vadjustment(); a.set_value(a.value() + f64::from(hidden)) }
+    }
+    /// The people here, in the order of their keys.
+    pub fn names(&self) -> Vec<String> { self.doc(|p| p.doc.people().iter().map(|&i| p.doc.speakers[i].name.clone()).collect()).unwrap_or_default() }
 
     fn started(self: Rc<Win>) -> Rc<Win> {
         let act = |name: &str, f: fn(&Rc<Win>)| {
@@ -312,14 +403,32 @@ impl Win {
         let f = self.with(|w, on: bool| w.show_video(on));
         video.connect_activate(move |a, _| { let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(true); a.set_state(&on.to_variant()); f(on) });
         self.win.add_action(&video);
-        act("keys", |w| w.keys());
+        act("keys", |w| commands::list(w));
+        act("keymap", |w| commands::edit(w));
+        act("palette", commands::palette);
+        act("style", |w| w.show_card(if w.style.reveals_child() { None } else { Some(&w.style) }));
+        act("larger", |w| w.dress(|d| *d = d.sized(d.size + 1)));
+        act("smaller", |w| w.dress(|d| *d = d.sized(d.size - 1)));
+        act("usual-size", |w| w.dress(|d| *d = d.sized(Dress::default().size)));
+        act("plain", |w| w.give_style(None));
+        for a in ravn_core::keys::ACTIONS {
+            let f: Box<dyn Fn(())> = if let Some(style) = Style::of(a.id) { Box::new(self.with(move |w, ()| w.give_style(Some(style)))) }
+                else if let Some(n) = ravn_core::keys::speaker(a.id) { Box::new(self.with(move |w, ()| w.give_to(n))) } else { continue };
+            let action = gio::SimpleAction::new(a.id, None);
+            action.connect_activate(move |_, _| f(()));
+            self.win.add_action(&action);
+        }
+        let tell = gio::SimpleAction::new("tell", Some(glib::VariantTy::STRING));
+        let f = self.with(|w, s: String| w.toast(&s));
+        tell.connect_activate(move |_, s| if let Some(s) = s.and_then(|s| s.get::<String>()) { f(s) });
+        self.win.add_action(&tell);
+        commands::listen(&self.win);
+        // Moving with the keys never ends behind the bar.
+        let f = Rc::new(self.with(|w, ()| w.clear_of_bar()));
+        self.view.connect_closure("move-cursor", true, glib::closure_local!(move |_: gtk::TextView, _: gtk::MovementStep, _: i32, _: bool| { let f = f.clone(); glib::idle_add_local_once(move || f(())); }));
         act("close", |w| w.win.close());
         act("about", |w| adw::AboutDialog::builder().application_name("Ravn").application_icon(crate::ID).version(env!("CARGO_PKG_VERSION")).website("https://ravn.michelli.no")
             .license_type(gtk::License::MitX11).comments(t("Transcribes recordings and lets you correct them, on your own computer.")).build().present(Some(&w.win)));
-        let speaker = gio::SimpleAction::new("speaker", Some(glib::VariantTy::INT32));
-        let f = self.with(|w, n: i32| w.give_to(n as usize - 1));
-        speaker.connect_activate(move |_, n| if let Some(n) = n.and_then(|n| n.get::<i32>()) { f(n) });
-        self.win.add_action(&speaker);
 
         // What is typed goes to the document.
         let buffer = self.view.buffer();
@@ -349,7 +458,7 @@ impl Win {
                 gdk::Key::Up if held == gdk::ModifierType::CONTROL_MASK => w.go_turn(false),
                 gdk::Key::Down if held == gdk::ModifierType::CONTROL_MASK => w.go_turn(true),
                 gdk::Key::Return | gdk::Key::KP_Enter if held == gdk::ModifierType::CONTROL_MASK => w.set_checked(true),
-                gdk::Key::Escape if w.timing.reveals_child() => w.show_timing(false),
+                gdk::Key::Escape if w.timing.reveals_child() || w.style.reveals_child() => w.show_card(None),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -490,6 +599,9 @@ impl Win {
         let dark = adw::StyleManager::default().is_dark();
         let table = self.view.buffer().tag_table();
         let paint = |tag: &str, light: &str, night: &str| if let (Some(t), Ok(c)) = (table.lookup(tag), gdk::RGBA::parse(if dark { night } else { light })) { t.set_background_rgba(Some(&c)) };
+        paint("yellow", "rgba(250,214,60,0.50)", "rgba(230,190,40,0.36)");
+        paint("green", "rgba(110,205,130,0.45)", "rgba(80,180,110,0.40)");
+        paint("blue", "rgba(110,185,240,0.45)", "rgba(80,150,220,0.42)");
         paint("said", "rgba(138,63,116,0.18)", "rgba(224,163,204,0.30)");
         paint("match", "rgba(224,170,60,0.38)", "rgba(224,170,60,0.34)");
         paint("now", "rgba(224,150,30,0.80)", "rgba(224,150,30,0.70)");
@@ -532,6 +644,7 @@ impl Win {
         let b = self.view.buffer();
         b.place_cursor(&b.iter_at_offset(c.cursor as i32));
         self.view.scroll_mark_onscreen(&b.get_insert());
+        self.clear_of_bar();
         self.said.set(None);
         self.touched();
         // What is marked moves with the text; what is new is looked for when the typing pauses.
@@ -549,7 +662,8 @@ impl Win {
         if c.removed > 0 { b.delete(&mut b.iter_at_offset(c.at as i32), &mut b.iter_at_offset((c.at + c.removed) as i32)) }
         if !c.inserted.is_empty() { b.insert(&mut b.iter_at_offset(c.at as i32), &c.inserted) }
         self.applying.set(false);
-        self.mark_doubts(c.at, c.at + c.inserted.chars().count());
+        let (first, last) = match c.looks { Some(turns) => turns, None => self.doc(|p| (p.doc.place(c.at).0, p.doc.place(c.at + c.inserted.chars().count()).0)).unwrap_or_default() };
+        self.mark(first, last, false);
     }
 
     fn touched(&self) {
@@ -558,14 +672,18 @@ impl Win {
         self.allow();
     }
 
-    /// Underline the words the model was unsure of, in the lines from one place to another.
-    fn mark_doubts(&self, from: usize, to: usize) {
+    /// Style these turns, and underline the words the model was unsure of.  `fresh`: nothing is marked in them yet.
+    fn mark(&self, first: usize, last: usize, fresh: bool) {
         let open = self.open.borrow();
         let Some(o) = open.as_ref() else { return };
-        let (first, last, b) = (o.project.doc.place(from).0, o.project.doc.place(to).0, self.view.buffer());
+        let b = self.view.buffer();
         let mut at = o.project.doc.offset(first);
-        for turn in o.project.doc.turns.iter().take(last + 1).skip(first) {
-            b.remove_tag_by_name("doubt", &b.iter_at_offset(at as i32), &b.iter_at_offset((at + turn.len()) as i32));
+        for turn in o.project.doc.turns.iter().take(last.saturating_add(1)).skip(first) {
+            if !fresh {
+                let (a, z) = (b.iter_at_offset(at as i32), b.iter_at_offset((at + turn.len()) as i32));
+                for tag in Style::ALL.map(Style::id).iter().chain([&"doubt"]) { b.remove_tag_by_name(tag, &a, &z) }
+            }
+            for l in &turn.looks { b.apply_tag_by_name(l.style.id(), &b.iter_at_offset((at + l.at) as i32), &b.iter_at_offset((at + l.at + l.len) as i32)) }
             for w in turn.words.iter().filter(|w| (0.0..DOUBT).contains(&w.sure)) {
                 b.apply_tag_by_name("doubt", &b.iter_at_offset((at + w.at) as i32), &b.iter_at_offset((at + w.at + w.len) as i32));
             }
@@ -580,15 +698,16 @@ impl Win {
         let on = |name: &str, yes: bool| if let Some(a) = self.win.lookup_action(name).and_downcast::<gio::SimpleAction>() { a.set_enabled(yes) };
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
-        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker", "timing", "said-now", "move-times", "another", "fit"] { on(name, p.is_some()) }
+        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "timing", "said-now", "move-times", "another", "fit", "style", "larger", "smaller", "usual-size", "plain", "video"] { on(name, p.is_some()) }
+        for a in ravn_core::keys::ACTIONS.iter().filter(|a| Style::of(a.id).is_some() || ravn_core::keys::speaker(a.id).is_some()) { on(a.id, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
             self.doubt.set_visible(doubts > 0);
             let mut say = Vec::new();
             if p.heard + 0.5 < p.duration && self.engine.borrow().is_some() { say.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
             if p.checked > 0.0 && !p.untimed { say.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
-            self.doubt.set_label(&fill("Next doubtful word ({n})", &[("n", &doubts)]));
-            self.note.set_label(&say.join("  ·  "));
+            self.doubt.set_label(&fill("{n} doubtful", &[("n", &doubts)]));
+            self.title.set_subtitle(&say.join("  ·  "));
         }
     }
 
@@ -600,7 +719,7 @@ impl Win {
         b.remove_selection_clipboard(&primary);
         b.select_range(&b.iter_at_offset((at + len) as i32), &b.iter_at_offset(at as i32));
         b.add_selection_clipboard(&primary);
-        self.view.scroll_to_mark(&b.get_insert(), 0.12, false, 0.0, 0.0);
+        self.view.scroll_to_mark(&b.get_insert(), 0.2, false, 0.0, 0.0);
     }
 
     fn go_turn(&self, on: bool) {
@@ -671,7 +790,7 @@ impl Win {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&gtk::Image::builder().icon_name("object-select-symbolic").opacity(f64::from(now == Some(i))).build());
             row.append(&gtk::Label::builder().label(name).xalign(0.0).hexpand(true).build());
-            if i < 9 { row.append(&gtk::Label::builder().label(format!("Ctrl+{}", i + 1)).css_classes(["caption", "quiet"]).build()) }
+            if i < 9 { row.append(&gtk::Label::builder().label(commands::key_of(&format!("speaker-{}", i + 1))).css_classes(["caption", "quiet"]).build()) }
             let b = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
             let (f, p) = (self.with(|w, i: usize| w.give_to(i)), pop.clone());
             b.connect_clicked(move |_| { p.popdown(); f(i) });
@@ -869,8 +988,14 @@ impl Win {
             self.find_bar.set_search_mode(false);
             self.timed();
         }
-        self.timing.set_reveal_child(on);
+        self.show_card(on.then_some(&self.timing));
+    }
+    /// One card at a time.
+    fn show_card(&self, card: Option<&gtk::Revealer>) {
+        for c in [&self.timing, &self.style] { c.set_reveal_child(card == Some(c)) }
+        if card.is_some() { self.toasts.add_css_class("over-card") } else { self.toasts.remove_css_class("over-card") }
         self.view.grab_focus();
+        if card.is_some() { let f = self.with(|w, ()| w.clear_of_bar()); glib::timeout_add_local_once(Duration::from_millis(280), move || f(())); }
     }
     /// The times are others: say so everywhere they are shown.
     fn timed(&self) {
@@ -952,7 +1077,7 @@ impl Win {
         b.apply_tag_by_name("said", &from, &b.iter_at_offset((at + len) as i32));
         if !self.following.get() { return }
         let (seen, word) = (self.view.visible_rect(), self.view.iter_location(&from));
-        if go || word.y() < seen.y() + 10 || word.y() + word.height() > seen.y() + seen.height() * 3 / 4 { self.view.scroll_to_iter(&mut from, 0.0, true, 0.0, 0.25); }
+        if go || word.y() < seen.y() + 10 || word.y() + word.height() > seen.y() + (seen.height() * 3 / 4).min(seen.height() - self.covered()) { self.view.scroll_to_iter(&mut from, 0.0, true, 0.0, 0.25); }
     }
 
     // ---- files ----
@@ -1063,6 +1188,7 @@ impl Win {
         let media = recording.clone();
         self.ask(&media, "Write it down", true, self.with(move |w, (languages, people)| {
             let mut project = Project::new(&recording, 0.0);
+            project.dress = Settings::load().dress;
             (project.languages, project.people) = (languages, people);
             // Another window may have written it down while this one asked.
             if file.exists() { return w.open(&recording) }
@@ -1123,7 +1249,8 @@ impl Win {
         self.applying.set(true);
         self.view.buffer().set_text(&text);
         self.applying.set(false);
-        self.mark_doubts(0, usize::MAX);
+        self.mark(0, usize::MAX, true);
+        self.wear();
         self.show_length(duration);
         self.stack.set_visible_child_name("edit");
         self.toasts.add_css_class("over-player");
@@ -1331,7 +1458,7 @@ impl Win {
                 if let Some(all) = self.fitting.borrow_mut().as_mut() { all.extend(turn.words.iter().map(|w| (turn.word(w).to_string(), w.start, w.end))) }
                 let duration = self.doc(|p| p.duration).unwrap_or(0.0).max(1.0);
                 self.progress.set_fraction(heard / duration);
-                self.note.set_label(&fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(duration))]));
+                self.title.set_subtitle(&fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(duration))]));
             }
             Event::Done => {
                 let all = self.fitting.take().unwrap_or_default();
@@ -1410,11 +1537,11 @@ impl Win {
     fn heard(&self, e: Event) {
         if self.fitting.borrow().is_some() && matches!(e, Event::Turn { .. } | Event::Done | Event::Voices { .. }) { return self.heard_time(e) }
         match e {
-            Event::Opened { duration } => { self.doc(|p| p.duration = duration); self.show_length(duration); self.note.set_label(&t("Listening for who is speaking…")) }
+            Event::Opened { duration } => { self.doc(|p| p.duration = duration); self.show_length(duration); self.title.set_subtitle(&t("Listening for who is speaking…")) }
             Event::Fetching { done, all } => {
                 self.progress.set_fraction(done as f64 / all.max(1) as f64);
                 let said = |n| words::amount(n, &words::language());
-                self.note.set_label(&fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]));
+                self.title.set_subtitle(&fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]));
             }
             Event::Waves { .. } => {}
             // Later parts of a long recording: how far it is written says more.
@@ -1528,22 +1655,6 @@ impl Win {
         }
         for g in [&playing, &known, &look, &files] { page.add(g) }
         d.add(&page);
-        d.present(Some(&self.win));
-    }
-
-    fn keys(&self) {
-        let d = adw::Dialog::builder().title(t("Keys")).content_width(440).build();
-        let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
-        for (what, key) in [("Play and stop", "Tab"), ("Go to a sentence", "Click"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
-            ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"),
-            ("Checked to here", "Ctrl+Enter"), ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Move the times", "Ctrl+T"), ("Show or hide the video", "F9"), ("Export", "Ctrl+E")] {
-            let row = adw::ActionRow::builder().title(t(what)).build();
-            row.add_suffix(&gtk::Label::builder().label(t(key)).css_classes(["quiet"]).build());
-            list.append(&row);
-        }
-        let bar = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(&list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
-        bar.add_top_bar(&adw::HeaderBar::new());
-        d.set_child(Some(&bar));
         d.present(Some(&self.win));
     }
 }

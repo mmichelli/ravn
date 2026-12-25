@@ -9,6 +9,7 @@
 //! Words that are typed or replaced share the time of what they replaced, so
 //! the sound still follows the text after any amount of correcting.
 
+use crate::look::{Look, Style};
 use serde::{Deserialize, Serialize};
 
 /// How sure a model was that does not say (NB-Whisper).  It is not the same as being sure.
@@ -50,6 +51,9 @@ pub struct Turn {
     pub end: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    /// Letters the user has styled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub looks: Vec<Look>,
     /// The engine's voice it was heard in, until the user says who it is.
     #[serde(skip)]
     pub(crate) voice: Option<usize>,
@@ -73,6 +77,9 @@ pub struct Change {
     pub inserted: String,
     /// Where the cursor belongs afterwards.
     pub cursor: usize,
+    /// The turns, first and last, whose letters may look otherwise now.
+    #[serde(skip)]
+    pub looks: Option<(usize, usize)>,
 }
 
 /// Something that can be undone: these turns took the place of those.
@@ -204,6 +211,7 @@ impl Turn {
             i = run.end;
         }
         (self.start, self.end) = (starts, ends);
+        crate::look::edited(&mut self.looks, from, to - from, new);
         self.text = text;
         self.words = words.into_iter().flatten().collect();
     }
@@ -226,8 +234,12 @@ impl Turn {
         let gap = chars(&rest) - chars(trimmed);
         let words: Vec<Word> = self.words.split_off(n).into_iter().map(|w| Word { at: w.at - at - gap, ..w }).collect();
         self.text = cut(&self.text, 0, at).trim_end().to_string();
+        let mut looks: Vec<Look> = self.looks.iter().filter(|l| l.at + l.len > at + gap).map(|l| { let from = l.at.max(at + gap); Look { at: from - at - gap, len: l.at + l.len - from, ..*l } }).collect();
+        crate::look::tidy(&mut looks, chars(trimmed));
+        let len = self.len();
+        crate::look::tidy(&mut self.looks, len);
         let mid = words.first().map(|w| w.start).or(self.words.last().map(|w| w.end)).unwrap_or(ends);
-        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone(), voice: self.voice };
+        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone(), looks, voice: self.voice };
         (self.start, self.end) = (starts, mid);
         new
     }
@@ -240,6 +252,9 @@ impl Turn {
         if gap == 1 { self.text.push(' ') }
         self.text.push_str(&next.text);
         self.words.extend(next.words.into_iter().map(|w| Word { at: w.at + join + gap, ..w }));
+        self.looks.extend(next.looks.into_iter().map(|l| Look { at: l.at + join + gap, ..l }));
+        let len = self.len();
+        crate::look::tidy(&mut self.looks, len);
         if self.speaker.is_none() { (self.speaker, self.voice) = (next.speaker, next.voice) }
         (self.start, self.end) = (starts, ends);
         join
@@ -389,6 +404,7 @@ impl Doc {
         let letter = removed == 0 && chars(&new) == 1 && new != "\n";
         let goes_on = letter && self.redo.is_empty() && self.undo.last().is_some_and(|s| s.typing == Some(at) && s.first == first && s.after.len() == 1);
         self.turns.splice(first..=last, turns.iter().cloned());
+        let n = turns.len();
         let typing = (letter && !new.starts_with(char::is_whitespace)).then_some(cursor);
         if goes_on {
             let step = self.undo.last_mut().expect("just looked at");
@@ -398,7 +414,7 @@ impl Doc {
         } else {
             self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing, timing: None });
         }
-        Change { cursor, ..difference(start, &old, &now) }
+        Change { cursor, looks: Some((first, first + n - 1)), ..difference(start, &old, &now) }
     }
 
     /// Nothing before this can be undone any more: the words have other times.
@@ -414,7 +430,7 @@ impl Doc {
         if after == before && self.speakers == speakers_before { return Change { at: cursor, cursor, ..Change::default() } }
         self.turns.splice(first..first + n, after.iter().cloned());
         let start = self.offset(first);
-        let done = Change { cursor, ..difference(start, &joined(&before), &joined(&after)) };
+        let done = Change { cursor, looks: relooked(first, &before, &after), ..difference(start, &joined(&before), &joined(&after)) };
         self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None, timing: None });
         done
     }
@@ -424,6 +440,27 @@ impl Doc {
         let (first, last) = (*turns.start(), (*turns.end()).min(self.turns.len().saturating_sub(1)));
         if first > last || self.turns.is_empty() { return Change::default() }
         self.step(first, last - first + 1, cursor, |_, all| for t in all { if t.speaker != speaker { (t.speaker, t.voice) = (speaker, None) } })
+    }
+
+    /// Style the letters from one place to another, or the whole turn when they are the same.  When all of it looks so already,
+    /// that is taken away.  No style: all are taken away.
+    pub fn style(&mut self, from: usize, to: usize, style: Option<Style>, cursor: usize) -> Change {
+        if self.turns.is_empty() { return Change { at: cursor, cursor, ..Change::default() } }
+        let ((first, a), (last, z)) = (self.place(from.min(to)), self.place(from.max(to)));
+        let whole = from == to;
+        let part = |i: usize, t: &Turn| (if whole || i > 0 { 0 } else { a }, if whole || first + i < last { t.len() } else { z });
+        let off = style.is_some_and(|s| self.turns[first..=last].iter().enumerate().all(|(i, t)| { let (a, z) = part(i, t); a >= z || crate::look::has(&t.looks, a, z, s) }));
+        self.step(first, last - first + 1, cursor, |_, turns| for (i, t) in turns.iter_mut().enumerate() {
+            let (a, z) = part(i, t);
+            if a >= z { continue }
+            match style {
+                Some(s) if off => crate::look::take(&mut t.looks, a, z, s),
+                Some(s) => crate::look::give(&mut t.looks, a, z, s),
+                None => for s in Style::ALL { crate::look::take(&mut t.looks, a, z, s) },
+            }
+            let len = t.len();
+            crate::look::tidy(&mut t.looks, len);
+        })
     }
 
     /// The people there are to choose from, by their numbers: not those who turned out to be somebody else.
@@ -540,7 +577,7 @@ impl Doc {
     }
 
     fn swap(&mut self, first: usize, n: usize, with: &[Turn], cursor: usize) -> Change {
-        let old = joined(&self.turns[first..first + n]);
+        let (old, looks) = (joined(&self.turns[first..first + n]), relooked(first, &self.turns[first..first + n], with));
         self.turns.splice(first..first + n, with.iter().cloned());
         // Turns heard since belong to whoever their voice is now that two people are one, or two again.
         let (speakers, voices) = (&self.speakers, &self.voices);
@@ -549,18 +586,25 @@ impl Doc {
             if (first..since).contains(&i) { continue }
             if let Some(&who) = t.voice.and_then(|v| voices.get(v)) { t.speaker = Some(speakers[who].same_as.unwrap_or(who)) }
         }
-        Change { cursor, ..difference(self.offset(first), &old, &joined(with)) }
+        Change { cursor, looks, ..difference(self.offset(first), &old, &joined(with)) }
     }
 }
 
 fn joined(turns: &[Turn]) -> String { turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n") }
+
+/// The turns that look otherwise than they did.
+fn relooked(first: usize, old: &[Turn], new: &[Turn]) -> Option<(usize, usize)> {
+    if old.len() != new.len() { return (!new.is_empty()).then(|| (first, first + new.len() - 1)) }
+    let other = |i: &usize| old[*i].looks != new[*i].looks || old[*i].text != new[*i].text;
+    Some((first + (0..new.len()).find(other)?, first + (0..new.len()).rev().find(other)?))
+}
 
 /// The smallest change that makes `new` of `old`, which starts at `start`.
 fn difference(start: usize, old: &str, new: &str) -> Change {
     let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
     let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
-    Change { at: start + head, removed: a.len() - head - tail, inserted: b[head..b.len() - tail].iter().collect(), cursor: 0 }
+    Change { at: start + head, removed: a.len() - head - tail, inserted: b[head..b.len() - tail].iter().collect(), cursor: 0, looks: None }
 }
 
 #[cfg(test)]
@@ -800,4 +844,52 @@ mod tests {
             assert_eq!(got, want);
         }
     }
+
+    #[test]
+    fn styles_stay_on_their_letters() {
+        let mut d = Doc::new(vec![], vec![Turn::heard(None, "", &[("Hei".into(), 0.0, 1.0, 0.2), ("på".into(), 1.0, 2.0, 1.0), ("deg.".into(), 2.0, 3.0, 1.0)]), Turn::heard(None, "", &[("Ja".into(), 4.0, 5.0, 1.0)])]);
+        // What is styled, as text.
+        let bold = |d: &Doc| d.turns.iter().flat_map(|t| t.looks.iter().map(|l| format!("{}:{}", l.style.id(), cut(&t.text, l.at, l.at + l.len)))).collect::<Vec<_>>().join("|");
+        d.style(4, 6, Some(Style::Bold), 6);
+        assert_eq!((bold(&d), d.turns[0].words[0].sure), ("bold:på".into(), 0.2));
+        d.edit(0, 0, "Å ");
+        d.edit(d.len_of(0), 0, " Da.");
+        assert_eq!(bold(&d), "bold:på");
+        // Letters in it and written on to it belong to it; a new word after it does not; what takes its place does.
+        d.edit(7, 0, "h"); d.edit(9, 0, "x");
+        assert_eq!(bold(&d), "bold:phåx");
+        d.edit(10, 0, " nå");
+        d.replace_all(&[(6, 4)], "hos", 0);
+        assert_eq!((bold(&d), d.turns[0].text.as_str()), ("bold:hos".into(), "Å Hei hos nå deg. Da."));
+        // Cut in two, and joined again.
+        d.edit(7, 0, "\n");
+        assert_eq!((bold(&d), d.turns.len()), ("bold:h|bold:os".into(), 3));
+        d.undo();
+        assert_eq!(bold(&d), "bold:hos");
+        d.edit(d.len_of(0), 1, "");
+        assert_eq!((bold(&d), d.turns.len()), ("bold:hos".into(), 1));
+        d.edit(5, 5, " ");
+        assert_eq!(bold(&d), "");
+        while d.undo().is_some() {}
+        assert_eq!((bold(&d), d.text()), (String::new(), "Hei på deg.\nJa".into()));
+    }
+
+    #[test]
+    fn the_same_style_again_takes_it_away_and_a_turn_is_styled_whole() {
+        let mut d = Doc::new(vec![], ["En to", "tre", "fire"].map(|t| Turn::heard(None, "", &[(t.split(' ').next().unwrap().into(), 0.0, 1.0, 1.0)])).to_vec());
+        let looks = |d: &Doc| d.turns.iter().map(|t| t.looks.iter().map(|l| (l.at, l.len, l.style.id())).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let c = d.style(4, 4, Some(Style::Yellow), 4);
+        assert_eq!((looks(&d), c.looks, c.removed, c.inserted), (vec![vec![], vec![(0, 3, "yellow")], vec![]], Some((1, 1)), 0, String::new()));
+        // Over several turns; one colour takes the place of another.
+        d.style(1, 5, Some(Style::Green), 1);
+        assert_eq!(looks(&d), [vec![(1, 1, "green")], vec![(2, 1, "yellow"), (0, 2, "green")], vec![]]);
+        d.style(1, 5, Some(Style::Green), 1);
+        assert_eq!(looks(&d), [vec![], vec![(2, 1, "yellow")], vec![]]);
+        assert_eq!(d.undo().unwrap().looks, Some((0, 1)));
+        d.style(0, 11, None, 0);
+        assert_eq!(looks(&d), [vec![], vec![], vec![]] as [Vec<(usize, usize, &str)>; 3]);
+        assert_eq!(Doc::default().style(0, 5, None, 0).looks, None);
+    }
+
+    impl Doc { fn len_of(&self, turn: usize) -> usize { self.offset(turn) + self.turns[turn].len() } }
 }

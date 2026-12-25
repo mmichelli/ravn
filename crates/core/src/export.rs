@@ -1,6 +1,6 @@
 //! The transcript in the shapes other programs read.
 
-use crate::{clock, words::t as said, Doc, Project, Turn};
+use crate::{look::{Dress, Font, Style}, clock, words::t as said, Doc, Project, Turn};
 use std::io::Write;
 
 /// Where the text is going.  Programs want the same things in different places, so this is asked,
@@ -36,10 +36,46 @@ fn name<'a>(doc: &'a Doc, turn: &Turn) -> &'a str { turn.speaker.and_then(|s| do
 /// The transcript as a file.  Times that are only guesses never leave Ravn: somebody would quote them.
 pub fn export(p: &Project, to: To, title: &str) -> Result<Vec<u8>, String> {
     if p.untimed && to.needs_times() { return Err(said("This needs the time of each word. Find the times first.")) }
-    Ok(write(&p.doc, to, title, !p.untimed))
+    Ok(write(&p.doc, to, title, !p.untimed, p.dress))
 }
 
-pub(crate) fn write(doc: &Doc, to: To, title: &str, timed: bool) -> Vec<u8> {
+/// Letters that look the same: the text, and its styles as bits.
+type Run = (String, u8);
+fn bit(s: Style) -> u8 { 1 << s as u8 }
+/// How each letter of a turn looks.
+fn bits(t: &Turn) -> Vec<u8> {
+    let mut all = vec![0; t.len()];
+    for l in &t.looks { for b in &mut all[l.at..l.at + l.len] { *b |= bit(l.style) } }
+    all
+}
+fn add(runs: &mut Vec<Run>, c: char, b: u8) { match runs.last_mut() { Some(r) if r.1 == b => r.0.push(c), _ => runs.push((c.into(), b)) } }
+fn runs(t: &Turn) -> Vec<Run> {
+    if t.looks.is_empty() { return vec![(t.text.clone(), 0)] }
+    t.text.chars().zip(bits(t)).fold(Vec::new(), |mut all, (c, b)| { add(&mut all, c, b); all })
+}
+/// Runs between marks.  A mark stands at a letter and not at a space, where Markdown would not see it.
+fn marked(runs: &[Run], marks: &[(Style, &str, &str)], safe: impl Fn(&str) -> String) -> String {
+    let (mut out, mut open, mut gap) = (String::new(), Vec::<usize>::new(), String::new());
+    for (text, b) in runs.iter().chain([&(String::new(), 0)]) {
+        let body = text.trim_start();
+        // A run of only spaces goes along with what is around it.
+        if body.is_empty() && !text.is_empty() { gap.push_str(text); continue }
+        let want = |i: usize| b & bit(marks[i].0) != 0;
+        // Marks close in the order they were opened, so what was opened after one that ends is opened again.
+        if let Some(n) = open.iter().position(|&i| !want(i)) { for i in open.split_off(n).into_iter().rev() { out.push_str(marks[i].2) } }
+        out.push_str(&std::mem::take(&mut gap));
+        out.push_str(&text[..text.len() - body.len()]);
+        for i in (0..marks.len()).filter(|&i| want(i)) { if !open.contains(&i) { out.push_str(marks[i].1); open.push(i) } }
+        let end = body.trim_end();
+        out.push_str(&safe(end));
+        gap.push_str(&body[end.len()..]);
+    }
+    out + &gap
+}
+const TAGS: [(Style, &str, &str); 3] = [(Style::Bold, "<b>", "</b>"), (Style::Italic, "<i>", "</i>"), (Style::Underline, "<u>", "</u>")];
+const MARKDOWN: [(Style, &str, &str); 6] = [(Style::Yellow, "==", "=="), (Style::Green, "==", "=="), (Style::Blue, "==", "=="), (Style::Underline, "<u>", "</u>"), (Style::Bold, "**", "**"), (Style::Italic, "*", "*")];
+
+pub(crate) fn write(doc: &Doc, to: To, title: &str, timed: bool, dress: Dress) -> Vec<u8> {
     let turns = || doc.turns.iter().filter(|t| !t.text.trim().is_empty());
     let head = |t: &Turn| [name(doc, t), &if timed { format!("[{}]", clock(t.starts())) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     let named = |t: &Turn| match name(doc, t) { "" => t.text.clone(), n => format!("{n}: {}", t.text) };
@@ -48,16 +84,17 @@ pub(crate) fn write(doc: &Doc, to: To, title: &str, timed: bool) -> Vec<u8> {
     match to {
         To::Text => turns().map(|t| format!("{}\n{}\n\n", head(t), t.text)).collect::<String>().into_bytes(),
         To::NvivoMac => turns().map(|t| format!("{}\n", named(t))).collect::<String>().into_bytes(),
-        To::Markdown => format!("# {title}\n\n{}", turns().map(|t| format!("**{}**  \n{}\n\n", head(t), t.text)).collect::<String>()).into_bytes(),
-        To::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.lines.join("\n"))).collect::<String>().into_bytes(),
-        To::Vtt => format!("WEBVTT\n\n{}", cues(doc).iter().map(|c| format!("{} --> {}\n{}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), voice(&c.who), safe(&c.lines.join("\n")))).collect::<String>()).into_bytes(),
-        To::Atlas => format!("WEBVTT\n\n{}", turns().map(|t| format!("{} --> {}\n{}{}\n\n", stamp(t.starts(), '.'), stamp(t.ends().max(t.starts() + 0.001), '.'), voice(name(doc, t)), safe(&t.text))).collect::<String>()).into_bytes(),
-        To::Word => docx(title, &turns().map(|t| para("Speaker", &head(t)) + &para("Normal", &t.text)).collect::<String>()),
-        To::Maxqda => docx("", &turns().map(|t| para("Normal", &format!("{} #{}#", named(t), stamp(t.ends(), '-').trim_end_matches(char::is_numeric).to_string() + &((t.ends() * 10.0) as u64 % 10).to_string()))).collect::<String>()),
+        To::Markdown => format!("# {title}\n\n{}", turns().map(|t| format!("**{}**  \n{}\n\n", head(t), marked(&runs(t), &MARKDOWN, str::to_string))).collect::<String>()).into_bytes(),
+        To::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.marked(str::to_string))).collect::<String>().into_bytes(),
+        To::Vtt => format!("WEBVTT\n\n{}", cues(doc).iter().map(|c| format!("{} --> {}\n{}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), voice(&c.who), c.marked(safe))).collect::<String>()).into_bytes(),
+        To::Atlas => format!("WEBVTT\n\n{}", turns().map(|t| format!("{} --> {}\n{}{}\n\n", stamp(t.starts(), '.'), stamp(t.ends().max(t.starts() + 0.001), '.'), voice(name(doc, t)), marked(&runs(t), &TAGS, safe))).collect::<String>()).into_bytes(),
+        To::Word => docx(title, &turns().map(|t| para("Speaker", &head(t)) + &styled(&runs(t))).collect::<String>(), dress),
+        To::Maxqda => docx("", &turns().map(|t| styled(&[vec![(match name(doc, t) { "" => String::new(), n => format!("{n}: ") }, 0)], runs(t), vec![(format!(" #{}#", stamp(t.ends(), '-').trim_end_matches(char::is_numeric).to_string() + &((t.ends() * 10.0) as u64 % 10).to_string()), 0)]].concat())).collect::<String>(), Dress::default()),
         To::Nvivo => {
-            let cell = |text: &str, wide: usize| format!("<w:tc><w:tcPr><w:tcW w:w=\"{wide}\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", para("Normal", text));
-            let rows: String = turns().map(|t| format!("<w:tr>{}{}{}</w:tr>", cell(&stamp(t.starts(), '.')[..10], 1400), cell(name(doc, t), 1800), cell(&t.text, 6000))).collect();
-            docx("", &format!("<w:tbl><w:tblPr><w:tblW w:w=\"9200\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1400\"/><w:gridCol w:w=\"1800\"/><w:gridCol w:w=\"6000\"/></w:tblGrid>{rows}</w:tbl>{}", para("Normal", "")))
+            let cell = |runs: &[Run], wide: usize| format!("<w:tc><w:tcPr><w:tcW w:w=\"{wide}\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", styled(runs));
+            let plain = |s: &str| [(s.to_string(), 0)];
+            let rows: String = turns().map(|t| format!("<w:tr>{}{}{}</w:tr>", cell(&plain(&stamp(t.starts(), '.')[..10]), 1400), cell(&plain(name(doc, t)), 1800), cell(&runs(t), 6000))).collect();
+            docx("", &format!("<w:tbl><w:tblPr><w:tblW w:w=\"9200\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1400\"/><w:gridCol w:w=\"1800\"/><w:gridCol w:w=\"6000\"/></w:tblGrid>{rows}</w:tbl>{}", para("Normal", "")), Dress::default())
         }
     }
 }
@@ -84,7 +121,15 @@ fn stamp(seconds: f64, point: char) -> String {
 
 /// One subtitle.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Cue { pub start: f64, pub end: f64, pub lines: Vec<String>, pub who: String }
+pub struct Cue { pub start: f64, pub end: f64, pub lines: Vec<String>, pub who: String,
+    /// The same lines with their looks; none when nothing in them is styled.
+    runs: Vec<Vec<Run>> }
+impl Cue {
+    fn marked(&self, safe: impl Fn(&str) -> String) -> String {
+        if self.runs.is_empty() { return safe(&self.lines.join("\n")) }
+        self.runs.iter().map(|r| marked(r, &TAGS, &safe)).collect::<Vec<_>>().join("\n")
+    }
+}
 
 /// The usual limits for subtitles: letters in a line, lines at once, seconds on screen.
 const LINE: usize = 42;
@@ -109,6 +154,8 @@ pub fn cues(doc: &Doc) -> Vec<Cue> {
     for turn in &doc.turns {
         let who = name(doc, turn).to_string();
         // What was said before the recording begins cannot be shown in it.
+        let look = if turn.looks.is_empty() { Vec::new() } else { bits(turn) };
+        let places: Vec<usize> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| w.at).collect();
         let words: Vec<(&str, f64, f64)> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| (turn.word(w), w.start, w.end)).collect();
         let mut i = 0;
         while i < words.len() {
@@ -127,7 +174,20 @@ pub fn cues(doc: &Doc) -> Vec<Cue> {
             }
             let part = &words[i..i + n];
             let text: Vec<&str> = part.iter().map(|w| w.0).collect();
-            out.push(Cue { start: part[0].1, end: part[n - 1].2, lines: lines(&text).unwrap_or_else(|| vec![text.join(" ")]), who: who.clone() });
+            let lines = lines(&text).unwrap_or_else(|| vec![text.join(" ")]);
+            let mut nth = i;
+            let runs = if look.is_empty() { Vec::new() } else { lines.iter().map(|l| {
+                let mut all = Vec::new();
+                for (k, w) in l.split(' ').enumerate() {
+                    let at = places[nth];
+                    // A space between two words looks as both of them do.
+                    if k > 0 { add(&mut all, ' ', look[at] & look[at - 1]) }
+                    for (j, c) in w.chars().enumerate() { add(&mut all, c, look[at + j]) }
+                    nth += 1;
+                }
+                all
+            }).collect() };
+            out.push(Cue { start: part[0].1, end: part[n - 1].2, lines, who: who.clone(), runs });
             i += n;
         }
     }
@@ -141,12 +201,25 @@ pub fn cues(doc: &Doc) -> Vec<Cue> {
 }
 
 /// A paragraph of a Word file.  Word refuses a file with a control character in it.
-fn para(style: &str, text: &str) -> String {
+fn para(style: &str, text: &str) -> String { format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr>{}</w:p>", run(text, 0)) }
+/// What is said, as it is styled.
+fn styled(runs: &[Run]) -> String {
+    let runs = runs.iter().fold(Vec::<Run>::new(), |mut all, (t, b)| { match all.last_mut() { Some(r) if r.1 == *b => r.0.push_str(t), _ => all.push((t.clone(), *b)) } all });
+    format!("<w:p><w:pPr><w:pStyle w:val=\"Normal\"/></w:pPr>{}</w:p>", runs.iter().filter(|r| !r.0.is_empty()).map(|(t, b)| run(t, *b)).collect::<String>())
+}
+fn run(text: &str, b: u8) -> String {
     let safe = text.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{safe}</w:t></w:r></w:p>")
+    // In the order the format wants them.
+    let props: String = [(Style::Bold, "<w:b/>"), (Style::Italic, "<w:i/>"), (Style::Yellow, "<w:highlight w:val=\"yellow\"/>"), (Style::Green, "<w:highlight w:val=\"green\"/>"), (Style::Blue, "<w:highlight w:val=\"cyan\"/>"), (Style::Underline, "<w:u w:val=\"single\"/>")]
+        .into_iter().filter(|(s, _)| b & bit(*s) != 0).map(|(_, p)| p).collect();
+    let props = if props.is_empty() { props } else { format!("<w:rPr>{props}</w:rPr>") };
+    format!("<w:r>{props}<w:t xml:space=\"preserve\">{safe}</w:t></w:r>")
 }
 
-fn docx(title: &str, text: &str) -> Vec<u8> {
+fn docx(title: &str, text: &str, dress: Dress) -> Vec<u8> {
+    // Paper is read closer than a screen: the usual 17 is 11 points there.  Word counts half points, and lines in 240ths.
+    let (size, line) = (dress.size * 22 / 17, dress.apart * 300 / 145);
+    let font = match dress.font { Font::Plain => String::new(), f => { let f = if f == Font::Serif { "Georgia" } else { "Courier New" }; format!("<w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:cs=\"{f}\"/>") } };
     let body = if title.is_empty() { text.to_string() } else { para("Title", title) + text };
     const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
     const X: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
@@ -156,9 +229,9 @@ fn docx(title: &str, text: &str) -> Vec<u8> {
         ("_rels/.rels", format!("{X}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>")),
         ("word/_rels/document.xml.rels", format!("{X}<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>")),
         ("word/styles.xml", format!("{X}<w:styles {W}>{}{}{}</w:styles>",
-            style("Normal", "Normal", "<w:spacing w:after=\"160\" w:line=\"300\" w:lineRule=\"auto\"/>", "<w:sz w:val=\"22\"/>"),
-            style("Title", "Title", "<w:spacing w:after=\"320\"/>", "<w:b/><w:sz w:val=\"36\"/>"),
-            style("Speaker", "Speaker", "<w:keepNext/><w:spacing w:before=\"120\" w:after=\"0\"/>", "<w:b/><w:sz w:val=\"20\"/>"))),
+            style("Normal", "Normal", &format!("<w:spacing w:after=\"160\" w:line=\"{line}\" w:lineRule=\"auto\"/>"), &format!("{font}<w:sz w:val=\"{size}\"/>")),
+            style("Title", "Title", "<w:spacing w:after=\"320\"/>", &format!("{font}<w:b/><w:sz w:val=\"36\"/>")),
+            style("Speaker", "Speaker", "<w:keepNext/><w:spacing w:before=\"120\" w:after=\"0\"/>", &format!("{font}<w:b/><w:sz w:val=\"{}\"/>", size - size / 11)))),
         ("word/document.xml", format!("{X}<w:document {W}><w:body>{body}<w:sectPr/></w:body></w:document>")),
     ];
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -219,7 +292,7 @@ mod tests {
 
     fn xml(doc: &Doc, to: To) -> String {
         use std::io::Read;
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(write(doc, to, "Intervju", true))).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(write(doc, to, "Intervju", true, Dress::default()))).unwrap();
         let mut xml = String::new();
         zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
         xml
@@ -229,7 +302,7 @@ mod tests {
     fn each_program_gets_names_and_times_where_it_looks_for_them() {
         let mut d = doc("Hei \"du\" & deg", 1.0);
         for w in &mut d.turns[0].words { w.start += 3700.0; w.end += 3700.0 }
-        let out = |to| String::from_utf8(write(&d, to, "Intervju", true)).unwrap();
+        let out = |to| String::from_utf8(write(&d, to, "Intervju", true, Dress::default())).unwrap();
         assert_eq!(out(To::Text), "Kari <3 [1:01:40]\nHei \"du\" & deg\n\n");
         assert_eq!(out(To::Srt), "1\n01:01:40,000 --> 01:01:43,900\nHei \"du\" & deg\n\n");
         assert_eq!(out(To::Vtt), "WEBVTT\n\n01:01:40.000 --> 01:01:43.900\n<v Kari &lt;3>Hei \"du\" &amp; deg\n\n");
@@ -252,5 +325,33 @@ mod tests {
     fn the_word_file_holds_the_text() {
         let xml = xml(&doc("Blåbær & <fløte>", 1.0), To::Word);
         assert!(xml.contains("Blåbær &amp; &lt;fløte&gt;") && xml.contains("Kari &lt;3 [0:00]"));
+    }
+
+    #[test]
+    fn styles_go_along_to_what_can_show_them() {
+        let mut d = doc("Dette er <helt> riktig sagt", 1.0);
+        d.style(6, 15, Some(Style::Bold), 0);
+        d.style(9, 22, Some(Style::Italic), 0);
+        d.style(0, 5, Some(Style::Green), 0);
+        let out = |to| String::from_utf8(write(&d, to, "I", true, Dress::default())).unwrap();
+        assert!(out(To::Markdown).ends_with("==Dette== **er *<helt>*** *riktig* sagt\n\n"), "{}", out(To::Markdown));
+        assert!(out(To::Srt).contains("Dette <b>er <i><helt></i></b><i> riktig</i> sagt") || out(To::Srt).contains("Dette <b>er <i><helt></i></b> <i>riktig</i> sagt"), "{}", out(To::Srt));
+        assert!(out(To::Vtt).contains("<b>er <i>&lt;helt&gt;</i></b>"), "{}", out(To::Vtt));
+        assert!(out(To::Text).ends_with("Dette er <helt> riktig sagt\n\n") && out(To::NvivoMac).contains("er <helt> riktig"));
+        for to in [To::Word, To::Nvivo, To::Maxqda] {
+            let x = xml(&d, to);
+            assert!(x.contains("<w:rPr><w:b/><w:i/></w:rPr><w:t xml:space=\"preserve\">&lt;helt&gt;<") && x.contains("<w:highlight w:val=\"green\"/></w:rPr><w:t xml:space=\"preserve\">Dette<"), "{to:?} {x}");
+        }
+    }
+
+    #[test]
+    fn the_word_file_is_set_as_the_transcript_is() {
+        use std::io::Read;
+        let mut p = of(&doc("Hei", 1.0));
+        p.dress = Dress { font: Font::Serif, size: 20, apart: 175 };
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(export(&p, To::Word, "t").unwrap())).unwrap();
+        let mut x = String::new();
+        zip.by_name("word/styles.xml").unwrap().read_to_string(&mut x).unwrap();
+        assert!(x.contains("w:ascii=\"Georgia\"") && x.contains("<w:sz w:val=\"25\"/>") && x.contains("w:line=\"362\""), "{x}");
     }
 }

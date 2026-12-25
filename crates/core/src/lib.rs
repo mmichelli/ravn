@@ -8,6 +8,8 @@ pub mod export;
 pub mod find;
 pub mod project;
 pub mod import;
+pub mod keys;
+pub mod look;
 pub mod models;
 pub mod saver;
 pub mod settings;

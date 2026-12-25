@@ -1,5 +1,6 @@
 //! The Linux app: GTK 4 and libadwaita.
 mod colours;
+mod commands;
 mod margin;
 mod player;
 mod settings;
@@ -23,8 +24,7 @@ fn main() -> glib::ExitCode {
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         colours::follow(&display);
-        for (action, keys) in window::KEYS { app.set_accels_for_action(&format!("win.{action}"), keys) }
-        for n in 1..=9 { app.set_accels_for_action(&format!("win.speaker({n})"), &[&format!("<Ctrl>{n}")]) }
+        commands::follow(app);
     });
     app.connect_activate(|app| if let Some(w) = app.active_window() { w.present() } else { window::Win::new(app).win.present() });
     app.connect_open(|app, files, _| for f in files {

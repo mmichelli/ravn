@@ -47,6 +47,9 @@ pub struct Project {
     /// How far the user has said it is checked, in seconds.
     #[serde(default)]
     pub checked: f64,
+    /// How the text is set.
+    #[serde(default)]
+    pub dress: crate::look::Dress,
     #[serde(flatten)]
     pub doc: Doc,
 }
@@ -100,8 +103,8 @@ impl Project {
 
     /// All of it that is kept, without what can be undone: that may be many times as much.
     pub(crate) fn copy(&self) -> Project {
-        let Project { ravn, media, duration, heard, finished, untimed, languages, people, cursor, time, checked, doc } = self;
-        Project { ravn: *ravn, media: media.clone(), duration: *duration, heard: *heard, finished: *finished, untimed: *untimed, languages: languages.clone(), people: *people, cursor: *cursor, time: *time, checked: *checked, doc: doc.plain() }
+        let Project { ravn, media, duration, heard, finished, untimed, languages, people, cursor, time, checked, dress, doc } = self;
+        Project { ravn: *ravn, media: media.clone(), duration: *duration, heard: *heard, finished: *finished, untimed: *untimed, languages: languages.clone(), people: *people, cursor: *cursor, time: *time, checked: *checked, dress: *dress, doc: doc.plain() }
     }
 
     /// Give the words the times they were heard at.  False when it is another recording, and then nothing is changed.

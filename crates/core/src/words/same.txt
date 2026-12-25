@@ -20,3 +20,15 @@ Ctrl+Shift+C
 Ctrl+,
 Zoom
 Ctrl+T
+Alt
+Ctrl
+Enter
+Return
+Shift
+Super
+Georgia
+Courier New
+Down
+Left
+Right
+Up

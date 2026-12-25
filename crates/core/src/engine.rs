@@ -50,7 +50,7 @@ impl Doc {
         let at = self.turns.iter().map(|t| t.len() + 1).sum::<usize>().saturating_sub(1);
         let inserted = if self.turns.is_empty() { turn.text.clone() } else { format!("\n{}", turn.text) };
         self.turns.push(turn);
-        crate::Change { at, removed: 0, inserted, cursor: at }
+        crate::Change { at, removed: 0, inserted, cursor: at, looks: None }
     }
 }
 

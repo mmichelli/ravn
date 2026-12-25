@@ -76,6 +76,7 @@ renaming a speaker and typing a letter are undone in the same way.
 | Ctrl+Enter / Ctrl+Shift+Enter | checked up to here, not checked from here on |
 | Ctrl+F / Ctrl+H | find, find and replace |
 | Ctrl+Shift+C | copy as a quote, with who said it and when |
+| Ctrl+Shift+P | all actions, found by typing |
 | Ctrl+T | timing: move the times, or tie them to the recording |
 | F9 | show or hide the video |
 
@@ -105,6 +106,26 @@ A bar over the text (Ctrl+T), not a dialog, because one must play and click whil
 It changes no letter. It can be undone like anything else; pressing the same button again and again is one step. How far it is checked
 follows the turns and not the clock. What falls before the start of the recording keeps its place in the text, reads 0:00, and is left out of
 subtitles. Times are moved only when all is written down: until then they are the recording's own.
+
+### Styling
+
+- **A turn, or what is selected**: bold, italic, underlined, or marked in one of three colours (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H). Without a
+  selection it is the whole turn. The same again takes it away. It is a change like any other: undone with Ctrl+Z, kept in the file, and it stays
+  on its letters when the text around it is edited, split or joined. What replaces styled letters in one go is styled as they were.
+- **The whole transcript**: the font (plain, with serifs, or typewriter), the size (Ctrl++, Ctrl+−, Ctrl+0) and how far apart the lines are.
+  Kept with the transcript, and the next new one begins like the last.
+- **Exports**: Word, NVivo and MAXQDA files get the styles, and the Word file the font, size and spacing. Markdown gets `**`, `*`, `<u>` and `==`.
+  Subtitles get bold, italic and underline, which players know, and no colours. Plain text gets none.
+- Styling never counts as correcting: a doubtful word stays doubtful.
+
+### Actions
+
+Everything Ravn can do is one list in the core (`keys.rs`), as in Elg and as in VS Code: a name, an id and its keys. The menu, the tips, the list
+of keys and the palette (Ctrl+Shift+P) are made from it. Type in the palette to find an action by any part of its name, in the user's language or in English;
+Enter does it. It shows only what can be done now, and the people in this transcript by name.
+
+The keys can be changed in `keymap.json`, written as in VS Code (`{ "key": "ctrl+k ctrl+t", "command": "timing" }`, `-` before a command lets go of
+its key). It is read again when it is saved. A wrong line is skipped and told about; the rest works. A letter alone is for typing and cannot be a key.
 
 ### Sound waves
 

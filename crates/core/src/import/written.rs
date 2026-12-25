@@ -49,6 +49,14 @@ fn last_time(s: &str) -> Option<(f64, bool, &str)> {
     rest.trim().is_empty().then_some((time, closed, s[..at].trim_end()))
 }
 
+/// Markdown without its bold, italic, underline and marking.  A star with a space after it begins a list, and stays.
+fn unmarked(text: &str) -> String {
+    let text = text.replace("**", "").replace("==", "").replace("<u>", "").replace("</u>", "");
+    let next = |i: usize| text[i + 1..].chars().next().is_some_and(|c| !c.is_whitespace());
+    let before = |i: usize| text[..i].chars().next_back().is_some_and(|c| !c.is_whitespace());
+    text.char_indices().filter(|&(i, c)| c != '*' || !(next(i) || before(i))).map(|(_, c)| c).collect()
+}
+
 /// Whether this could be what somebody is called: "Kari", "Speaker 2", "I", "Kari Nordmann (intervjuer)".
 fn is_name(s: &str) -> bool {
     s.chars().count() <= 40 && s.split_whitespace().count() <= 5 && s.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()) && s.chars().any(char::is_alphabetic)
@@ -87,7 +95,7 @@ fn line(s: &str, bare: bool, known: &HashMap<String, usize>) -> Line {
 /// Read a transcript from its text, a paragraph a line.  With `wrapped`, lines may have been broken to fit
 /// a page, and an empty one is between paragraphs.  Also says whether there were any times in it.
 pub fn read(text: &str, wrapped: bool) -> Option<(Doc, bool)> {
-    let text = text.replace("**", "");
+    let text = if text.contains("**") { unmarked(text) } else { text.to_string() };
     let mut lines: Vec<&str> = text.lines().map(|l| l.trim_matches([' ', '\r', '\u{a0}'])).collect();
     if lines.first().is_some_and(|l| l.starts_with("# ")) { lines.remove(0); }
     let full = lines.iter().filter(|l| !l.is_empty()).count();
@@ -239,8 +247,10 @@ mod tests {
             let s = d.speaker_named(who);
             d.turns.push(Turn::heard(Some(s), "", &spread(said, at, at + 1.5)));
         }
+        d.style(5, 24, Some(crate::look::Style::Italic), 0);
+        d.style(8, 12, Some(crate::look::Style::Yellow), 0);
         for to in [To::Text, To::Markdown, To::Word, To::Nvivo, To::Maxqda, To::NvivoMac] {
-            let bytes = write(&d, to, "Intervju med Ola", true);
+            let bytes = write(&d, to, "Intervju med Ola", true, Default::default());
             let (back, timed) = if to.extension() == "docx" { read(&word(&bytes).unwrap(), false) } else { read(std::str::from_utf8(&bytes).unwrap(), true) }.unwrap();
             let mut got = turns(&back);
             if to == To::Word { assert!(got.remove(0).contains("Intervju med Ola")) }

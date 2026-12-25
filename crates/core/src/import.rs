@@ -147,7 +147,7 @@ mod tests {
     fn what_ravn_writes_ravn_reads() {
         let mut d = Doc::default();
         for (who, at) in [("Kari & co", 0.5), ("Ola", 61.0)] { let s = d.speaker_named(who); d.turns.push(Turn::heard(Some(s), "", &[("Blåbær,".into(), at, at + 0.4, 1.0), ("<ja>".into(), at + 0.4, at + 1.5, 1.0)])) }
-        let back = subtitles(&write(&d, To::Atlas, "", true)).unwrap();
+        let back = subtitles(&write(&d, To::Atlas, "", true, Default::default())).unwrap();
         assert_eq!(back.text(), d.text());
         assert_eq!(back.speakers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Kari & co", "Ola"]);
         assert_eq!(back.turns[1].starts(), 61.0);

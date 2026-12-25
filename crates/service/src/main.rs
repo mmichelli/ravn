@@ -12,10 +12,10 @@
 //!   "state":  STATE                               the rest of the window, whole
 //!   "toast":  "…"                                 to show for a moment
 //!
-//!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
+//!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…],"looks":[[at,len,"bold"|"italic"|"underline"|"yellow"|"green"|"blue"]…]}   "name" is "" when the line above is
 //!         by the same; "time" is "" as long as it is not known; "who" is the speaker's number from 0, or null; "doubts" are places in the line
 //!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"known":[true|false|null],"note","progress"|null,
-//!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved","pins":[seconds…],"not_timed": why the times cannot be moved | null}
+//!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved","pins":[seconds…],"dress":{"font":"plain"|"serif"|"typewriter","size":17,"apart":145},"not_timed": why the times cannot be moved | null}
 //!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them.
 //!         "known" is by the same numbers: true for those whose voice is known, null for one who has no name yet, only "Speaker 2"
 //!
@@ -38,6 +38,12 @@
 //!   said     time                                             → "place": [at,len] | null: the word being said; "times": [start,end] | null: when
 //!   time     at, sentence?                                    → "time": when the word there is said, or with sentence when its sentence begins: where a
 //!              click goes (unless something was selected, the timing bar is open, or "click_goes" is off); null while there are no times
+//!   style    from, to, text ("bold"… as in "looks"; "": none)    → the same style again takes it away; from and to the same: the whole turn.  Looks come in the rows
+//!   dress    dress: {"font","size","apart"}                    → how the whole text is set; "size" in pixels, "apart" in hundredths of it (125, 145, 175)
+//!   actions  text, mac?, names? {id: "…"|null}                → "actions": [{"id","name","key"}…] for what was typed, best first; names: what an action
+//!              is called now ("speaker-1": "Give this to Kari"), or null when it cannot be done now (give null for the speakers there are not)
+//!   keymap   mac?, on? (make the file if there is none)       → "keys": [["ctrl+k ctrl+t","timing"]…], "shown": {id: "Ctrl T"}, "path" of the file to
+//!              open for changing them.  Ask again when the file changes
 //!   shift    time (seconds, less than 0 for earlier), from?, to?  → moves the times of all, or of the turns from … to; a toast when they have no room
 //!   tie      at, time                                         → the word at a place is said at this moment.  "pins" in the state are the moments tied so far
 //!   place    at, time                                         → keeps where the user is
@@ -60,7 +66,7 @@
 //!   settings speed?, computer_colours?, step_back?, click_goes?, video?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
-use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
+use ravn_core::{keys::{self, Keymap}, look::{Dress, Look, Style}, clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
@@ -70,14 +76,14 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, names: std::collections::HashMap<String, Option<String>>, mac: bool,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
 fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).cloned().collect() }
 
 #[derive(Clone, PartialEq, Serialize)]
-struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
+struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)>, looks: Vec<Look> }
 
 enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Learned(String, Option<Event>), Saved(Done), There(bool), Tick, Eof }
 
@@ -175,6 +181,7 @@ impl App {
                 name: turn.speaker.filter(|_| !same).and_then(|s| p.doc.speakers.get(s)).map(|s| s.name.clone()).unwrap_or_default(),
                 who: turn.speaker, time: if p.untimed { String::new() } else { clock(turn.starts()) }, start: turn.starts(), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01,
                 doubts: turn.words.iter().filter(|w| (0.0..DOUBT).contains(&w.sure)).map(|w| { let a = wide(&turn.text, w.at); (a, wide(&turn.text, w.at + w.len) - a) }).collect(),
+                looks: turn.looks.iter().map(|l| { let a = wide(&turn.text, l.at); Look { at: a, len: wide(&turn.text, l.at + l.len) - a, style: l.style } }).collect(),
             }
         }).collect()
     }
@@ -199,7 +206,7 @@ impl App {
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path.to_string_lossy(), "recording": there.then(|| o.recording.to_string_lossy()), "duration": p.duration,
             "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "known": p.doc.speakers.iter().map(|s| voices::named(&s.name).then(|| self.voices.knows(&s.name))).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
-            "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(), "pins": p.doc.pins, "not_timed": p.not_timed().map(t),
+            "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(), "pins": p.doc.pins, "dress": p.dress, "not_timed": p.not_timed().map(t),
         })
     }
 
@@ -303,6 +310,23 @@ impl App {
             "hello" => { self.hello(r, out); return Ok(()) }
             "open" => return self.open(r, out),
             "begin" => return self.begin(r, out),
+            // The app says which cannot be done now (null), and what others are called now.
+            "actions" => {
+                let map = Keymap::load(&self.data.join(keys::FILE), r.mac).0;
+                let found = keys::find(&r.text, &|a| match r.names.get(a.id) { Some(n) => n.clone(), None if a.open && self.open.is_none() => None, None => Some(t(a.title)) });
+                out.insert("actions".into(), found.into_iter().map(|(a, name)| json!({ "id": a.id, "name": name, "key": map.shown(a.id) })).collect());
+                return Ok(());
+            }
+            "keymap" => {
+                let path = self.data.join(keys::FILE);
+                if r.on { keys::make_file(&path).map_err(|e| fill("The file for your keys could not be made: {why}", &[("why", &e)]))? }
+                let (map, wrong) = Keymap::load(&path, r.mac);
+                out.insert("path".into(), json!(path));
+                out.insert("keys".into(), map.all().map(|(key, id)| json!([key, id])).collect());
+                out.insert("shown".into(), json!(keys::ACTIONS.iter().map(|a| (a.id, map.shown(a.id))).collect::<std::collections::BTreeMap<_, _>>()));
+                if let Some(first) = wrong.first() { out.insert("toast".into(), json!(fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", first)]))); }
+                return Ok(());
+            }
             "settings" => {
                 Settings::change(&self.data, |s| {
                     if let Some(v) = r.speed { s.speed = v.clamp(0.5, 2.0) }
@@ -321,6 +345,18 @@ impl App {
         let o = self.open.as_ref().expect("looked at above");
         match r.cmd.as_str() {
             "edit" => { let end = self.inn(r.at + r.removed); self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true); }
+            "style" => {
+                let style = if r.text.is_empty() { None } else { Some(Style::of(&r.text).ok_or_else(|| format!("no style {:?}", r.text))?) };
+                let (from, to) = (self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(r.from as u64) as usize));
+                self.change(out, |p| Some(p.doc.style(from, to, style, from)).filter(|c| c.looks.is_some()), false);
+            }
+            "dress" => if let Some(d) = r.dress {
+                let o = self.open.as_mut().expect("looked at above");
+                o.project.dress = d.sized(d.size);
+                Settings::change(&self.data, |s| s.dress = o.project.dress);
+                o.saver.changed();
+                self.show(out);
+            }
             "undo" => { self.change(out, Project::undo, true); }
             "redo" => { self.change(out, Project::redo, true); }
             "speaker" => {

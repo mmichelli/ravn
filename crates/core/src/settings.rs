@@ -16,12 +16,14 @@ pub struct Settings {
     pub click_goes: bool,
     /// Show the picture of a recording that has one.
     pub video: bool,
+    /// How the last transcript was set, for the next new one.
+    pub dress: crate::look::Dress,
     /// Transcripts, the latest first.
     #[serde(with = "crate::path_text::all")]
     pub recent: Vec<PathBuf>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { computer_colours: false, step_back: 1.5, languages: Vec::new(), speed: 1.0, click_goes: true, video: true, recent: Vec::new() } }
+    fn default() -> Self { Settings { computer_colours: false, step_back: 1.5, languages: Vec::new(), speed: 1.0, click_goes: true, video: true, dress: Default::default(), recent: Vec::new() } }
 }
 
 impl Settings {
