@@ -7,6 +7,7 @@ pub mod engine;
 pub mod export;
 pub mod find;
 pub mod project;
+pub mod hands;
 pub mod import;
 pub mod keys;
 pub mod look;

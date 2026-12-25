@@ -35,3 +35,6 @@ Up
 Sans
 Mono
 Normal
+Vim
+Emacs
+VS Code

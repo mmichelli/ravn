@@ -279,5 +279,12 @@
  "Move subtitle up": "Flytt underteksten opp",
  "Move subtitle down": "Flytt underteksten ned",
  "Move subtitle left": "Flytt underteksten til venstre",
- "Move subtitle right": "Flytt underteksten til høyre"
+ "Move subtitle right": "Flytt underteksten til høyre",
+ "Next match": "Neste treff",
+ "Previous match": "Forrige treff",
+ "Go back": "Gå tilbake",
+ "Go forward": "Gå fram",
+ "VS Code keys": "Taster som i VS Code",
+ "Vim keys": "Taster som i Vim",
+ "Emacs keys": "Taster som i Emacs"
 }

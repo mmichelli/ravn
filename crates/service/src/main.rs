@@ -243,6 +243,7 @@ impl App {
             self.opened(Open { project, saver, recording }, out);
             return Ok(());
         }
+        if import::is_other_text(&path) { return Err(t("Ravn cannot read this kind of file. Save it as Word (.docx) or plain text, and import that.")) }
         let file = if is("ravn") { path.clone() } else { Project::beside(&path) };
         if !file.exists() {
             if is("ravn") { return Err(fill("The file cannot be opened: {why}", &[("why", &path.display())])) }
@@ -313,7 +314,7 @@ impl App {
             "begin" => return self.begin(r, out),
             // The app says which cannot be done now (null), and what others are called now.
             "actions" => {
-                let map = Keymap::load(&self.data.join(keys::FILE), r.mac).0;
+                let map = Keymap::load(&self.data.join(keys::FILE), r.mac, Settings::load(&self.data).keys).0;
                 let found = keys::find(&r.text, &|a| match r.names.get(a.id) { Some(n) => n.clone(), None if a.open && self.open.is_none() && !r.all => None, None => Some(t(a.title)) });
                 out.insert("actions".into(), found.into_iter().map(|(a, name)| json!({ "id": a.id, "name": name, "key": map.shown(a.id) })).collect());
                 return Ok(());
@@ -321,7 +322,7 @@ impl App {
             "keymap" => {
                 let path = self.data.join(keys::FILE);
                 if r.on { keys::make_file(&path).map_err(|e| fill("The file for your keys could not be made: {why}", &[("why", &e)]))? }
-                let (map, wrong) = Keymap::load(&path, r.mac);
+                let (map, wrong) = Keymap::load(&path, r.mac, Settings::load(&self.data).keys);
                 out.insert("path".into(), json!(path));
                 out.insert("keys".into(), map.all().map(|(key, id)| json!([key, id])).collect());
                 out.insert("shown".into(), json!(keys::ACTIONS.iter().map(|a| (a.id, map.shown(a.id))).collect::<std::collections::BTreeMap<_, _>>()));
@@ -889,6 +890,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut w = Window::new(dir.path());
         let ids = |v: &Value| v["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(w.ask(json!({ "cmd": "open", "path": dir.path().join("talk.pdf") }))["ok"], json!(false), "it is not a recording either");
         assert!(!ids(&w.ask(json!({ "cmd": "actions" }))).contains(&"bold".into()), "nothing is open to be bold");
         assert!(ids(&w.ask(json!({ "cmd": "actions", "all": true }))).contains(&"bold".into()), "the list of keys has them all");
         w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));

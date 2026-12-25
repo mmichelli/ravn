@@ -98,6 +98,8 @@ struct Step {
     /// Where typing would go on, while this step is a run of typing.
     typing: Option<usize>,
     timing: Option<Timing>,
+    /// It is undone and redone with the step before it.
+    joined: bool,
 }
 
 /// A step that moved the times: whether it was a small push that the next one goes on with, and the pins before and after.
@@ -126,6 +128,9 @@ pub struct Doc {
     /// a word by deleting it and then typing: the new one gets the time of the old.
     #[serde(skip)]
     hole: Option<(usize, f64, f64)>,
+    /// Whole turns that were taken out last: put back where they fit, they have their speakers and times again.
+    #[serde(skip)]
+    taken: Vec<Turn>,
 }
 
 pub(crate) fn chars(s: &str) -> usize { s.chars().count() }
@@ -358,7 +363,7 @@ impl Doc {
             if let Some(t) = s.timing.as_mut().filter(|t| t.push) { (s.after, t.after) = (after, pins); return }
         }
         let speakers = self.speakers.clone();
-        self.push(Step { first, before, after, speakers_before: speakers.clone(), speakers_after: speakers, cursor_before: cursor, cursor_after: cursor, typing: None, timing: Some(Timing { push, before: was, after: pins }) });
+        self.push(Step { first, before, after, speakers_before: speakers.clone(), speakers_after: speakers, cursor_before: cursor, cursor_after: cursor, typing: None, timing: Some(Timing { push, before: was, after: pins }), joined: false });
     }
 
     /// Where a word is in the text: its first character, and its length.
@@ -383,10 +388,15 @@ impl Doc {
         }
         let mut cursor = None;
         let mut turns = Vec::new();
+        // Whole turns were taken out: the one that is left is as it was, with its own speaker and times.
+        let only_out = removed > 1 && new.is_empty() && first < last;
+        let whole_before = only_out && (from, to) == (0, 0);
+        let whole_after = only_out && from == before[0].len() && to == before[last - first].len();
         let mut lines = new.split('\n');
         let head = lines.next().unwrap_or_default();
         // Taking out and putting in is one replacement, so that what is new gets the time of what went.
-        if first == last { turn.replace(from, to, head, hole) } else {
+        if whole_before { self.taken = before[..last - first].to_vec() } else if whole_after { self.taken = before[1..].to_vec() }
+        if first == last { turn.replace(from, to, head, hole) } else if whole_before { turn = before[last - first].clone() } else if !whole_after {
             let end = before[last - first].clone();
             let whole = turn.len();
             let join = turn.join(end);
@@ -404,6 +414,7 @@ impl Doc {
             c = chars(line);
         }
         turns.push(turn);
+        if removed == 0 { self.put_back(first, from, &before[0], &mut turns) }
         let cursor = cursor.unwrap_or((turns.len() - 1, c));
 
         let start = self.offset(first);
@@ -422,9 +433,25 @@ impl Doc {
             step.cursor_after = cursor;
             step.typing = typing;
         } else {
-            self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing, timing: None });
+            self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing, timing: None, joined: false });
         }
         Change { cursor, looks: Some((first, first + n - 1)), ..difference(start, &old, &now) }
+    }
+
+    /// Turns came in above or below `beside`.  Are they those that were taken out, and is this where they were said?
+    fn put_back(&self, at: usize, from: usize, beside: &Turn, turns: &mut [Turn]) {
+        let n = self.taken.len();
+        if n == 0 || turns.len() != n + 1 { return }
+        let above = from == 0 && turns[n].text == beside.text;
+        if !above && turns[0].text != beside.text { return }
+        let new = if above { 0..n } else { 1..n + 1 };
+        if turns[new.clone()].iter().zip(&self.taken).any(|(a, b)| a.text.trim() != b.text.trim()) { return }
+        let earlier = if above { at.checked_sub(1).map(|i| &self.turns[i]) } else { Some(beside) };
+        let later = if above { Some(beside) } else { self.turns.get(at + 1) };
+        let fits = earlier.is_none_or(|t| t.ends() <= self.taken[0].starts() + NEARLY) && later.is_none_or(|t| self.taken[n - 1].ends() <= t.starts() + NEARLY);
+        if !fits { return }
+        turns[new].clone_from_slice(&self.taken);
+        turns[if above { n } else { 0 }] = beside.clone();
     }
 
     /// Nothing before this can be undone any more: the words have other times.
@@ -441,7 +468,7 @@ impl Doc {
         self.turns.splice(first..first + n, after.iter().cloned());
         let start = self.offset(first);
         let done = Change { cursor, looks: relooked(first, &before, &after), ..difference(start, &joined(&before), &joined(&after)) };
-        self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None, timing: None });
+        self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None, timing: None, joined: false });
         done
     }
 
@@ -570,7 +597,43 @@ impl Doc {
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
 
-    pub fn undo(&mut self) -> Option<Change> {
+    /// How many steps can be undone: to make one of all that come after ([`Doc::one_step_since`]).
+    pub fn steps(&self) -> usize { self.undo.len() }
+    /// All the steps after the first `n` are undone and redone as one.
+    pub fn one_step_since(&mut self, n: usize) { for s in self.undo.iter_mut().skip(n + 1) { s.joined = true } }
+
+    /// Any part of the text.
+    pub fn slice(&self, from: usize, to: usize) -> String {
+        let ((first, a), (last, z)) = (self.place(from), self.place(to));
+        let part = |i: usize| { let t = &self.turns[i]; cut(&t.text, if i == first { a } else { 0 }, if i == last { z } else { t.len() }) };
+        if self.turns.is_empty() || from >= to { String::new() } else { (first..=last).map(part).collect::<Vec<_>>().join("\n") }
+    }
+
+    pub fn undo(&mut self) -> Option<Change> { self.go(Doc::undo_one) }
+    pub fn redo(&mut self) -> Option<Change> { self.go(Doc::redo_one) }
+
+    /// One step, and those that belong to it, told as one change.
+    fn go(&mut self, one: fn(&mut Doc) -> Option<Change>) -> Option<Change> {
+        let (turns, mut all) = (self.turns.len(), one(self)?);
+        // The part of the text that changed: where it begins, and where it ended and ends.
+        let (mut start, mut was, mut is) = (all.at, all.at + all.removed, all.at + chars(&all.inserted));
+        let mut several = false;
+        // What was undone last is on top of what can be redone; and what will be redone next is too.
+        while self.redo.last().is_some_and(|s| s.joined) {
+            let Some(c) = one(self) else { break };
+            several = true;
+            let end = is.max(c.at + c.removed);
+            (start, was, is) = (start.min(c.at), was + end - is, end - c.removed + chars(&c.inserted));
+            all.cursor = c.cursor;
+            all.looks = match (all.looks, c.looks) { (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))), (a, b) => a.or(b) };
+        }
+        if !several { return Some(all) }
+        let moved = turns.abs_diff(self.turns.len());
+        let looks = all.looks.map(|(a, z)| (a.saturating_sub(moved), (z + moved).min(self.turns.len().saturating_sub(1))));
+        Some(Change { at: start, removed: was - start, inserted: self.slice(start, is), cursor: all.cursor, looks })
+    }
+
+    fn undo_one(&mut self) -> Option<Change> {
         let mut step = self.undo.pop()?;
         step.typing = None;
         if let Some(t) = &step.timing { self.pins = t.before.clone() }
@@ -580,7 +643,7 @@ impl Doc {
         Some(change)
     }
 
-    pub fn redo(&mut self) -> Option<Change> {
+    fn redo_one(&mut self) -> Option<Change> {
         let step = self.redo.pop()?;
         if let Some(t) = &step.timing { self.pins = t.after.clone() }
         self.names(&step.speakers_after);

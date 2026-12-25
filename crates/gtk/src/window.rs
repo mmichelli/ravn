@@ -14,7 +14,7 @@ fn engine() -> Command {
     Command::new(std::env::var_os("RAVN_ENGINE").map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.with_file_name("ravn-engine"))).unwrap_or_default())
 }
 use crate::commands;
-use ravn_core::look::{Dress, Font, Style};
+use ravn_core::{hands::{Do, Hands, Keys}, keys::Key, look::{Dress, Font, Style}};
 use find::DOUBT;
 
 pub struct Open { pub project: Project, pub saver: Saver, recording: PathBuf }
@@ -52,6 +52,12 @@ pub struct Win {
     picked: gtk::Revealer, style: gtk::Revealer, sized: gtk::Label, fonts: [gtk::ToggleButton; 3], aparts: [gtk::ToggleButton; 3], dress: gtk::CssProvider, below: gtk::Box,
     /// When lines were last measured, whether something waits for them to settle, and how many more times it may.
     laid: Cell<Option<std::time::Instant>>, waiting: Cell<bool>, chase: Cell<u8>,
+    /// Editing with the keys, and where the cursor last came to rest.
+    hands: RefCell<Hands>, stood: Cell<usize>,
+    /// Whether what is on the clipboard was put there by the hands.
+    ours: Cell<bool>, copying: Cell<bool>,
+    /// The letter that wears Vim's cursor.
+    blocked: Cell<(i32, i32)>,
     /// Where the pointer was pressed in the text, until it is let go.
     pressed: Cell<Option<(f64, f64)>>,
 }
@@ -86,7 +92,7 @@ impl Win {
             match style { Style::Bold => tag.set_weight(700), Style::Italic => tag.set_style(pango::Style::Italic), Style::Underline => tag.set_underline(pango::Underline::Single), _ => {} }
             view.buffer().tag_table().add(&tag);
         }
-        for (name, set) in [("match", 0), ("doubt", 1), ("said", 2), ("now", 3)] {
+        for (name, set) in [("match", 0), ("doubt", 1), ("said", 2), ("now", 3), ("block", 4)] {
             let tag = gtk::TextTag::new(Some(name));
             if set == 1 { tag.set_underline(pango::Underline::Error); tag.set_underline_rgba(Some(&gdk::RGBA::new(0.80, 0.55, 0.15, 0.9))) }
             view.buffer().tag_table().add(&tag);
@@ -126,13 +132,13 @@ impl Win {
                 timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(1.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build(),
                 picked: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).build(), style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
                 fonts: ["Sans", "Serif", "Mono"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Normal", "Loose"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
-                laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
+                hands: Default::default(), stood: Cell::default(), ours: Cell::default(), copying: Cell::default(), blocked: Cell::default(), laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
     }
 
-    fn weak(&self) -> std::rc::Weak<Win> { self.me.clone() }
+    pub fn weak(&self) -> std::rc::Weak<Win> { self.me.clone() }
     /// Do something with the window, for as long as there is one.
     pub fn with<T: 'static>(&self, f: impl Fn(&Rc<Win>, T) + 'static) -> impl Fn(T) + 'static { let w = self.weak(); move |x| if let Some(w) = w.upgrade() { f(&w, x) } }
 
@@ -423,8 +429,10 @@ impl Win {
         act("on", |w| w.skip(5.0));
         act("slower", |w| w.faster(-0.1));
         act("faster", |w| w.faster(0.1));
-        act("undo", |w| { let c = w.doc(Project::undo).flatten(); w.changed(c); w.timed() });
-        act("redo", |w| { let c = w.doc(Project::redo).flatten(); w.changed(c); w.timed() });
+        act("undo", |w| w.undo(Project::undo));
+        act("redo", |w| w.undo(Project::redo));
+        act("place-back", |w| w.go_place(false));
+        act("place-on", |w| w.go_place(true));
         act("find", |w| w.show_find(false));
         act("replace", |w| w.show_find(true));
         act("find-next", |w| w.go_match(true));
@@ -471,7 +479,8 @@ impl Win {
         act("usual-size", |w| w.dress(|d| *d = d.sized(Dress::default().size)));
         act("plain", |w| w.give_style(None));
         for a in ravn_core::keys::ACTIONS {
-            let f: Box<dyn Fn(())> = if let Some(style) = Style::of(a.id) { Box::new(self.with(move |w, ()| w.give_style(Some(style)))) }
+            let f: Box<dyn Fn(())> = if let Some(keys) = ravn_core::keys::chosen(a.id) { Box::new(self.with(move |w, ()| { commands::choose(keys); w.new_hands() })) }
+                else if let Some(style) = Style::of(a.id) { Box::new(self.with(move |w, ()| w.give_style(Some(style)))) }
                 else if let Some(n) = ravn_core::keys::speaker(a.id) { Box::new(self.with(move |w, ()| w.give_to(n))) } else { continue };
             let action = gio::SimpleAction::new(a.id, None);
             action.connect_activate(move |_, _| f(()));
@@ -481,7 +490,10 @@ impl Win {
         let f = self.with(|w, s: String| w.toast(&s));
         tell.connect_activate(move |_, s| if let Some(s) = s.and_then(|s| s.get::<String>()) { f(s) });
         self.win.add_action(&tell);
-        commands::listen(&self.win);
+        commands::listen(&self);
+        self.new_hands();
+        let w = self.weak();
+        self.win.clipboard().connect_changed(move |_| if let Some(w) = w.upgrade() { w.ours.set(w.copying.get()) });
         // Moving with the keys never ends behind the bar.
         let f = Rc::new(self.with(|w, ()| w.keep_in_sight()));
         self.view.connect_closure("move-cursor", true, glib::closure_local!(move |_: gtk::TextView, _: gtk::MovementStep, _: i32, _: bool| { let f = f.clone(); glib::idle_add_local_once(move || f(())); }));
@@ -548,6 +560,13 @@ impl Win {
             if let Some(at) = w.view.iter_at_location(bx, by) { w.view.buffer().place_cursor(&at); w.play_from(at.offset() as usize) }
         });
         self.view.add_controller(click);
+        // The buttons on the side of a mouse.
+        for (button, on) in [(8, false), (9, true)] {
+            let side = gtk::GestureClick::builder().button(button).build();
+            let f = self.with(move |w, ()| w.go_place(on));
+            side.connect_pressed(move |_, _, _, _| f(()));
+            self.view.add_controller(side);
+        }
         // A click that selects nothing goes there in the recording.  The view takes the pointer for itself, so its letting go is seen here.
         let up = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let w = self.weak();
@@ -613,7 +632,7 @@ impl Win {
         self.with.connect_activate(move |_| f(()));
         let f = self.with(|w, ()| w.show_matches(true));
         self.whole.connect_toggled(move |_| f(()));
-        let f = self.with(|w, on: bool| if !on { w.show_matches(false); w.view.grab_focus(); });
+        let f = self.with(|w, on: bool| if !on { w.show_matches(false); w.view.grab_focus(); w.no_selection_in_vim() });
         self.find_bar.connect_search_mode_enabled_notify(move |b| f(b.is_search_mode()));
         let back = gtk::EventControllerKey::new();
         let w = self.weak();
@@ -630,6 +649,9 @@ impl Win {
             b.remove_tag_by_name("now", &b.start_iter(), &b.end_iter());
         });
         self.view.buffer().connect_mark_set(move |b, _, mark| if *mark == b.get_insert() || *mark == b.selection_bound() { f(()) });
+
+        let f = self.with(|w, ()| if w.hands.borrow().block() && !w.applying.get() { w.show_block() });
+        self.view.buffer().connect_mark_set(move |b, _, mark| if *mark == b.get_insert() { f(()) });
 
         // Once the pointer rests, so that nothing comes and goes while text is being selected.
         let (f, waits) = (Rc::new(self.with(|w, ()| w.pick())), Rc::new(Cell::new(false)));
@@ -683,6 +705,8 @@ impl Win {
         paint("said", "rgba(138,63,116,0.18)", "rgba(224,163,204,0.30)");
         paint("match", "rgba(224,170,60,0.38)", "rgba(224,170,60,0.34)");
         paint("now", "rgba(224,150,30,0.80)", "rgba(224,150,30,0.70)");
+        paint("block", "#8a3f74", "#e0a3cc");
+        if let (Some(t), Ok(c)) = (table.lookup("block"), gdk::RGBA::parse(if dark { "#17141c" } else { "#ffffff" })) { t.set_foreground_rgba(Some(&c)) }
         self.margin.queue_draw();
     }
 
@@ -734,7 +758,142 @@ impl Win {
         }
     }
 
+    fn undo(&self, how: fn(&mut Project) -> Option<Change>) {
+        let c = self.doc(how).flatten();
+        let at = c.as_ref().map(|c| self.hands.borrow().undone(c));
+        self.changed(c);
+        if let Some(at) = at { self.place_cursor(at) }
+        self.timed();
+    }
+
+    // ---- editing with the keys ----
+
+    pub fn in_text(&self) -> bool { self.view.is_focus() && self.open.borrow().is_some() }
+    /// Start afresh when other keys are chosen.
+    fn new_hands(&self) {
+        if self.hands.borrow().keys() != commands::keys() { *self.hands.borrow_mut() = Hands::new(commands::keys()) }
+        self.rest();
+    }
+    /// From where, and where the cursor is.
+    fn selected(&self) -> (usize, usize) { let b = self.view.buffer(); (b.iter_at_mark(&b.selection_bound()).offset() as usize, self.cursor()) }
+    fn place_cursor(&self, at: usize) { let b = self.view.buffer(); b.place_cursor(&b.iter_at_offset(at as i32)); self.view.scroll_mark_onscreen(&b.get_insert()); self.keep_in_sight() }
+
+    /// A key in the text: whether it was a command of Vim's.
+    pub fn press(&self, key: &Key, typed: Option<char>) -> bool {
+        self.new_hands();
+        let since = self.hands.borrow().steps_before();
+        let selected = self.selected();
+        let does = self.open.borrow().as_ref().and_then(|o| self.hands.borrow_mut().press(&o.project.doc, key, typed, selected));
+        let Some(does) = does else { return false };
+        self.perform(does, since.filter(|_| self.hands.borrow().block()));
+        true
+    }
+    /// One of the commands that are only for the text.
+    pub fn hand(&self, id: &str) {
+        let selected = self.selected();
+        let does = self.open.borrow().as_ref().map(|o| self.hands.borrow_mut().run(&o.project.doc, id, selected));
+        self.perform(does.unwrap_or_default(), None);
+    }
+    /// Do these; what they change since `since`, or since now, is one step to undo.
+    fn perform(&self, all: Vec<Do>, since: Option<usize>) {
+        let steps = since.or(self.doc(|p| p.doc.steps())).unwrap_or(0);
+        let b = self.view.buffer();
+        for d in all {
+            match d {
+                Do::Select(a, z) => {
+                    b.select_range(&b.iter_at_offset(z as i32), &b.iter_at_offset(a as i32));
+                    self.view.scroll_mark_onscreen(&b.get_insert());
+                    self.keep_in_sight();
+                }
+                Do::Edit(at, gone, new) => self.typed(at, gone, &new),
+                Do::Copy(text) => { self.copying.set(true); self.win.clipboard().set_text(&text); self.ours.set(true); self.copying.set(false) }
+                Do::Paste(after, n) => self.paste(after, n, steps),
+                Do::Run("undo") => self.undo(Project::undo),
+                Do::Run("redo") => self.undo(Project::redo),
+                Do::Run(id) => { let _ = WidgetExt::activate_action(&self.win, &format!("win.{id}"), None); }
+                Do::Rows(n, on) => self.view.emit_by_name::<()>("move-cursor", &[&gtk::MovementStep::DisplayLines, &n, &on]),
+                Do::Halves(n, on) => {
+                    let row = self.view.iter_location(&b.iter_at_mark(&b.get_insert())).height().max(1);
+                    let rows = (self.view.visible_rect().height() - self.covered()) / row / 2;
+                    self.view.emit_by_name::<()>("move-cursor", &[&gtk::MovementStep::DisplayLines, &(n * rows.max(1)), &on]);
+                }
+                Do::Find(what, on) => { self.find_text.set_text(&what); self.go_match(on) }
+                Do::Middle => { self.view.scroll_to_mark(&b.get_insert(), 0.0, true, 0.0, 0.5); }
+            }
+        }
+        self.one_step(steps);
+        self.rest();
+    }
+    fn one_step(&self, steps: usize) { self.doc(|p| if p.doc.steps() > steps { p.doc.one_step_since(steps) }); }
+    fn paste(&self, after: bool, n: usize, steps: usize) {
+        let f = self.with(move |w, text: Option<String>| {
+            let selected = w.selected();
+            let does = w.open.borrow().as_ref().map(|o| w.hands.borrow_mut().paste(&o.project.doc, text.as_deref(), after, n, selected));
+            w.perform(does.unwrap_or_default(), Some(steps));
+        });
+        if self.ours.get() { return f(None) }
+        self.win.clipboard().read_text_async(gio::Cancellable::NONE, move |r| f(r.ok().flatten().map(Into::into)));
+    }
+    /// The cursor is where these keys have it, and looks as they do.
+    fn rest(&self) {
+        let selected = self.selected();
+        let at = self.open.borrow().as_ref().and_then(|o| self.hands.borrow_mut().rest(&o.project.doc, selected));
+        if let Some(at) = at { let b = self.view.buffer(); b.place_cursor(&b.iter_at_offset(at as i32)) }
+        self.show_block();
+    }
+    /// The letter the cursor is on, where letters are commands.  At the end of the text and in an empty turn the usual cursor is there.
+    fn show_block(&self) {
+        let (b, on) = (self.view.buffer(), self.hands.borrow().block());
+        let at = b.iter_at_mark(&b.get_insert());
+        let shown = on && !b.has_selection() && !at.ends_line();
+        let mut end = at;
+        if shown { end.forward_cursor_position(); }
+        let now = (at.offset(), end.offset());
+        if shown && self.blocked.get() == now { return }
+        self.unblock();
+        // Not hidden: without a cursor GTK's own keys scroll and do not move.
+        if !shown { return self.view.remove_css_class("block") }
+        self.blocked.set(now);
+        self.view.add_css_class("block");
+        b.apply_tag_by_name("block", &at, &end);
+    }
+    fn unblock(&self) {
+        let (from, to) = self.blocked.take();
+        if from < to { let b = self.view.buffer(); b.remove_tag_by_name("block", &b.iter_at_offset(from), &b.iter_at_offset(to)) }
+    }
+    /// What was found is gone to, in Vim, and not selected.
+    fn no_selection_in_vim(&self) {
+        if self.hands.borrow().block() { let (a, z) = self.selected(); if a != z { self.place_cursor(a.min(z)) } }
+    }
+    /// Emacs looks further with the key it looks with.
+    pub fn finds_on(&self) -> bool {
+        let on = self.find_bar.is_search_mode() && !self.find_text.text().is_empty() && !self.in_text();
+        if on { self.go_match(true) }
+        on
+    }
+    pub fn stop_finding(&self) -> bool { let on = self.find_bar.is_search_mode(); self.find_bar.set_search_mode(false); on }
+
+    /// The cursor has come to rest: where it was before, if that is far off, can be gone back to.
+    fn settle(&self) {
+        let (was, now) = (self.stood.replace(self.cursor()), self.cursor());
+        if let Some(o) = self.open.borrow().as_ref() { self.hands.borrow_mut().places.went(&o.project.doc, was, now) }
+    }
+    fn go_place(&self, on: bool) {
+        self.settle();
+        let now = self.cursor();
+        let to = { let places = &mut self.hands.borrow_mut().places; if on { places.on(now) } else { places.back(now) } };
+        let Some(to) = to else { return };
+        self.stop_following();
+        self.stood.set(to);
+        self.select(to, 0);
+        self.view.grab_focus();
+    }
+
     fn put(&self, c: &Change) {
+        self.hands.borrow_mut().changed(c);
+        self.stood.set(c.cursor);
+        // Before the letters move from under it.
+        self.unblock();
         self.applying.set(true);
         let b = self.view.buffer();
         if c.removed > 0 { b.delete(&mut b.iter_at_offset(c.at as i32), &mut b.iter_at_offset((c.at + c.removed) as i32)) }
@@ -777,7 +936,7 @@ impl Win {
         let on = |name: &str, yes: bool| if let Some(a) = self.win.lookup_action(name).and_downcast::<gio::SimpleAction>() { a.set_enabled(yes) };
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
-        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "timing", "said-now", "move-times", "another", "fit", "style", "larger", "smaller", "usual-size", "plain", "video"] { on(name, p.is_some()) }
+        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "find-next", "find-back", "place-back", "place-on", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "timing", "said-now", "move-times", "another", "fit", "style", "larger", "smaller", "usual-size", "plain", "video"] { on(name, p.is_some()) }
         for name in ["subtitles", "subtitle-up", "subtitle-down", "subtitle-left", "subtitle-right"] { on(name, p.is_some_and(|p| !p.untimed) && self.frame.is_visible()) }
         for a in ravn_core::keys::ACTIONS.iter().filter(|a| Style::of(a.id).is_some() || ravn_core::keys::speaker(a.id).is_some()) { on(a.id, p.is_some()) }
         if let Some(p) = p {
@@ -813,7 +972,7 @@ impl Win {
         let Some(all) = self.doc(|p| find::doubtful(&p.doc, DOUBT)) else { return };
         let to = if on { all.iter().find(|d| d.0 > at).or(all.first()) } else { all.iter().rev().find(|d| d.0 < at).or(all.last()) };
         match to {
-            Some(&(a, n)) => { self.stop_following(); self.select(a, n); self.view.grab_focus(); }
+            Some(&(a, n)) => { self.stop_following(); self.select(a, n); self.view.grab_focus(); self.no_selection_in_vim() }
             None => {
                 let silent = self.doc(|p| p.doc.turns.iter().flat_map(|t| &t.words).any(|w| w.sure < 0.0)).unwrap_or(false);
                 self.toast(&t(if silent { "The Norwegian model does not say which words it is unsure of." } else { "No doubtful words are left. The model can still be wrong where it was sure." }))
@@ -1001,7 +1160,7 @@ impl Win {
         if all.is_empty() && find::time(&self.find_text.text()).is_some() { return }
         let at = self.view.buffer().selection_bounds().map_or(self.cursor(), |s| s.0.offset() as usize);
         let to = if on { all.iter().find(|m| m.0 > at).or(all.first()) } else { all.iter().rev().find(|m| m.0 < at).or(all.last()) };
-        if let Some(&(a, n)) = to { self.stop_following(); self.select(a, n) }
+        if let Some(&(a, n)) = to { self.stop_following(); self.select(a, n); if self.view.is_focus() { self.no_selection_in_vim() } }
         self.count_matches(&all);
     }
     fn replace(&self, everywhere: bool) {
@@ -1079,6 +1238,8 @@ impl Win {
     }
     /// Something is selected, or no longer: the buttons that style it come and go.  Not while finding or timing, which select too.
     fn pick(&self) {
+        self.settle();
+        if !self.view.buffer().has_selection() { self.rest() }
         let on = self.view.buffer().has_selection() && self.view.is_focus() && !self.find_bar.is_search_mode() && !self.timing.reveals_child();
         if on == self.picked.reveals_child() { return }
         self.picked.set_reveal_child(on);
@@ -1759,6 +1920,12 @@ impl Win {
         let goes = adw::SwitchRow::builder().title(t("Click text to jump in the recording")).active(now.click_goes).build();
         goes.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.click_goes = v) });
         playing.add(&goes);
+        let names: Vec<&str> = Keys::ALL.iter().map(|k| k.1).collect();
+        let typing = adw::PreferencesGroup::new();
+        let keys = adw::ComboRow::builder().title(t("Keyboard shortcuts")).model(&gtk::StringList::new(&names)).selected(Keys::ALL.iter().position(|k| k.0 == now.keys).unwrap_or(0) as u32).build();
+        let f = self.with(|w, i: u32| if let Some(k) = Keys::ALL.get(i as usize) { commands::choose(k.0); w.new_hands() });
+        keys.connect_selected_notify(move |r| f(r.selected()));
+        typing.add(&keys);
         let look = adw::PreferencesGroup::builder().title(t("Colours")).build();
         let own = adw::SwitchRow::builder().title(t("Use system colours")).active(now.computer_colours).build();
         own.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.computer_colours = v); crate::colours::wear() });
@@ -1783,7 +1950,7 @@ impl Win {
             row.add_suffix(&b);
             known.add(&row);
         }
-        for g in [&playing, &known, &look, &files] { page.add(g) }
+        for g in [&playing, &typing, &known, &look, &files] { page.add(g) }
         d.add(&page);
         d.present(Some(&self.win));
     }

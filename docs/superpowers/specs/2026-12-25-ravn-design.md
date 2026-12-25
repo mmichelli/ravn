@@ -141,6 +141,26 @@ its key). It is read again when it is saved. A wrong line is skipped and told ab
 Ctrl is Cmd on a Mac. Where a Mac has another use for the key, Ravn takes another one: Cmd+Space and Cmd+H are the system's, and Option with the
 arrows moves by word in every text, so playing, finding and replacing, five seconds back or on, and moving a subtitle are on Option+Cmd there.
 
+### Editing with the keys
+
+The keys are VS Code's, Vim's or Emacs' (Settings, or "Vim keys" and so on in the palette, which is also the way out for somebody who
+came into Vim by accident). `keymap.json` is on top of whichever is chosen.
+
+- **The core decides, the window does.** `hands.rs` gets the key, the text and what is selected, and answers with what to do: select this,
+  replace that, run a command. So the three apps have the same Vim, and it is tested without a screen.
+- A line in Vim and Emacs is a **turn**, as it is in the file. `gj`, `gk` and the arrows go by the rows on the screen.
+- **A turn deleted whole takes nothing with it**: the next one keeps its speaker and its times. A turn put back with `p` gets the times
+  between its neighbours, as anything typed does.
+- **Vim**: normal, insert, visual and visual line; counts; `d c y gu gU g~` with every movement and with words, sentences, turns, quotes and
+  brackets; `. u Ctrl+R p P J r x s ~ f t ; , * n N / zz`. All that was typed between going into insert and Escape is one step to undo.
+  `:` opens the palette, since there is nothing to save or quit. No macros, marks or named registers. The cursor is a block except in insert.
+- **Emacs**: movement, the mark, killing and yanking with `Alt+Y`, and `Ctrl+X` and `Ctrl+C` in front of the app's own commands.
+- What is deleted or copied is on the clipboard, in all three, and what another program copied is what is pasted.
+- Keys that would mean something else in the chosen set are not the app's: there the app's command has another key, and the tips say which.
+
+**Back and forward** (Ctrl+Alt+−, Ctrl+Shift+−, a mouse's side buttons, `Ctrl+O` and `Ctrl+I` in Vim): to where one was in the text before a jump: a click, a match, a
+doubtful word, the end. A jump is more than one turn away. The places move with the text when it is edited.
+
 ### Sound waves
 
 One small strip in the player, between the time and the length: some 20 seconds with the playhead in the middle, moving under

@@ -3,11 +3,12 @@
 use crate::{settings::data, window::Win};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use ravn_core::{keys::{self, Action, Key, Keymap, Press}, words::{fill, t}};
+use ravn_core::{hands::{self, Keys}, keys::{self, Action, Key, Keymap, Press}, words::{fill, t}};
 use std::{cell::{Cell, RefCell}, path::PathBuf, rc::Rc, time::SystemTime};
 
 thread_local! {
     static KEYMAP: RefCell<Keymap> = RefCell::default();
+    static KEYS: Cell<Keys> = const { Cell::new(Keys::Vscode) };
     static READ: Cell<Option<SystemTime>> = const { Cell::new(None) };
     /// Buttons whose tips say their action's key.
     static SHOWN: RefCell<Vec<(glib::WeakRef<gtk::Button>, &'static str, String)>> = const { RefCell::new(Vec::new()) };
@@ -18,6 +19,13 @@ fn changed() -> Option<SystemTime> { std::fs::metadata(file()).and_then(|m| m.mo
 
 /// The key of an action as it is shown; empty when it has none.
 pub fn key_of(id: &str) -> String { KEYMAP.with_borrow(|m| m.shown(id)) }
+
+/// Whose keys the text is edited with.
+pub fn keys() -> Keys { KEYS.get() }
+pub fn choose(keys: Keys) {
+    crate::settings::Settings::change(|s| s.keys = keys);
+    load();
+}
 
 fn tip(b: &gtk::Button, action: &str, tip: &str) {
     let key = key_of(action);
@@ -32,7 +40,8 @@ pub fn show_key(b: &gtk::Button, action: &'static str, says: String) {
 /// Read the user's keys.  What is wrong in the file, to be told.
 fn load() -> Option<String> {
     READ.set(changed());
-    let (map, wrong) = Keymap::load(&file(), false);
+    KEYS.set(crate::settings::Settings::load().keys);
+    let (map, wrong) = Keymap::load(&file(), false, KEYS.get());
     KEYMAP.set(map);
     SHOWN.with_borrow(|all| for (b, action, says) in all { if let Some(b) = b.upgrade() { tip(&b, action, says) } });
     wrong.into_iter().next()
@@ -72,22 +81,41 @@ fn pressed(key: gdk::Key, code: u32, group: i32, held: gdk::ModifierType) -> [Op
     [named(plain, shift), named(key, false).filter(|_| shift && types(key) && !key.to_unicode().is_some_and(char::is_alphabetic))]
 }
 
+/// The letter a key writes.  An accent that waits for a letter is a sign to Vim.
+fn writes(key: gdk::Key, held: gdk::ModifierType) -> Option<char> {
+    if held.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK) { return None }
+    match key { gdk::Key::dead_circumflex => Some('^'), gdk::Key::dead_tilde => Some('~'), gdk::Key::dead_grave => Some('`'), _ => key.to_unicode().filter(|c| !c.is_control()) }
+}
+
 /// Have the keys run their actions in a window.
-pub fn listen(win: &adw::ApplicationWindow) {
+pub fn listen(win: &Win) {
     let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-    let w = win.downgrade();
+    let me = win.weak();
     keys.connect_key_pressed(move |on, key, code, held| {
+        let Some(w) = me.upgrade() else { return glib::Propagation::Proceed };
         if on.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).is_some_and(|e| e.is_modifier()) { return glib::Propagation::Proceed }
-        for k in pressed(key, code, on.group() as i32, held).into_iter().flatten() {
+        let (named, in_text) = (pressed(key, code, on.group() as i32, held), w.in_text());
+        if in_text && !KEYMAP.with_borrow(|m| m.waits() || named.iter().flatten().any(|k| m.theirs(k))) {
+            // "[" is on another key on many keyboards.
+            let sign = key.to_unicode().filter(|c| c.is_ascii_punctuation()).map(String::from);
+            if let Some(k) = &named[0] { if w.press(&Key { name: sign.unwrap_or(k.name.clone()), ..k.clone() }, writes(key, held)) { return glib::Propagation::Stop } }
+        }
+        for k in named.into_iter().flatten() {
             match KEYMAP.with_borrow_mut(|m| m.press(&k)) {
-                Press::Run(action) => { if let Some(w) = w.upgrade() { let _ = WidgetExt::activate_action(&w, &format!("win.{action}"), None); } return glib::Propagation::Stop }
+                // These are for the text; a field has its own.
+                Press::Run(id) if hands::COMMANDS.contains(&id) => {
+                    if in_text { w.hand(id); return glib::Propagation::Stop }
+                    if id == "cancel" && w.stop_finding() { return glib::Propagation::Stop }
+                }
+                Press::Run("find") if KEYS.get() == Keys::Emacs && w.finds_on() => return glib::Propagation::Stop,
+                Press::Run(action) => { let _ = WidgetExt::activate_action(&w.win, &format!("win.{action}"), None); return glib::Propagation::Stop }
                 Press::Wait | Press::Broken => return glib::Propagation::Stop,
                 Press::Nothing => {}
             }
         }
         glib::Propagation::Proceed
     });
-    win.add_controller(keys);
+    win.win.add_controller(keys);
 }
 
 /// Open the file of keys in the text editor; the first time it gets an explanation and an example.

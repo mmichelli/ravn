@@ -10,7 +10,7 @@
 //!   { "key": "ctrl+t", "command": "-timing" } ]
 //! ```
 
-use crate::words::{fill, t};
+use crate::{hands::{Keys, COMMANDS}, words::{fill, t}};
 use std::{fmt, path::Path};
 
 /// The user's keymap file, beside the app's other settings.
@@ -39,11 +39,15 @@ pub const ACTIONS: &[Action] = &[
     text("redo", "Redo", &["mod+shift+z", "mod+y"]),
     text("find", "Find", &["mod+f"]),
     text("replace", "Find and replace", &["mod+h"]),
+    text("find-next", "Next match", &["f3"]),
+    text("find-back", "Previous match", &["shift+f3"]),
     text("doubt", "Next doubtful word", &["f8"]),
     text("doubt-back", "Previous doubtful word", &["shift+f8"]),
     text("checked", "Checked to here", &["mod+enter"]),
     text("unchecked", "Uncheck from here", &["mod+shift+enter"]),
     text("go-on", "First unchecked turn", &["f7"]),
+    text("place-back", "Go back", &["ctrl+alt+-"]),
+    text("place-on", "Go forward", &["ctrl+shift+-"]),
     text("quote", "Copy as a quote", &["mod+shift+c"]),
     text("bold", "Bold", &["mod+b"]),
     text("italic", "Italic", &["mod+i"]),
@@ -78,6 +82,9 @@ pub const ACTIONS: &[Action] = &[
     app("settings", "Settings", &["mod+,"]),
     app("keys", "Keyboard shortcuts", &["f1", "mod+?"]),
     app("keymap", "Edit shortcuts", &[]),
+    app("keys-vscode", "VS Code keys", &[]),
+    app("keys-vim", "Vim keys", &[]),
+    app("keys-emacs", "Emacs keys", &[]),
     app("about", "About Ravn", &[]),
     app("close", "Close the window", &["mod+w"]),
 ];
@@ -93,6 +100,27 @@ const ON_A_MAC: &[(&str, &[&str])] = &[
     ("subtitle-left", &["alt+shift+cmd+left"]),
     ("subtitle-right", &["alt+shift+cmd+right"]),
 ];
+
+/// What each set of keys has besides, or in place of, the app's own; the one listed last is the one shown.  Off the Mac, where Ctrl is
+/// also the app's: there Vim's and Emacs' own come first, and the commands they push away get another key.
+const VSCODE: &[(&str, &str)] = &[("mod+l", "select-turn"), ("mod+shift+k", "delete-turn")];
+const VIM: &[(&str, &str)] = &[("ctrl+shift+o", "open"), ("ctrl+shift+b", "bold"), ("ctrl+shift+i", "italic"), ("ctrl+shift+u", "underline"), ("ctrl+r", "redo")];
+/// These keys Vim takes itself; here they are only to be shown.
+const VIM_TELLS: &[(&str, &str)] = &[("/", "find"), ("u", "undo"), ("n", "find-next"), ("shift+n", "find-back"), ("ctrl+o", "place-back"), ("ctrl+i", "place-on"), (":", "palette")];
+const EMACS: &[(&str, &str)] = &[
+    ("ctrl+b", "letter-back"), ("ctrl+f", "letter-on"), ("alt+b", "word-back"), ("alt+f", "word-on"), ("ctrl+p", "row-up"), ("ctrl+n", "row-down"),
+    ("ctrl+a", "turn-start"), ("ctrl+e", "turn-end"), ("alt+a", "sentence-back"), ("alt+e", "sentence-on"), ("alt+<", "text-start"), ("alt+>", "text-end"),
+    ("ctrl+v", "page-down"), ("alt+v", "page-up"), ("ctrl+l", "middle"), ("ctrl+d", "delete-on"), ("alt+d", "delete-word-on"), ("alt+backspace", "delete-word-back"),
+    ("ctrl+backspace", "delete-word-back"), ("ctrl+k", "delete-rest"), ("ctrl+shift+backspace", "delete-turn"), ("ctrl+space", "mark"), ("ctrl+x ctrl+x", "swap-mark"), ("ctrl+x h", "select-all"),
+    ("ctrl+g", "cancel"), ("ctrl+w", "cut"), ("alt+w", "copy"), ("ctrl+y", "paste"), ("alt+y", "paste-older"), ("alt+c", "capital"), ("alt+u", "upper"), ("alt+l", "lower"),
+    ("ctrl+t", "swap-letters"), ("ctrl+u", "nothing"), ("ctrl+x ctrl+s", "nothing"),
+    ("ctrl+x ctrl+f", "open"), ("ctrl+x k", "close"), ("ctrl+x ctrl+c", "close"), ("ctrl+x u", "undo"), ("ctrl+/", "undo"), ("alt+_", "redo"), ("ctrl+r", "find-back"), ("ctrl+s", "find"),
+    ("alt+%", "replace"), ("alt+x", "palette"), ("ctrl+x ctrl+space", "place-back"),
+    ("ctrl+c ctrl+e", "export"), ("ctrl+c ctrl+t", "timing"), ("ctrl+c ctrl+b", "bold"), ("ctrl+c ctrl+i", "italic"), ("ctrl+c ctrl+u", "underline"),
+];
+
+/// Which set of keys an action chooses.
+pub fn chosen(id: &str) -> Option<Keys> { match id { "keys-vscode" => Some(Keys::Vscode), "keys-vim" => Some(Keys::Vim), "keys-emacs" => Some(Keys::Emacs), _ => None } }
 
 impl Action {
     fn own_keys(&self, mac: bool) -> &'static [&'static str] {
@@ -110,7 +138,7 @@ pub const EXAMPLE: &str = "// Your own keys for Ravn.  Later lines win; a \"-\" 
 pub fn make_file(path: &Path) -> std::io::Result<()> {
     if path.exists() { return Ok(()) }
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)? }
-    let all: String = ACTIONS.iter().map(|a| format!("//   {:<14} {}\n", a.id, t(a.title))).collect();
+    let all: String = ACTIONS.iter().map(|a| format!("//   {:<14} {}\n", a.id, t(a.title))).chain(COMMANDS.iter().map(|id| format!("//   {id}\n"))).collect();
     std::fs::write(path, [EXAMPLE, "\n// The commands:\n", &all].concat())
 }
 
@@ -196,7 +224,15 @@ pub enum Press {
 
 /// One or two keys, and the action they run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Binding { keys: Vec<Key>, id: &'static str }
+struct Binding { keys: Vec<Key>, id: &'static str,
+    /// It is in the user's own file.
+    theirs: bool,
+    /// It is only shown: Vim takes the key.
+    told: bool }
+
+impl Binding {
+    fn own(key: &str, id: &'static str, mac: bool, told: bool) -> Option<Binding> { Some(Binding { keys: vec![Key::parse(key, mac)?], id, theirs: false, told }) }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Keymap { bindings: Vec<Binding>, mac: bool, first: Option<Key> }
@@ -206,44 +242,51 @@ struct Line { key: String, command: String }
 
 impl Keymap {
     /// The app's own keys, changed by the user's file.  Also what was wrong in the file, to be shown.
-    pub fn read(text: &str, mac: bool) -> (Keymap, Vec<String>) {
+    pub fn read(text: &str, mac: bool, keys: Keys) -> (Keymap, Vec<String>) {
         // The one shown is the last: an action's first key is the one to tell about.
-        let own = ACTIONS.iter().flat_map(|a| a.own_keys(mac).iter().rev().filter_map(move |k| Some(Binding { keys: vec![Key::parse(k, mac)?], id: a.id })));
+        let own = ACTIONS.iter().flat_map(|a| a.own_keys(mac).iter().rev().filter_map(move |k| Binding::own(k, a.id, mac, false)));
         let mut map = Keymap { bindings: own.collect(), mac, first: None };
+        let more = match keys { Keys::Vscode => VSCODE, Keys::Vim if mac => &[], Keys::Vim => VIM, Keys::Emacs => EMACS };
+        for (key, command) in more { let _ = map.add(&Line { key: (*key).into(), command: (*command).into() }, false); }
+        // Cmd is what a Mac shows.
+        if mac { map.bindings.sort_by_key(|b| b.keys.iter().any(|k| k.cmd)) }
+        if keys == Keys::Vim { map.bindings.extend(VIM_TELLS.iter().filter_map(|(k, id)| Binding::own(k, known(id)?, mac, true))) }
         let mut wrong = vec![];
         let plain = without_comments(text);
         if plain.trim().is_empty() { return (map, wrong) }
         let lines: Vec<Line> = match serde_json::from_str(&plain) { Ok(l) => l, Err(e) => return (map, vec![fill("The file with your shortcuts has a mistake in it, so Ravn's own are used. ({e})", &[("e", &e)])]) };
         for line in lines {
-            if let Err(why) = map.add(&line) { wrong.push(fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", &why)])) }
+            if let Err(why) = map.add(&line, true) { wrong.push(fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", &why)])) }
         }
         (map, wrong)
     }
 
-    pub fn load(file: &Path, mac: bool) -> (Keymap, Vec<String>) { Keymap::read(&std::fs::read_to_string(file).unwrap_or_default(), mac) }
+    pub fn load(file: &Path, mac: bool, keys: Keys) -> (Keymap, Vec<String>) { Keymap::read(&std::fs::read_to_string(file).unwrap_or_default(), mac, keys) }
 
-    fn add(&mut self, line: &Line) -> Result<(), String> {
+    fn add(&mut self, line: &Line, theirs: bool) -> Result<(), String> {
         let keys: Vec<Key> = line.key.split_whitespace().map(|k| Key::parse(k, self.mac).ok_or_else(|| fill("There is no key \"{k}\"", &[("k", &k)]))).collect::<Result<_, _>>()?;
         let (gone, id) = match line.command.strip_prefix('-') { Some(id) => (true, id), None => (false, line.command.as_str()) };
-        let Some(action) = ACTIONS.iter().find(|a| a.id == id) else { return Err(fill("There is no command \"{id}\"", &[("id", &id)])) };
-        if gone { self.bindings.retain(|b| b.keys != keys || b.id != action.id); return Ok(()) }
+        let Some(id) = known(id) else { return Err(fill("There is no command \"{id}\"", &[("id", &id)])) };
+        if gone { self.bindings.retain(|b| b.keys != keys || b.id != id); return Ok(()) }
         let Some(first) = keys.first().filter(|_| keys.len() <= 2) else { return Err(fill("\"{key}\" has to be one key, or two in a row", &[("key", &line.key)])) };
         if first.types() { return Err(fill("\"{first}\" alone is for typing: hold Ctrl, Alt, or Cmd with it", &[("first", first)])) }
         // A key has one meaning: a first key of two is not also a key of its own.
         self.bindings.retain(|b| !b.keys.starts_with(&keys) && !keys.starts_with(&b.keys));
-        self.bindings.push(Binding { keys, id: action.id });
+        self.bindings.push(Binding { keys, id, theirs, told: false });
         Ok(())
     }
 
     /// Whether the first of two keys was pressed, so that the next one is the keymap's.
     pub fn waits(&self) -> bool { self.first.is_some() }
+    /// Whether the user has given this key a meaning in their file, which goes before Vim's.
+    pub fn theirs(&self, key: &Key) -> bool { self.bindings.iter().any(|b| b.theirs && b.keys[0] == *key) }
 
     pub fn press(&mut self, key: &Key) -> Press {
         if let Some(first) = self.first.take() {
             let second = self.bindings.iter().find(|b| matches!(b.keys.as_slice(), [one, two] if *one == first && two == key));
             return second.map_or(Press::Broken, |b| Press::Run(b.id));
         }
-        let Some(binding) = self.bindings.iter().find(|b| b.keys[0] == *key) else { return Press::Nothing };
+        let Some(binding) = self.bindings.iter().find(|b| !b.told && b.keys[0] == *key) else { return Press::Nothing };
         if binding.keys.len() == 1 { return Press::Run(binding.id) }
         self.first = Some(key.clone());
         Press::Wait
@@ -256,9 +299,12 @@ impl Keymap {
 
     /// Every key and its action, for an app that looks them up itself.
     pub fn all(&self) -> impl Iterator<Item = (String, &'static str)> + '_ {
-        self.bindings.iter().map(|b| (b.keys.iter().map(Key::to_string).collect::<Vec<_>>().join(" "), b.id))
+        self.bindings.iter().filter(|b| !b.told).map(|b| (b.keys.iter().map(Key::to_string).collect::<Vec<_>>().join(" "), b.id))
     }
 }
+
+/// A command's name, as it is kept here.
+fn known(id: &str) -> Option<&'static str> { ACTIONS.iter().map(|a| a.id).chain(COMMANDS.iter().copied()).find(|known| *known == id) }
 
 /// JSON as people write it in VS Code: comments, and a comma after the last line.
 fn without_comments(text: &str) -> String {
@@ -305,7 +351,7 @@ pub fn find(typed: &str, named: &dyn Fn(&Action) -> Option<String>) -> Vec<(&'st
 mod tests {
     use super::*;
     fn key(s: &str) -> Key { Key::parse(s, false).unwrap() }
-    fn map(json: &str) -> Keymap { Keymap::read(json, false).0 }
+    fn map(json: &str) -> Keymap { Keymap::read(json, false, Keys::Vscode).0 }
 
     #[test]
     fn every_action_has_a_name_of_its_own_and_no_two_have_the_same_key() {
@@ -320,8 +366,20 @@ mod tests {
     }
 
     #[test]
+    fn each_set_of_keys_is_whole_and_the_users_own_are_on_top() {
+        for set in [VSCODE, VIM, VIM_TELLS, EMACS] { for (keys, id) in set { assert!(known(id).is_some() && keys.split(' ').all(|k| Key::parse(k, false).is_some()), "{keys} {id}") } }
+        let mut m = Keymap::read("[{\"key\":\"ctrl+f\",\"command\":\"doubt\"}]", false, Keys::Emacs).0;
+        assert_eq!([m.press(&key("ctrl+f")), m.press(&key("ctrl+k")), m.press(&key("ctrl+x")), m.press(&key("ctrl+f"))], [Press::Run("doubt"), Press::Run("delete-rest"), Press::Wait, Press::Run("open")]);
+        assert_eq!((m.theirs(&key("ctrl+f")), m.theirs(&key("ctrl+k")), m.shown("undo"), m.shown("find")), (true, false, "Ctrl /".into(), "Ctrl S".into()));
+        let mut m = Keymap::read("", false, Keys::Vim).0;
+        assert_eq!((m.shown("find"), m.press(&key("/")), m.press(&key("ctrl+shift+b"))), ("/".into(), Press::Nothing, Press::Run("bold")));
+        // Every command that had a key of its own still has one.
+        for keys in [Keys::Vim, Keys::Emacs] { let m = Keymap::read("", false, keys).0; for a in ACTIONS.iter().filter(|a| !a.keys.is_empty() && a.id != "play") { assert!(!m.shown(a.id).is_empty(), "{keys:?} {}", a.id) } }
+    }
+
+    #[test]
     fn on_a_mac_the_systems_own_keys_are_left_alone() {
-        let mut m = Keymap::read("", true).0;
+        let mut m = Keymap::read("", true, Keys::Vscode).0;
         for taken in ["cmd+space", "cmd+h", "alt+left", "alt+right", "alt+shift+left", "alt+shift+right"] { assert_eq!(m.press(&key(taken)), Press::Nothing, "{taken}"); }
         assert_eq!((m.press(&key("alt+cmd+left")), m.press(&key("alt+cmd+p"))), (Press::Run("back"), Press::Run("play")));
     }
@@ -340,18 +398,18 @@ mod tests {
     #[test]
     fn the_key_that_is_told_about_is_the_first() {
         assert_eq!([map("").shown("redo"), map("").shown("faster"), map("").shown("keys")], ["Ctrl \u{21e7} Z", "Alt +", "F1"].map(|s| if cfg!(windows) { s.replace('\u{21e7}', "Shift") } else { s.to_string() }));
-        assert_eq!(Keymap::read("", true).0.shown("palette"), "\u{21e7}\u{2318}P");
+        assert_eq!(Keymap::read("", true, Keys::Emacs).0.shown("palette"), "\u{21e7}\u{2318}P");
     }
 
     #[test]
     fn a_wrong_line_is_told_about_and_the_rest_is_used() {
-        let (mut m, wrong) = Keymap::read("[{\"key\":\"ctrl+m\",\"command\":\"dance\"},{\"key\":\"b\",\"command\":\"bold\"},{\"key\":\"ctrl+m\",\"command\":\"bold\"}]", false);
+        let (mut m, wrong) = Keymap::read("[{\"key\":\"ctrl+m\",\"command\":\"dance\"},{\"key\":\"b\",\"command\":\"bold\"},{\"key\":\"ctrl+m\",\"command\":\"bold\"}]", false, Keys::Vscode);
         assert_eq!((wrong.len(), m.press(&key("ctrl+m")), m.press(&key("b"))), (2, Press::Run("bold"), Press::Nothing));
-        let (mut m, wrong) = Keymap::read("[{", false);
+        let (mut m, wrong) = Keymap::read("[{", false, Keys::Vscode);
         assert_eq!((wrong.len(), m.press(&key("ctrl+t"))), (1, Press::Run("timing")));
         let dir = tempfile::tempdir().unwrap();
         make_file(&dir.path().join(FILE)).unwrap();
-        let (made, wrong) = Keymap::load(&dir.path().join(FILE), false);
+        let (made, wrong) = Keymap::load(&dir.path().join(FILE), false, Keys::Vscode);
         assert_eq!((made.shown("timing"), wrong), ("Ctrl T".into(), vec![]));
         assert!(std::fs::read_to_string(dir.path().join(FILE)).unwrap().contains("mark-yellow"));
     }
