@@ -373,6 +373,24 @@ with tempfile.TemporaryDirectory() as t:
     w.wait(w.ask("undo"))
     assert starts() == was
     assert w.wait(w.ask("dress", dress={"font": "serif", "size": 18, "apart": 175}))["ok"] and w.state["dress"] == {"font": "serif", "size": 18, "apart": 175}
+    # A turn that is taken out and put back is the same turn.  After a copy of the same words it is not; after a cut it is.
+    first, end = w.line(w.text.index(NL) + 1)
+    turn, before = plain(w.text[first:end]), starts()
+    person = [r["who"] for r in w.rows]
+    out = lambda: w.wait(w.ask("edit", at=first, removed=end - first, text=""))
+    back = lambda: w.wait(w.ask("edit", at=first, removed=0, text=turn))
+    out(), back()
+    assert starts() == before and [r["who"] for r in w.rows] == person, w.rows
+    out()
+    assert w.wait(w.ask("copied"))["ok"]
+    back()
+    assert starts() != before, starts()
+    for _ in range(2): w.wait(w.ask("undo"))
+    assert starts() == before
+    assert w.wait(w.ask("copied"))["ok"]
+    out(), back()
+    assert starts() == before and [r["who"] for r in w.rows] == person, w.rows
+    for _ in range(4): w.wait(w.ask("undo"))
     # The commands are the core's, by the same names and with the same texts.
     ours = dict(re.findall(r'\("([a-z0-9-]+)", "([^"]+)"\)', (root / "apps/mac/Sources/Ravn/Commands.swift").read_text().split("static let titles")[1].split("\n    ]\n")[0]))
     core = dict(re.findall(r'(?:text|app)\("([^"]+)", "([^"]+)"', (root / "crates/core/src/keys.rs").read_text()))
@@ -510,9 +528,16 @@ with tempfile.TemporaryDirectory() as t:
     e.chord("ctrl+space")
     assert e.mark and e.press("right") and e.press("right") and w.cursor == (0, 3), w.cursor
     # The first of two keys is not the mark's, nor is one with Option that does something.
-    assert not e.press("ctrl+x") and not e.press("alt+f") and not e.press("cmd+c") and e.mark
+    assert not e.press("ctrl+x") and not e.press("alt+f") and not e.press("cmd+c") and not e.press("alt+e") and e.mark
     assert e.press("x", "x") and e.text == "\U0001f600 x" + whole[2:] and w.cursor == (4, 4) and not e.mark, (e.text, w.cursor)
     assert not e.press("y", "y")
+    w.wait(w.ask("undo"))
+    assert e.text == whole
+    # Return with Shift too, and Command with an arrow goes to the turn's end.
+    w.cursor = 0, 0
+    e.chord("ctrl+space")
+    assert e.press("cmd+right") and w.cursor == (0, whole.index("\n") + 1), w.cursor
+    assert e.press("shift+enter") and e.text.count("\n") == whole.count("\n") + 1, e.text
     w.wait(w.ask("undo"))
     assert e.text == whole
     # A sign that Option writes is a key by itself.
@@ -524,7 +549,7 @@ with tempfile.TemporaryDirectory() as t:
     e.chord("ctrl+g")
     assert not e.mark
     # Typed over what was selected in another way: one edit, and one step to undo, also from one turn to the next.
-    for a, z, new in [(3, 6, "x"), (3, 20, "\u00e5"), (3, 20, "\n")]:
+    for a, z, new in [(3, 6, "x"), (3, 20, "\u00e5"), (3, 20, "\n"), (3, 20, "two\nturns")]:
         before = w.state["undo"]
         w.wait(w.ask("edit", at=a, removed=z - a, text=new))
         assert e.text != whole

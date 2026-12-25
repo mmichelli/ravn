@@ -44,6 +44,8 @@ enum Card { case timing, dress, picked }
     @Published var what = ""
     @Published var with = ""
     @Published var whole = false
+    /// Only for the word that is looked for now.
+    var wholeForNow = false
     @Published private(set) var count = ""
     /// Other ways the text spells what is looked for, and those of them that are looked for too.
     @Published private(set) var also: [Also] = []
@@ -681,7 +683,10 @@ enum Card { case timing, dress, picked }
         return take(event)
     }
     private func take(_ event: NSEvent) -> Bool {
-        guard inText, let key = Commands.shared.forHands(event), block || halfway || marked || key.always else { return Commands.shared.handle(event, in: self) }
+        guard inText, let key = Commands.shared.forHands(event), block || halfway || marked || key.always else {
+            // Where letters are commands, one without a name does not reach the text either.
+            return Commands.shared.handle(event, in: self) || (block && inText && !Commands.shared.harmless(event))
+        }
         about("press", ["key": key.key, "typed": key.typed, "mac": true]) { [weak self] r in
             guard let self else { return }
             if r.taken == true { self.perform(r.do ?? []); return }
@@ -733,7 +738,11 @@ enum Card { case timing, dress, picked }
             case .run(let id): run(id)
             case .rows(let n, let on): rows(n, on); moved = true
             case .halves(let n, let on): rows(n * paper.page.half(at: paper.head), on); moved = true
-            case .find(let text, let on): (what, whole, chosenToo) = (text, true, []); goAgain(on); lookSoon()
+            case .find(let text, let on):
+                if !whole { (whole, wholeForNow) = (true, true) }
+                (what, chosenToo) = (text, [])
+                goAgain(on)
+                lookSoon()
             case .middle: stopFollowing(); paper.page.center(paper.head)
             }
         }
@@ -910,6 +919,7 @@ enum Card { case timing, dress, picked }
             let text = paper.storage.mutableString.substring(with: chosen)
             if !text.contains("\n") { what = text }
         }
+        if wholeForNow { (whole, wholeForNow) = (false, false) }
         replacing = replace
         finding = true
         findAsked += 1

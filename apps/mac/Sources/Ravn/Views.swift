@@ -163,7 +163,7 @@ struct FindView: View {
                 Text(session.count).monospacedDigit().foregroundStyle(Theme.muted).frame(minWidth: 70, alignment: .leading)
                 IconButton(icon: "chevron.up", tip: "The one before (⇧Return)") { session.findBefore(nil) }
                 IconButton(icon: "chevron.down", tip: "The next (Return)") { session.findNext(nil) }
-                Toggle(t("Whole words"), isOn: $session.whole).toggleStyle(.checkbox)
+                Toggle(t("Whole words"), isOn: Binding(get: { session.whole }, set: { (session.whole, session.wholeForNow) = ($0, false) })).toggleStyle(.checkbox)
                 IconButton(icon: "xmark", tip: "Close") { session.endFind() }
             }
             if !session.also.isEmpty {

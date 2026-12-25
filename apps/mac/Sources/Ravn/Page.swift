@@ -423,20 +423,40 @@ final class Page: NSTextView {
         if inside == 0 { paper?.composed() }
     }
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        besideMark(replacementRange)
+        letGo(replacementRange)
         paper?.composes(replacementRange)
         within { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     }
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        besideMark(replacementRange)
+        letGo(replacementRange)
         within { super.insertText(string, replacementRange: replacementRange) }
     }
-    /// What is typed with Emacs' mark set goes in at the cursor, and takes the place of nothing.  The core sees to keys; this is what else writes.
-    private func besideMark(_ place: NSRange) {
-        guard let paper, paper.session?.marked == true, place.location == NSNotFound, !hasMarkedText() else { return }
+    /// With Emacs' mark set, and where letters are commands, what is written takes the place of nothing.  The core sees to keys; this is for what else writes.
+    private func letGo(_ place: NSRange) {
+        guard let paper, let session = paper.session, session.marked || session.block, place.location == NSNotFound, !hasMarkedText() else { return }
         paper.select(from: paper.head, to: paper.head)
     }
     override func unmarkText() { within { super.unmarkText() } }
+
+    /// What is copied here is not what the core remembers as deleted.  It is told before a cut takes anything out.
+    private func tellCopied() { if selectedRange().length > 0 { paper?.session?.ask("copied", quiet: true) } }
+    override func copy(_ sender: Any?) {
+        tellCopied()
+        super.copy(sender)
+    }
+    override func cut(_ sender: Any?) {
+        tellCopied()
+        super.cut(sender)
+    }
+    /// One change, in the place of what is selected.
+    override func paste(_ sender: Any?) {
+        guard isEditable, let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
+        paper?.calm { [weak self] in
+            guard let self else { return }
+            self.insertText(text, replacementRange: self.selectedRange())
+        }
+    }
+    override func pasteAsPlainText(_ sender: Any?) { paste(sender) }
 
     override func keyDown(with event: NSEvent) {
         guard let paper else { return super.keyDown(with: event) }
