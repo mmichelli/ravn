@@ -142,6 +142,7 @@ enum Card { case timing, dress, picked }
         paper.take(r)
         if let on = r.block { block = on }
         if let more = r.waits { halfway = more }
+        if let on = r.mark { marked = on }
         if r.event == "waves", let from = r.from, let heights = r.heights {
             waves.add(from, heights)
             // The first of them: the word being said is to be seen in them too.
@@ -658,6 +659,8 @@ enum Card { case timing, dress, picked }
     private(set) var block = false { didSet { if block != oldValue { paper.showBlock() } } }
     /// A command of Vim's is half pressed.
     private var halfway = false
+    /// Emacs' mark is set: what moves the cursor selects.
+    private(set) var marked = false
     /// An answer about a key is waited for, and these have been pressed since.
     private var busy = false, early: [NSEvent] = []
     /// What the clipboard counted when a deletion or a copy was put there.
@@ -668,7 +671,6 @@ enum Card { case timing, dress, picked }
     func readKeys() {
         ask("keymap", ["mac": true]) { [weak self] r in
             Commands.shared.take(r)
-            self?.halfway = false
             self?.rest()
         }
     }
@@ -679,8 +681,8 @@ enum Card { case timing, dress, picked }
         return take(event)
     }
     private func take(_ event: NSEvent) -> Bool {
-        guard inText, let vim = Commands.shared.forVim(event), block || halfway || vim.always else { return Commands.shared.handle(event, in: self) }
-        about("press", ["key": vim.key, "typed": vim.typed, "mac": true]) { [weak self] r in
+        guard inText, let key = Commands.shared.forHands(event), block || halfway || marked || key.always else { return Commands.shared.handle(event, in: self) }
+        about("press", ["key": key.key, "typed": key.typed, "mac": true]) { [weak self] r in
             guard let self else { return }
             if r.taken == true { self.perform(r.do ?? []); return }
             self.busy = false
@@ -731,7 +733,7 @@ enum Card { case timing, dress, picked }
             case .run(let id): run(id)
             case .rows(let n, let on): rows(n, on); moved = true
             case .halves(let n, let on): rows(n * paper.page.half(at: paper.head), on); moved = true
-            case .find(let text, let on): (what, whole, chosenToo) = (text, false, []); goAgain(on); lookSoon()
+            case .find(let text, let on): (what, whole, chosenToo) = (text, true, []); goAgain(on); lookSoon()
             case .middle: stopFollowing(); paper.page.center(paper.head)
             }
         }

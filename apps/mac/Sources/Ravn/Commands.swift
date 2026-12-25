@@ -96,13 +96,19 @@ import SwiftUI
         return session.press(event)
     }
 
-    /// The key as Vim is to be asked about it, what it writes, and whether to ask also while text is typed.  Nil: it is not for Vim.
-    func forVim(_ event: NSEvent) -> (key: String, typed: String, always: Bool)? {
-        guard chosen == "vim", first == nil, let key = names(event).first else { return nil }
-        let held = event.modifierFlags, name = Commands.named[event.keyCode], always = held.contains(.control) || name == "escape"
+    /// The key as the core is to be asked about it, what it writes, and whether to ask also while text is typed.  Nil: it is not for Vim, or Emacs' mark.
+    func forHands(_ event: NSEvent) -> (key: String, typed: String, always: Bool)? {
+        let names = self.names(event)
+        guard chosen != "vscode", first == nil, let key = names.first else { return nil }
+        let vim = chosen == "vim", held = event.modifierFlags, name = Commands.named[event.keyCode], always = vim && (held.contains(.control) || name == "escape")
         if !held.intersection([.command, .control]).isEmpty { return (key, "", always) }
         if let name { return (key, name == "space" ? " " : "", always) }
         var typed = event.characters ?? ""
+        if !vim {
+            // What Option writes is typed too, unless the key does something.  An accent that waits for a letter is the text's to compose.
+            if held.contains(.option), keys.contains(where: { one in names.contains { one.key == $0 || one.key.hasPrefix($0 + " ") } }) { return (key, "", false) }
+            return (held.contains(.option) && !typed.isEmpty ? typed : key, typed, false)
+        }
         if typed.isEmpty { typed = event.charactersIgnoringModifiers ?? "" }
         // A sign is itself, on whatever key a keyboard has it: "[" and "$" are on Option on many.  The letters there are nothing to Vim.
         if typed.unicodeScalars.count == 1, typed.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 32 && !$0.properties.isAlphabetic }) { return (typed, typed, always) }

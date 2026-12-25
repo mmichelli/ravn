@@ -106,8 +106,8 @@ struct Reply: Decodable {
     var ask: Ask?; var opened: Opened?; var download: Download?
     var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var times: [Double]?; var voices: [String]?; var text: String?; var versions: [Version]?; var path: String?
     var subtitle: Subtitle?; var actions: [Found]?; var keys: [[String]]?; var shown: [String: String]?
-    /// Of the keys: whether it was one of Vim's, what to do, where the cursor belongs, whether it covers a letter, and whether another key is waited for.
-    var taken: Bool?; var `do`: [Deed]?; var cursor: Int?; var block: Bool?; var waits: Bool?
+    /// Of the keys: whether it was one of Vim's, what to do, where the cursor belongs, whether it covers a letter, whether another key is waited for, and whether Emacs' mark is set.
+    var taken: Bool?; var `do`: [Deed]?; var cursor: Int?; var block: Bool?; var waits: Bool?; var mark: Bool?
     var sets: [[String]]?; var chosen: String?
     /// Of the waves: which letter these begin at, and whether it is all.
     var from: Int?; var heights: String?; var done: Bool?

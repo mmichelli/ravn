@@ -423,10 +423,19 @@ final class Page: NSTextView {
         if inside == 0 { paper?.composed() }
     }
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        besideMark(replacementRange)
         paper?.composes(replacementRange)
         within { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     }
-    override func insertText(_ string: Any, replacementRange: NSRange) { within { super.insertText(string, replacementRange: replacementRange) } }
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        besideMark(replacementRange)
+        within { super.insertText(string, replacementRange: replacementRange) }
+    }
+    /// What is typed with Emacs' mark set goes in at the cursor, and takes the place of nothing.  The core sees to keys; this is what else writes.
+    private func besideMark(_ place: NSRange) {
+        guard let paper, paper.session?.marked == true, place.location == NSNotFound, !hasMarkedText() else { return }
+        paper.select(from: paper.head, to: paper.head)
+    }
     override func unmarkText() { within { super.unmarkText() } }
 
     override func keyDown(with event: NSEvent) {

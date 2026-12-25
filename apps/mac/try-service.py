@@ -236,12 +236,12 @@ class Typist:
         assert window.wait(window.ask("settings", keys=set_))["ok"]
         self.map = window.wait(window.ask("keymap", mac=True))
         assert self.map["sets"] == [["vscode", "VS Code"], ["vim", "Vim"], ["emacs", "Emacs"]] and self.map["chosen"] == set_, self.map
-        self.block, self.halfway, self.ours = self.map["block"], False, False
+        self.block, self.halfway, self.mark, self.ours = self.map["block"], False, False, False
 
     def ask(self, cmd, **with_):
         r = self.w.wait(self.w.ask(cmd, **({"from": self.w.cursor[0], "to": self.w.cursor[1]} | with_)))
         assert r["ok"], r
-        self.block, self.halfway = r["block"], r["waits"]
+        self.block, self.halfway, self.mark = r["block"], r["waits"], r["mark"]
         return r
 
     def does(self, r):
@@ -255,8 +255,9 @@ class Typist:
         if to is not None: self.w.cursor = to, to
 
     def press(self, key, typed=""):
-        """False: it is not Vim's."""
-        if not (self.block or self.halfway or key.startswith("ctrl+") or key == "escape"): return False
+        """False: it is not Vim's, nor for Emacs' mark."""
+        always = self.map["chosen"] == "vim" and (key.startswith("ctrl+") or key == "escape")
+        if not (self.block or self.halfway or self.mark or always): return False
         r = self.ask("press", key=key, typed=typed, mac=True)
         if r["taken"]: self.does(r)
         return r["taken"]
@@ -443,6 +444,22 @@ with tempfile.TemporaryDirectory() as t:
         if v.halfway: assert v.press("escape") and not v.halfway
     v.keys("gg:n")
     assert v.ran[-2:] == ["palette", "find-next"], v.ran
+    # What is looked for with * is a whole word.
+    v.keys("gg0w*")
+    assert v.rows[-1] == ["find", "ONE", True], v.rows
+    assert len(w.wait(w.ask("find", text="ONE", whole=True))["places"]) == 2
+    # Pasting over what is selected: it is still so when "paste" is asked, and all of it is one step.
+    was = v.text
+    v.keys("gg0wviw")
+    a, z = w.cursor
+    assert plain(w.text[a:z]) == "ONE", w.cursor
+    v.clipboard, v.ours = "two \U0001f426", False
+    r = v.ask("press", key="p", typed="p", mac=True)
+    assert r["taken"] and [d[0] for d in r["do"]] == ["paste"] and w.cursor == (a, z), r
+    v.does(r)
+    assert v.text.split("\n")[0] == "\U0001f600 two \U0001f426 ONE", v.text
+    v.keys("u")
+    assert v.text == was, v.text
     # In an empty turn there is no letter to be on.
     v.keys("Go")
     assert v.press("escape") and v.text.endswith("\n") and w.cursor == (len(w.text),) * 2 and v.block
@@ -486,6 +503,33 @@ with tempfile.TemporaryDirectory() as t:
     assert (e.text, w.state["undo"]) == was and w.cursor == (0, 0)
     e.chord("ctrl+n")
     assert e.rows == [["rows", 1, False]], e.rows
+    # With the mark set the arrows select, and a letter goes in at the cursor and takes the place of nothing.
+    whole = e.text
+    w.cursor = 0, 0
+    assert not e.press("right")
+    e.chord("ctrl+space")
+    assert e.mark and e.press("right") and e.press("right") and w.cursor == (0, 3), w.cursor
+    # The first of two keys is not the mark's, nor is one with Option that does something.
+    assert not e.press("ctrl+x") and not e.press("alt+f") and not e.press("cmd+c") and e.mark
+    assert e.press("x", "x") and e.text == "\U0001f600 x" + whole[2:] and w.cursor == (4, 4) and not e.mark, (e.text, w.cursor)
+    assert not e.press("y", "y")
+    w.wait(w.ask("undo"))
+    assert e.text == whole
+    # A sign that Option writes is a key by itself.
+    w.cursor = 0, 0
+    e.chord("ctrl+space")
+    assert e.press("right") and e.press("\u2013", "\u2013") and e.text == "\U0001f600\u2013" + whole[1:], e.text
+    w.wait(w.ask("undo"))
+    e.chord("ctrl+space")
+    e.chord("ctrl+g")
+    assert not e.mark
+    # Typed over what was selected in another way: one edit, and one step to undo, also from one turn to the next.
+    for a, z, new in [(3, 6, "x"), (3, 20, "\u00e5"), (3, 20, "\n")]:
+        before = w.state["undo"]
+        w.wait(w.ask("edit", at=a, removed=z - a, text=new))
+        assert e.text != whole
+        w.wait(w.ask("undo"))
+        assert e.text == whole and w.state["undo"] == before, e.text
     # Every key there is for the text is one the core knows.
     for id in sorted({id for _, id in e.map["keys"]} - set(core)): e.does(e.ask("run", text=id))
     w.right()
