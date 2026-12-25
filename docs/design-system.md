@@ -10,7 +10,7 @@ other colours. The website's tokens live in `site/style.css`; the apps' in `crat
 1. **The text comes first.** Nothing moves it, covers it or recolours it but what the user does and the word being said.
 2. **Colour means something.** Heather is Ravn: what is playing, and the one thing to press. The colours of people are only for people. Amber is only
    for what is looked for and for doubt. Grey is for what nobody has said anything about yet.
-3. **The same thing looks the same** in the margin, the waves and the lists: Kari is blue in all three.
+3. **The same thing looks the same** in the margin and in the lists: Kari is blue in both.
 4. **A thing is said once,** where it is of use, in plain words. A button that explains itself has no line beside it.
 5. **Everything has a key,** and its tip says which.
 
@@ -23,9 +23,9 @@ other colours. The website's tokens live in `site/style.css`; the apps' in `crat
 | raised | `#FFFFFF` | `#292536` | menus, and the lists and fields in a dialog; the dialog itself has the ground's colour |
 | ink | `#1E1A2B` | `#F0EEF5` | text, the playhead |
 | muted | ink at 62 % | ink at 62 % | times, notes, what is secondary |
-| quiet | ink at 38 % | ink at 38 % | waves nobody has written down, and what is still to be played |
+| quiet | ink at 38 % | ink at 38 % | the waves, and what is still to be played |
 | accent (heather) | `#8A3F74` | `#E0A3CC` | play, the main button, what has been played, focus |
-| said | accent at 18 % | accent at 30 % | behind the word being said, in the text and in the waves |
+| said | accent at 18 % | accent at 30 % | behind the word being said |
 | match / match now | `#E0AA3C` at 38 % / `#E0961E` at 80 % | at 34 % / 70 % | what is looked for / the one gone to |
 | doubt | `#CC8C26`, a wavy line | the same | a word the model was unsure of |
 
@@ -67,9 +67,11 @@ the **text** with its margin, and the **player**.
 
 - **Margin**: time in muted, name in the person's colour, only when somebody else begins. A quiet bar 3 wide beside what has been checked.
   All of it can be pressed: who is this?
-- **Waves close by**: 56 high, edge to edge, 20 seconds with the playhead in the middle. Bars 2 wide with 1 between, never lower
-  than 2, so that silence is a line and not a hole. Bars have the colour of whoever speaks.
-- **The controls** right under them: five seconds back, play, five seconds on, time, the whole recording as waves 32 high, its length, speed.
+- **The whole recording**: a slider as a line 3 high along the top edge of the player, heather as far as it has been played. Its handle shows
+  when it is pointed at or has the focus.
+- **The controls**, one row: five seconds back, play, five seconds on, time, the sound close by, the length, speed.
+- **The sound close by**: one strip 32 high, 20 seconds with the playhead in the middle. Bars 2 wide with 1 between, never lower than 2, all in
+  *quiet*; those of the word being said in the accent. Nothing else in it has a colour.
 - **The status line** last, in small type: what Ravn is doing or how far the text is checked; doubtful words; and "Checked to here".
 - **A narrow window** (under 640) gives up what is on the keyboard anyway: the skips, the length and the speed buttons.
 

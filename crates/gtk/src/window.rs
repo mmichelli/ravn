@@ -35,8 +35,8 @@ pub struct Win {
     open: RefCell<Option<Open>>, player: Option<Player>, engine: RefCell<Option<Child>>, run: Cell<u32>,
     /// Set while the screen is being changed to what the document says.
     applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
-    /// The sound as waves, the strip close by, and who reads the outline.
-    sound: Rc<Sound>, near: gtk::Revealer, outline: RefCell<Option<Child>>, reading: Cell<u32>,
+    /// The sound as waves, the strip they are drawn on, and who reads the outline.
+    sound: Rc<Sound>, strip: std::cell::OnceCell<Strip>, outline: RefCell<Option<Child>>, reading: Cell<u32>,
     /// The models Elg has have been looked at.
     taken: Cell<bool>,
     /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
@@ -86,7 +86,7 @@ impl Win {
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
-                sound: Rc::default(), near: gtk::Revealer::new(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
+                sound: Rc::default(), strip: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
             w.build();
             w
         }).started()
@@ -145,10 +145,13 @@ impl Win {
         bar.append(&self.time);
         self.place.set_hexpand(true);
         self.place.update_property(&[gtk::accessible::Property::Label(&t("Place in the recording"))]);
-        self.place.add_css_class("over-waves");
-        let whole = gtk::Overlay::builder().child(&Strip::whole(&self.sound)).hexpand(true).valign(gtk::Align::Center).build();
-        whole.add_overlay(&self.place);
-        bar.append(&whole);
+        self.place.add_css_class("whole");
+        let strip = Strip::new(&self.sound, self.with(|w, to: f64| w.go(to)));
+        strip.set_tooltip_text(Some(&t("Click to go there, drag to pull, scroll to see more or less")));
+        strip.set_hexpand(true);
+        strip.set_valign(gtk::Align::Center);
+        let _ = self.strip.set(strip.clone());
+        bar.append(&strip);
         bar.append(&self.length);
         let faster = gtk::Box::builder().css_classes(["linked"]).build();
         faster.append(&button("list-remove-symbolic", "Slower (Alt+−)", "slower"));
@@ -163,12 +166,7 @@ impl Win {
         self.doubt.set_action_name(Some("win.doubt"));
         line.append(&self.doubt);
         line.append(&gtk::Button::builder().label(t("Checked to here")).tooltip_text(t("Mark the text above the cursor as checked (Ctrl+Enter)")).css_classes(["flat", "caption"]).action_name("win.checked").build());
-        let w = self.weak();
-        let who = move |time| w.upgrade()?.doc(|p| p.doc.turn_at_time(time).and_then(|i| p.doc.turns[i].speaker)).flatten();
-        let strip = Strip::near(&self.sound, who, self.with(|w, to: f64| w.go(to)));
-        strip.set_tooltip_text(Some(&t("Click to go there, drag to pull, scroll to see more or less")));
-        self.near.set_child(Some(&strip));
-        below.append(&self.near);
+        below.append(&self.place);
         below.append(&bar);
         below.append(&line);
         let edit = adw::ToolbarView::builder().content(&over).build();
@@ -929,7 +927,7 @@ impl Win {
         self.show_time();
     }
 
-    fn draw_waves(&self) { if let Some(s) = self.near.child() { s.queue_draw() } if let Some(s) = self.place.parent().and_then(|p| p.first_child()) { s.queue_draw() } }
+    fn draw_waves(&self) { if let Some(s) = self.strip.get() { s.queue_draw() } }
     /// Have the engine say how loud the recording is all the way through, while the user works on.
     fn read_waves(&self, recording: &Path) {
         self.stop_waves();
@@ -943,7 +941,7 @@ impl Win {
         glib::spawn_future_local(async move {
             while let Ok(e) = told.recv().await {
                 let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) else { return };
-                if let Event::Waves { at, letters } = e { w.sound.waves.borrow_mut().add(at, &letters); w.near.set_reveal_child(true); w.draw_waves() }
+                if let Event::Waves { at, letters } = e { w.sound.waves.borrow_mut().add(at, &letters); w.draw_waves() }
             }
             let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) else { return };
             w.stop_waves();

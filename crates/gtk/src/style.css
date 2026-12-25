@@ -5,15 +5,16 @@
 .start-text { font-size: 1.0625rem; }
 .time { font-feature-settings: "tnum"; }
 .quiet { opacity: 0.7; }
-.bar-below { padding: 8px 12px; }
+.bar-below { padding: 4px 12px 8px; }
 .drop-here { border: 2px dashed alpha(currentColor, 0.25); border-radius: 18px; padding: 36px 44px; }
 .drop-here:drop(active) { border-color: var(--accent-color); background: alpha(var(--accent-color), 0.08); box-shadow: none; }
 .recent row { padding: 6px 4px; }
 .follow { margin-bottom: 14px; }
 .at-match text selection { background: none; color: inherit; }
 .waves { color: @accent_color; }
-.over-waves { padding: 0; min-height: 32px; }
-.over-waves > trough { background: none; min-height: 32px; margin: 0; }
-.over-waves > trough > highlight { background: none; }
-.over-waves > trough > slider { min-width: 3px; min-height: 32px; margin: 0; border-radius: 2px; background: currentColor; box-shadow: none; }
 .over-player toast { margin-bottom: 150px; }
+.whole { padding: 0; min-height: 12px; margin-top: -6px; }
+.whole > trough { min-height: 3px; margin: 0; border-radius: 0; }
+.whole > trough > highlight { border-radius: 0; min-height: 3px; }
+.whole > trough > slider { min-width: 12px; min-height: 12px; margin: -5px; background: @accent_color; box-shadow: none; opacity: 0; }
+.whole:hover > trough > slider, .whole:focus-visible > trough > slider { opacity: 1; }

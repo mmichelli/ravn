@@ -135,13 +135,14 @@ fn run(args: &[String]) -> Result<(), Why> {
     let sound = sound::read(Path::new(&args[0]))?;
     took("read");
     say(&Event::Opened { duration: sound.len() as f64 / RATE as f64 });
-    let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
-    took("models open");
     let voices = if count == Some(1) { vec![(0.0, sound.len() as f64 / RATE as f64, 0)] } else {
         let mut last = -1.0;
         speech::voices(models, &sound, count, threads, apart, |done| if done - last >= 0.01 { last = done; say(&Event::Voices { done }) }).ok_or(Why::Models)?
     };
     took("voices told apart");
+    // Not before now: hours of sound and the models for telling voices apart fill the memory as it is.
+    let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
+    took("models open");
     let skip = ((from.max(0.0) * RATE as f64) as usize).min(sound.len());
     let mut turns = Turns { voices, words: Vec::new(), speaker: None, lang: String::new(), out: Vec::new() };
     let hands = (threads / EACH).max(1) as usize;
