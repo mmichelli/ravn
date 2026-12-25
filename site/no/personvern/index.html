@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hva som forlater maskinen når du bruker Ravn</title>
+<meta name="description" content="Opptaket og teksten blir på maskinen din. Ravn går bare på nett for å hente talemodellene, og spør først. Her står det hvor alt ligger, og hvordan du sletter det.">
+<link rel="canonical" href="https://ravn.michelli.no/no/personvern/">
+<link rel="alternate" hreflang="en" href="https://ravn.michelli.no/privacy/">
+<link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/personvern/">
+<link rel="alternate" hreflang="x-default" href="https://ravn.michelli.no/privacy/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ravn">
+<meta property="og:locale" content="nb_NO">
+<meta property="og:title" content="Hva som forlater maskinen når du bruker Ravn">
+<meta property="og:description" content="Opptaket og teksten blir på maskinen din. Ravn går bare på nett for å hente talemodellene, og spør først. Her står det hvor alt ligger, og hvordan du sletter det.">
+<meta property="og:url" content="https://ravn.michelli.no/no/personvern/">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/nb.jpg?v=1">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ravn: rett teksten mens du lytter">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/img/ravn-mark.svg?v=1" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=1">
+<link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v=1">
+</head>
+<body>
+<a class="skip" href="#main">Til innholdet</a>
+<header class="bar">
+  <a class="brand" href="/no/"><img src="/img/ravn-mark.svg?v=1" alt="" width="42" height="42"><span>Ravn</span></a>
+  <nav aria-label="Sider">
+    <a href="/no/veiledning/">Veiledning</a><a href="/no/personvern/" aria-current="page">Personvern</a>
+    <a class="lang-switch" href="/privacy/" hreflang="en" lang="en"><img class="flag" src="/img/flag-gb.svg" alt="" width="22" height="16">English</a>
+    <a class="nav-get" href="/no/last-ned/">Last ned</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="page-head"><div><h1>Opptaket blir hos deg</h1><p class="lede">Ravn arbeider på din egen maskin. Det finnes ingen konto, og ingen server som kan ta imot opptaket.</p></div><picture class="scene"><source srcset="/img/scene-private-evening.svg?v=1" media="(prefers-color-scheme: dark)"><img src="/img/scene-private-day.svg?v=1" alt="En ravn på torvtaket til et låst stabbur, med nøkkelen i nebbet. En rev sitter nedenfor og ser opp." width="1200" height="896"></picture></section>
+<section class="split">
+  <h2>Hva som forlater maskinen</h2>
+  <ul class="rows"><li><h3>Opptaket</h3><p>Sendes aldri. Ravn bare leser det og endrer det aldri.</p></li><li><h3>Teksten og navnene</h3><p>Sendes aldri.</p></li><li><h3>Det eneste den henter</h3><p>Talemodellene hentes fra GitHub og Hugging Face første gang du bruker et språk. Ravn sier hvor stor nedlastingen er, og venter på svar. Som ved all nedlasting ser de to IP-adressen din. De får ikke vite noe om opptaket.</p></li><li><h3>Rapporter og oppdateringer</h3><p>Ravn sender ingen feilrapporter eller brukstall, og ser ikke etter oppdateringer på egen hånd.</p></li></ul>
+</section>
+<section class="split">
+  <h2>Hvor alt ligger</h2>
+  <ul class="rows"><li><h3>Ved siden av opptaket</h3><p>Utskriften, som en fil som slutter på <code>.ravn</code>. Det du eksporterer, havner der du velger.</p></li><li><h3>Blant Ravns egne filer</h3><p>Tidligere versjoner av utskriftene, en liste over filene du åpnet sist, og talemodellene. På Linux er det <code>~/.local/share/ravn</code>.</p></li><li><h3>Når prosjektet er slutt</h3><p>Slett opptaket, <code>.ravn</code>-filen, det du har eksportert, og mappen <code>versions</code> blant Ravns egne filer. Husk sikkerhetskopiene.</p></li></ul>
+</section>
+<section class="split">
+  <h2>Lokalt er ikke det samme som godkjent</h2>
+  <div class="prose">
+    <p>At ingenting sendes, svarer på ett spørsmål. Arbeidsgiveren, universitetet eller personvernombudet kan ha flere: om opptaket i det hele tatt får ligge på denne maskinen, om disken er kryptert, og hva de du har tatt opp, har samtykket til.</p>
+    <p>Det kan ikke Ravn svare på for deg. Spør før du begynner.</p>
+  </div>
+</section>
+<section class="split">
+  <h2>Dette nettstedet</h2>
+  <div class="prose"><p>Ingen informasjonskapsler, ingen sporing, og ingenting hentes fra andre steder. Det ligger på GitHub Pages, og GitHub ser IP-adressen til dem som besøker det.</p></div>
+</section>
+<section class="get-it">
+  <h2>Prøv den på opptaket du gruer deg til</h2>
+  <p><a class="button" href="/no/last-ned/">Last ned Ravn</a></p>
+</section>
+</main>
+
+<footer>
+  <p class="motto">Hvert ord, én gang til.</p>
+  <p class="footer-links"><a href="/no/veiledning/">Veiledning</a><a href="/no/personvern/">Personvern</a><a href="/no/last-ned/">Last ned</a><a href="https://github.com/mmichelli/ravn">Kildekode</a><a href="https://elg.michelli.no/no/">Elg, for møter</a></p>
+  <p class="fine">Ravn er gratis og har åpen kildekode, med MIT-lisens. Nettstedet har ingen informasjonskapsler og ingen sporing.</p>
+</footer>
+</body>
+</html>

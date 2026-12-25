@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ravn.michelli.no/sitemap.xml

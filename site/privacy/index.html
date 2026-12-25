@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What leaves your computer when you use Ravn</title>
+<meta name="description" content="The recording and the text stay on your computer. Ravn only goes online to download its speech models, and asks first. Where everything is kept, and how to delete it.">
+<link rel="canonical" href="https://ravn.michelli.no/privacy/">
+<link rel="alternate" hreflang="en" href="https://ravn.michelli.no/privacy/">
+<link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/personvern/">
+<link rel="alternate" hreflang="x-default" href="https://ravn.michelli.no/privacy/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ravn">
+<meta property="og:locale" content="en_GB">
+<meta property="og:title" content="What leaves your computer when you use Ravn">
+<meta property="og:description" content="The recording and the text stay on your computer. Ravn only goes online to download its speech models, and asks first. Where everything is kept, and how to delete it.">
+<meta property="og:url" content="https://ravn.michelli.no/privacy/">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=1">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ravn: correct the text while you listen">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/img/ravn-mark.svg?v=1" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=1">
+<link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v=1">
+</head>
+<body>
+<a class="skip" href="#main">To the text</a>
+<header class="bar">
+  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=1" alt="" width="42" height="42"><span>Ravn</span></a>
+  <nav aria-label="Pages">
+    <a href="/guide/">Guide</a><a href="/privacy/" aria-current="page">Privacy</a>
+    <a class="lang-switch" href="/no/personvern/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
+    <a class="nav-get" href="/download/">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="page-head"><div><h1>The recording stays with you</h1><p class="lede">Ravn works on your own computer. There is no account and no server that could receive your recording.</p></div><picture class="scene"><source srcset="/img/scene-private-evening.svg?v=1" media="(prefers-color-scheme: dark)"><img src="/img/scene-private-day.svg?v=1" alt="A raven on the turf roof of a locked storehouse, with the key in its beak. A fox sits below and looks up." width="1200" height="896"></picture></section>
+<section class="split">
+  <h2>What leaves the computer</h2>
+  <ul class="rows"><li><h3>The recording</h3><p>Never sent. Ravn only reads it, and never changes it.</p></li><li><h3>The text and the names</h3><p>Never sent.</p></li><li><h3>The one thing it fetches</h3><p>The speech models come from GitHub and Hugging Face the first time you use a language. Ravn says how large the download is and waits for your answer. As with any download, those two see your IP address. They see nothing about the recording.</p></li><li><h3>Reports and updates</h3><p>Ravn sends no crash reports or usage figures, and does not look for updates by itself.</p></li></ul>
+</section>
+<section class="split">
+  <h2>Where everything is</h2>
+  <ul class="rows"><li><h3>Beside the recording</h3><p>The transcript, as a file that ends in <code>.ravn</code>. What you export goes where you choose.</p></li><li><h3>Among Ravn's own files</h3><p>Earlier versions of your transcripts, a list of the files you opened last, and the speech models. On Linux that is <code>~/.local/share/ravn</code>.</p></li><li><h3>When the project ends</h3><p>Delete the recording, the <code>.ravn</code> file, what you exported, and the folder <code>versions</code> among Ravn's own files. Remember your backups.</p></li></ul>
+</section>
+<section class="split">
+  <h2>Local is not the same as approved</h2>
+  <div class="prose">
+    <p>That nothing is sent answers one question. Your employer, university or ethics board may have others: whether the recording may be on this computer at all, whether the disk is encrypted, and what the people you recorded have agreed to.</p>
+    <p>Ravn cannot answer those for you. Ask before you start.</p>
+  </div>
+</section>
+<section class="split">
+  <h2>This website</h2>
+  <div class="prose"><p>No cookies, no tracking, and nothing fetched from anywhere else. It is hosted on GitHub Pages, and GitHub sees the IP address of those who visit.</p></div>
+</section>
+<section class="get-it">
+  <h2>Try it on the recording you are dreading</h2>
+  <p><a class="button" href="/download/">Download Ravn</a></p>
+</section>
+</main>
+
+<footer>
+  <p class="motto">Every word, once more.</p>
+  <p class="footer-links"><a href="/guide/">Guide</a><a href="/privacy/">Privacy</a><a href="/download/">Download</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></p>
+  <p class="fine">Ravn is free and open source, under the MIT licence. This site has no cookies and no tracking.</p>
+</footer>
+</body>
+</html>
