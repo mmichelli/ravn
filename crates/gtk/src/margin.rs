@@ -33,6 +33,8 @@ mod imp {
             let (mut line, _) = view.line_at_y(seen.y());
             loop {
                 let (top, tall) = view.line_yrange(&line);
+                // Not measured yet, so that all that follows seems to be in sight.  The margin is drawn again when it is.
+                if tall == 0 { break }
                 let (_, y) = view.buffer_to_window_coords(gtk::TextWindowType::Left, 0, top);
                 if y > height { break }
                 if let Some(b) = beside(line.line() as usize) {

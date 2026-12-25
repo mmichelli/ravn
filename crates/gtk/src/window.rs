@@ -352,6 +352,8 @@ impl Win {
         let font = match d.font { Font::Plain => "", Font::Serif => "font-family: Georgia, 'Noto Serif', 'DejaVu Serif', serif;", Font::Typewriter => "font-family: monospace;" };
         // GTK counts the distance from the font's own, which is about 1.17.
         self.dress.load_from_string(&format!("#{} {{ {font} font-size: {}rem; line-height: {}; }}", self.view.widget_name(), d.size as f64 / 16.0, d.apart as f64 / 117.0));
+        // Asking for the colour has the view take its new style now, and not at the next frame.
+        self.view.color();
         self.sized.set_label(&d.size.to_string());
         self.fonts[d.font as usize].set_active(true);
         if let Some(i) = Dress::APART.iter().position(|a| *a == d.apart) { self.aparts[i].set_active(true) }
@@ -1342,11 +1344,12 @@ impl Win {
         open.saver.versions = Some(data().join("versions"));
         *self.open.borrow_mut() = Some(open);
         if path.exists() { Settings::opened(&path) }
+        // Before the text is there: ten hours of it are slow to lay out twice.
+        self.wear();
         self.applying.set(true);
         self.view.buffer().set_text(&text);
         self.applying.set(false);
         self.mark(0, usize::MAX, true);
-        self.wear();
         self.show_length(duration);
         self.stack.set_visible_child_name("edit");
         self.toasts.add_css_class("over-player");
