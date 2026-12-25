@@ -1,0 +1,17 @@
+<!-- Has the compiler read the window on a computer that has no Windows: WinUI's own types are there, but not its
+     XAML compiler, so what App.xaml becomes is written in Stubs.cs.  It makes nothing that runs.
+     cd apps/windows/check/types, then dotnet build -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>Ravn</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Stubs.cs;../../*.cs" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" ExcludeAssets="build;buildTransitive;analyzers" />
+  </ItemGroup>
+</Project>

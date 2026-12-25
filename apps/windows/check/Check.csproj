@@ -1,0 +1,13 @@
+<!-- The part of the app with no window in it, tried against the real core on any system:
+     cd apps/windows/check, then dotnet run ../../../target/debug/ravn-service -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="Check.cs;../Service.cs;../Sheet.cs" /></ItemGroup>
+</Project>

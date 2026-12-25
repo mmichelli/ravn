@@ -1,0 +1,142 @@
+// Between the text on screen and the core: how the two are kept the same is told in Sheet.cs.
+using System.Text.Json.Nodes;
+
+namespace Ravn;
+
+public sealed partial class MainWindow
+{
+    private Service? service;
+    private readonly Sheet sheet = new();
+    private JsonNode? state;
+    private readonly HashSet<int> edits = new();     // edits within a line, on their way
+    private int waited;                              // the request the sheet waits for
+    private readonly Queue<Action> next = new();     // what is to be asked when that has been answered
+    /// An input method is in the middle of a word: nothing is read from the box, and nothing put in it, until the word is there.
+    private bool composing;
+    private readonly List<JsonNode> held = new();
+    private bool IsOpen => state is not null;
+
+    private static string Exe => Environment.GetEnvironmentVariable("RAVN_SERVICE") ?? Path.Combine(AppContext.BaseDirectory, "ravn-service.exe");
+
+    /// Start a core, and say who asks.
+    private bool Start(Action<JsonNode> hello)
+    {
+        try
+        {
+            Service? mine = null;
+            // What one that has stopped still says is not for the one after it.
+            void Mine(Action what) => DispatcherQueue.TryEnqueue(() => { if (mine is null || mine == service) try { what(); } catch (Exception e) { App.Note(e); } });
+            service = mine = new Service(Exe, Mine, Take, Gone);
+        }
+        catch (Exception e) { App.Note(e); service = null; return false; }
+        var with = new JsonObject { ["data_dir"] = App.Data, ["system"] = System.Globalization.CultureInfo.CurrentUICulture.Name };
+        foreach (var (name, variable) in new[] { ("engine", "RAVN_ENGINE"), ("models", "RAVN_MODELS") }) if (Environment.GetEnvironmentVariable(variable) is { } set) with[name] = set;
+        service.Ask("hello", with, hello);
+        return true;
+    }
+
+    /// Something the core says.  Everything is done in the order it is said.
+    private void Take(JsonNode said)
+    {
+        if (composing) { held.Add(said); return; }
+        var id = said["id"]?.GetValue<int>() ?? 0;
+        var change = said["change"] is { } c ? new Edit(c["at"]!.GetValue<int>(), c["removed"]!.GetValue<int>(), c["text"]!.GetValue<string>(), c["cursor"]?.GetValue<int>()) : null;
+        if (said["rows"] is { } r)
+        {
+            pane.Rows.RemoveRange(r["from"]!.GetValue<int>(), r["removed"]!.GetValue<int>());
+            pane.Rows.InsertRange(r["from"]!.GetValue<int>(), r["rows"]!.AsArray().Select(ARow));
+        }
+        if (said["opened"] is { } opened) sheet.Open(opened["text"]!.GetValue<string>());
+        if (edits.Remove(id))
+        {
+            sheet.Done(change);
+            if (!sheet.Agrees) { sheet.Wait(-1); Answered(null); }
+        }
+        else if (id != 0 && id == waited) { waited = 0; Answered(change); }
+        else if (change is not null) { var now = pane.Read(); Show(now, sheet.Heard(change, now)); }
+        if (sheet.Settled) pane.Has(sheet.Shown);
+        if (said["rows"] is not null || change is not null) pane.Draw();
+        if (said["state"] is { } s) { state = s.DeepClone(); ShowState(); }
+        if (said["toast"]?.GetValue<string>() is { } toast) Toast(toast);
+        if (said["ok"]?.GetValue<bool>() == false && said["error"]?.GetValue<string>() is { } why && id != closingId) Toast(why);
+        service?.Answered(said);
+        if (said["download"]?["size"]?.GetValue<string>() is { } size) _ = AskDownload(size);
+        Look();
+        while (next.Count > 0 && !sheet.Waiting) next.Dequeue()();
+    }
+
+    private static Row ARow(JsonNode? r) => new(r!["name"]!.GetValue<string>(), r["who"]?.GetValue<int>(), r["time"]!.GetValue<string>(), r["start"]!.GetValue<double>(), r["checked"]!.GetValue<bool>(),
+        r["doubts"]!.AsArray().Select(d => (d![0]!.GetValue<int>(), d[1]!.GetValue<int>())).ToArray());
+
+    private void Answered(Edit? change)
+    {
+        var now = pane.Read();
+        var (text, cursor) = sheet.Answered(change, now, pane.Cursor);
+        Show(now, text);
+        if (cursor is { } at && (pane.Selected != (at, at) || now != text)) pane.Select(Math.Min(at, text.Length));
+    }
+
+    private void Show(string now, string text)
+    {
+        if (Sheet.Difference(now, text, text.Length) is { } edit) pane.Put(edit);
+        pane.Has(text);
+    }
+
+    /// Send what has been typed since the box was last looked at.
+    private void Look()
+    {
+        if (!IsOpen || composing) return;
+        var now = pane.Read();
+        if (sheet.Typed(now, pane.Cursor) is not { } edit) return;
+        pane.Has(now);
+        pane.Say(null, false);
+        StopFollowing();
+        var id = Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text });
+        if (sheet.Waiting) waited = id; else edits.Add(id);
+        if (finding.Visibility == Microsoft.UI.Xaml.Visibility.Visible) FindSoon();
+    }
+
+    private int Ask(string cmd, JsonObject? with = null, Action<JsonNode>? then = null) => service?.Ask(cmd, with, then) ?? 0;
+
+    /// Ask about places in the text, once the core has the text they are in.  `with` is called then.
+    private void At(string cmd, Func<JsonObject> with, Action<JsonNode>? then = null)
+    {
+        Look();
+        if (sheet.Waiting) next.Enqueue(() => At(cmd, with, then)); else Ask(cmd, with(), then);
+    }
+
+    /// Ask for something that may change any part of the text.
+    private void Change(string cmd, Func<JsonObject>? with = null, Action<JsonNode>? then = null)
+    {
+        Look();
+        if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with, then)); return; }
+        sheet.Wait(pane.Cursor);
+        waited = Ask(cmd, with?.Invoke(), then);
+    }
+
+    private void Composing(bool now)
+    {
+        composing = now;
+        if (now) return;
+        Look();
+        while (held.Count > 0 && !composing) { var first = held[0]; held.RemoveAt(0); Take(first); }
+    }
+
+    private DateTime stopped;
+    /// The core has stopped by itself.  What it had not saved is still on screen: a new one opens the file, and is
+    /// told of the difference as if it had just been typed.
+    private void Gone()
+    {
+        service?.Close();
+        var path = state?["path"]?.GetValue<string>();
+        var again = DateTime.UtcNow - stopped > TimeSpan.FromSeconds(20);
+        stopped = DateTime.UtcNow;
+        void Lost() { service = null; Banner(T("Part of Ravn has stopped, so nothing more is saved. Copy what you typed last to another program, then open Ravn again."), null); }
+        if (!again) { Lost(); return; }
+        if (!Start(_ => { if (path is not null) Ask("open", new JsonObject { ["path"] = path }, said => { if (said["opened"] is null) Lost(); }); })) { Lost(); return; }
+        edits.Clear(); held.Clear(); pane.Rows.Clear();
+        (waited, closingId, asked, lookingFor) = (0, 0, false, false);
+        // Until the file is open again nothing is sent, and what is asked for waits.
+        sheet.Wait(-1);
+    }
+}
