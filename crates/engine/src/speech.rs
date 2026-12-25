@@ -17,6 +17,16 @@ fn file(dir: &Path, name: &str) -> Option<String> { Some(dir.join(name)).filter(
 /// A stretch with somebody speaking in it, in samples.
 pub type Piece = std::ops::Range<usize>;
 
+/// A hiss nobody would hear, the same every time, for the model that finds speech; only that model gets it.  An MP3
+/// has nothing at all where its maker thought nobody listens, and there the model took talk for silence: of 599 words
+/// in four minutes 468 were written, and with this 597.  Three times as loud it fills the pauses in a phone call, and
+/// the stretches become too long for NB-Whisper.
+const HISS: f32 = 3e-4;
+fn hiss() -> impl FnMut() -> f32 {
+    let mut n = 1u32;
+    move || { n ^= n << 13; n ^= n >> 17; n ^= n << 5; (n as f32 / u32::MAX as f32 * 2.0 - 1.0) * HISS }
+}
+
 /// The stretches of speech in `sound`, none longer than 20 seconds.
 pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Option<()> {
     let config = VadModelConfig {
@@ -32,7 +42,13 @@ pub fn pieces(models: &Path, sound: &[f32], mut each: impl FnMut(Piece)) -> Opti
         vad.pop();
         each(piece);
     };
-    for window in sound.chunks_exact(512) { vad.accept_waveform(window); drain(&vad) }
+    let mut hiss = hiss();
+    let mut heard = [0.0; 512];
+    for window in sound.chunks_exact(512) {
+        for (h, s) in heard.iter_mut().zip(window) { *h = s + hiss() }
+        vad.accept_waveform(&heard);
+        drain(&vad)
+    }
     vad.flush();
     drain(&vad);
     Some(())
@@ -239,5 +255,13 @@ mod tests {
         let w = words(&t(&["x"]), &[], &[], &[], "to ord", 6.0);
         assert_eq!(w.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), ["to", "ord"]);
         assert!(w[0].2 <= w[1].1 && (w[1].2 - 6.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_hiss_is_faint_and_leans_neither_way() {
+        let mut hiss = hiss();
+        let some: Vec<f32> = (0..100_000).map(|_| hiss()).collect();
+        assert!(some.iter().all(|h| h.abs() <= HISS) && some.iter().any(|h| h.abs() > 0.9 * HISS));
+        assert!((some.iter().sum::<f32>() / some.len() as f32).abs() < 1e-5);
     }
 }
