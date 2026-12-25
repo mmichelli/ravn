@@ -42,7 +42,7 @@
 //!   subtitle time    → "subtitle": {"lines" (with <b>, <i>, <u>, &lt; &gt; &amp;), "spot", "until"}|null: what is on the picture then
 //!   put      from, to, spot    → where the subtitles of these turns stand on the picture, as numbers on a keypad: 7 above to the left, 0 or 2 the usual place
 //!   dress    dress: {"font","size","apart"}                    → how the whole text is set; "size" in pixels, "apart" in hundredths of it (125, 145, 175)
-//!   actions  text, mac?, names? {id: "…"|null}                → "actions": [{"id","name","key"}…] for what was typed, best first; names: what an action
+//!   actions  text, mac?, all? (also what needs an open transcript, when none is), names? {id: "…"|null}                → "actions": [{"id","name","key"}…] for what was typed, best first; names: what an action
 //!              is called now ("speaker-1": "Give this to Kari"), or null when it cannot be done now (give null for the speakers there are not)
 //!   keymap   mac?, on? (make the file if there is none)       → "keys": [["ctrl+k ctrl+t","timing"]…], "shown": {id: "Ctrl T"}, "path" of the file to
 //!              open for changing them.  Ask again when the file changes
@@ -78,7 +78,7 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, spot: u8, subtitles: Option<bool>, names: std::collections::HashMap<String, Option<String>>, mac: bool,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, spot: u8, subtitles: Option<bool>, names: std::collections::HashMap<String, Option<String>>, mac: bool, all: bool,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
@@ -197,7 +197,6 @@ impl App {
         if listening && !self.note.is_empty() { note.push(self.note.clone()) }
         else if listening && p.duration > 0.0 { note.push(fill("Transcribing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
         if p.checked > 0.0 && !p.untimed { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
-        if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
         let there = self.there;
         let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null, "does": null }) }
             else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…"), "does": "recording" }) }
@@ -315,7 +314,7 @@ impl App {
             // The app says which cannot be done now (null), and what others are called now.
             "actions" => {
                 let map = Keymap::load(&self.data.join(keys::FILE), r.mac).0;
-                let found = keys::find(&r.text, &|a| match r.names.get(a.id) { Some(n) => n.clone(), None if a.open && self.open.is_none() => None, None => Some(t(a.title)) });
+                let found = keys::find(&r.text, &|a| match r.names.get(a.id) { Some(n) => n.clone(), None if a.open && self.open.is_none() && !r.all => None, None => Some(t(a.title)) });
                 out.insert("actions".into(), found.into_iter().map(|(a, name)| json!({ "id": a.id, "name": name, "key": map.shown(a.id) })).collect());
                 return Ok(());
             }
@@ -891,6 +890,7 @@ mod tests {
         let mut w = Window::new(dir.path());
         let ids = |v: &Value| v["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert!(!ids(&w.ask(json!({ "cmd": "actions" }))).contains(&"bold".into()), "nothing is open to be bold");
+        assert!(ids(&w.ask(json!({ "cmd": "actions", "all": true }))).contains(&"bold".into()), "the list of keys has them all");
         w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));
         // "på" comes after the bird, which is two.
         w.ask(json!({ "cmd": "style", "from": 7, "to": 9, "text": "bold" }));

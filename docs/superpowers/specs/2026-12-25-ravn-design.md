@@ -93,15 +93,15 @@ picture is not decoded at all, so that an old machine loses nothing by it. When 
 ### Timing
 
 For a text whose times do not match: subtitles made for another cut, the sound from a recorder and the picture from a camera.
-A bar over the text (Ctrl+T), not a dialog, because one must play and click while it is open.
+A card above the bar (Ctrl+T), not a dialog, because one must play and click while it is open.
 
 - **Move** the times by 0.1 or 1 second, earlier or later: all of them, or the turns selected. Turns selected stop at their neighbours.
-- **"It is said now."** Stop where a word is heard, click the word, press the button. The first such point moves everything. One more, at
+- **Sync.** Stop where a word is heard, click the word, press the button. The first such point moves everything. One more, at
   least a minute away, holds the first where it is and stretches what lies between and beyond: that is what drift needs. A new point near
   an old one takes its place. Two points that would change the speed by more than a quarter are refused. The points are kept in the file.
-- **Find them in the recording**: Ravn listens and gives each word its time, as for a text without times. Also right when something is cut out in the middle.
-- While the bar is open a click does not move the recording, and stopping does not step back: "now" must stay now.
-- **Another recording** can be chosen for the text; then the bar opens by itself.
+- **Auto-sync**: Ravn listens and gives each word its time, as for a text without times. Also right when something is cut out in the middle.
+- While the card is open a click does not move the recording, and stopping does not step back: "now" must stay now.
+- **Another recording** can be chosen for the text; then the card opens by itself.
 
 It changes no letter. It can be undone like anything else; pressing the same button again and again is one step. How far it is checked
 follows the turns and not the clock. What falls before the start of the recording keeps its place in the text, reads 0:00, and is left out of
@@ -123,7 +123,7 @@ shows or hides it.
 - **A turn, or what is selected**: bold, italic, underlined, or marked in one of three colours (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H). Without a
   selection it is the word at the cursor (three clicks select a turn). The same again takes it away. It is a change like any other: undone with Ctrl+Z, kept in the file, and it stays
   on its letters when the text around it is edited, split or joined. What replaces styled letters in one go is styled as they were.
-- **The whole transcript**: the font (plain, with serifs, or typewriter), the size (Ctrl++, Ctrl+−, Ctrl+0) and how far apart the lines are.
+- **The whole transcript**: the font (Sans, Serif or Mono), the size (Ctrl++, Ctrl+−, Ctrl+0) and how far apart the lines are.
   Kept with the transcript, and the next new one begins like the last.
 - **Exports**: Word, NVivo and MAXQDA files get the styles, and the Word file the font, size and spacing. Markdown gets `**`, `*`, `<u>` and `==`.
   Subtitles get bold, italic and underline, which players know, and no colours. Plain text gets none.

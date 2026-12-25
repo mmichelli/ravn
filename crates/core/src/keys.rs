@@ -82,6 +82,24 @@ pub const ACTIONS: &[Action] = &[
     app("close", "Close the window", &["mod+w"]),
 ];
 
+/// Where a Mac has another use for the key: Cmd+Space and Cmd+H are the system's, and Option with the arrows moves by word in every text.
+const ON_A_MAC: &[(&str, &[&str])] = &[
+    ("play", &["alt+cmd+p"]),
+    ("back", &["alt+cmd+left"]),
+    ("on", &["alt+cmd+right"]),
+    ("replace", &["alt+cmd+f"]),
+    ("subtitle-up", &["alt+shift+cmd+up"]),
+    ("subtitle-down", &["alt+shift+cmd+down"]),
+    ("subtitle-left", &["alt+shift+cmd+left"]),
+    ("subtitle-right", &["alt+shift+cmd+right"]),
+];
+
+impl Action {
+    fn own_keys(&self, mac: bool) -> &'static [&'static str] {
+        ON_A_MAC.iter().find(|(id, _)| mac && *id == self.id).map_or(self.keys, |(_, keys)| keys)
+    }
+}
+
 /// The speaker, from 0, an action gives the text to.
 pub fn speaker(id: &str) -> Option<usize> { id.strip_prefix("speaker-")?.parse::<usize>().ok()?.checked_sub(1) }
 
@@ -190,7 +208,7 @@ impl Keymap {
     /// The app's own keys, changed by the user's file.  Also what was wrong in the file, to be shown.
     pub fn read(text: &str, mac: bool) -> (Keymap, Vec<String>) {
         // The one shown is the last: an action's first key is the one to tell about.
-        let own = ACTIONS.iter().flat_map(|a| a.keys.iter().rev().filter_map(move |k| Some(Binding { keys: vec![Key::parse(k, mac)?], id: a.id })));
+        let own = ACTIONS.iter().flat_map(|a| a.own_keys(mac).iter().rev().filter_map(move |k| Some(Binding { keys: vec![Key::parse(k, mac)?], id: a.id })));
         let mut map = Keymap { bindings: own.collect(), mac, first: None };
         let mut wrong = vec![];
         let plain = without_comments(text);
@@ -291,11 +309,21 @@ mod tests {
 
     #[test]
     fn every_action_has_a_name_of_its_own_and_no_two_have_the_same_key() {
-        let (mut ids, mut keys) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-        for a in ACTIONS {
-            assert!(ids.insert(a.id), "{}", a.id);
-            for k in a.keys { assert!(keys.insert(Key::parse(k, false).unwrap_or_else(|| panic!("{k}")).to_string()), "{k}"); }
+        for mac in [false, true] {
+            let (mut ids, mut keys) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+            for a in ACTIONS {
+                assert!(ids.insert(a.id), "{}", a.id);
+                for k in a.own_keys(mac) { assert!(keys.insert(Key::parse(k, mac).unwrap_or_else(|| panic!("{k}")).to_string()), "{k}"); }
+            }
+            assert!(ON_A_MAC.iter().all(|(id, _)| ids.contains(id)));
         }
+    }
+
+    #[test]
+    fn on_a_mac_the_systems_own_keys_are_left_alone() {
+        let mut m = Keymap::read("", true).0;
+        for taken in ["cmd+space", "cmd+h", "alt+left", "alt+right", "alt+shift+left", "alt+shift+right"] { assert_eq!(m.press(&key(taken)), Press::Nothing, "{taken}"); }
+        assert_eq!((m.press(&key("alt+cmd+left")), m.press(&key("alt+cmd+p"))), (Press::Run("back"), Press::Run("play")));
     }
 
     #[test]

@@ -49,7 +49,7 @@ text the computer is set to.
 | Size | For |
 |---|---|
 | 14 | times, names, notes, tips |
-| 17 | the transcript, 1.45 apart, in a column of at most 740. The user can have it from 12 to 32, 1.25, 1.45 or 1.75 apart, and with serifs or as on a typewriter |
+| 17 | the transcript, 1.45 apart, in a column of at most 740. The user can have it from 12 to 32, 1.25, 1.45 or 1.75 apart, and in Serif or Mono |
 | 20 | headings in dialogs |
 | 29 | the start page's title |
 

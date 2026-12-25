@@ -185,8 +185,7 @@ enum Card { case timing, dress, picked }
 
     /// What Ravn is doing, or how far the text is checked.  The doubtful words are counted beside Find.
     private var doing: String {
-        guard let state else { return "" }
-        return state.note.components(separatedBy: "  ·  ").filter { $0 != fill("{n} doubtful words", ["n": String(state.doubtful)]) }.joined(separator: "  ·  ")
+        state?.note ?? ""
     }
 
     private func died() {

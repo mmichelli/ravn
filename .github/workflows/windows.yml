@@ -81,7 +81,7 @@ jobs:
           $p = Open "C:\talk\notes.txt"; Shot "import"; Keys "^{END}", " Very."; Start-Sleep 3; Fine $p "import"; Shut $p
           if ((Turns "notes")[-1] -ne "It was cold. Very.") { throw "the import is not as typed: $(Turns "notes")" }
           if ((Get-Content -Raw "C:\talk\notes.txt") -match "Very") { throw "the imported file was changed" }
-          foreach ($show in "find", "who", "export", "keys", "settings") { $p = Open "C:\talk\talk.ravn" $show; Shot $show; Stop-Process -Id $p.Id; Start-Sleep 1 }
+          foreach ($show in "find", "who", "export", "keys", "settings", "palette", "timing", "style") { $p = Open "C:\talk\talk.ravn" $show; Shot $show; Stop-Process -Id $p.Id; Start-Sleep 1 }
 
           # Ten hours, on two cores.  What the design promises (a letter within 50 ms, opened in 2 s, under 500 MB) is printed;
           # only far worse is a failure, as this computer has no graphics card.

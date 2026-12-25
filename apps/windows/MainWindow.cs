@@ -455,10 +455,7 @@ public sealed partial class MainWindow : Window
         title.Text = state["title"]!.GetValue<string>();
         Title = $"{title.Text} – Ravn";
         ShowDoubts();
-        // The doubtful words have a button of their own.
         var say = state["note"]!.GetValue<string>();
-        var doubts = T("{n} doubtful words", ("n", state["doubtful"]!.GetValue<int>()));
-        if (say.EndsWith(doubts, StringComparison.Ordinal)) say = say[..^doubts.Length].TrimEnd(' ', '·');
         (note.Text, note.Visibility) = (say, say.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
         ShowPins();
         ShowDress(state["dress"]);

@@ -204,7 +204,7 @@ public sealed partial class MainWindow
     private Task Keys()
     {
         var shown = new TaskCompletionSource();
-        Ask("actions", null, async said =>
+        Ask("actions", new JsonObject { ["all"] = true }, async said =>
         {
             var play = string.Join(", ", new[] { T("Tab"), KeyOf("play") }.Where(k => k.Length > 0));
             var rows = new List<(string What, string Key)> { (T("Play and stop"), play) };
