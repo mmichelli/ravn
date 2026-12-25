@@ -67,18 +67,18 @@
 //!   restore  path                                             → "path": a copy beside the transcript, to open in another window
 //!   press    key ("ctrl+w", "shift+n", "[", as in the keymap: what the key says, with what is held), typed (the letter it writes, or ""), from, to
 //!              (the other end of what is selected, and the cursor: the same when nothing is)
-//!              → "taken": false: it is not Vim's, do with it what is otherwise done; or true, and "do".  Only with Vim's keys, and only while the
+//!              → "taken": false: do with it what is otherwise done; or true, and "do".  Only with Vim's keys and Emacs', and only while the
 //!              text has the focus.  While "block" or "waits" was last true ask for every key but those that only hold; else for Escape and those with
-//!              Ctrl.  Keep the keys that come before the answer, and ask for them after it, in order
+//!              Ctrl.  With Emacs' keys ask while "mark" was last true, for every key that is not in the middle of two in a row.  Keep the keys that come before the answer, and ask for them after it, in order
 //!   run      text (a command in "keys" that "actions" does not have, as "word-back"), from, to → "do".  Only while the text has the focus; elsewhere
 //!              the key does what it does in a field, and "cancel" closes the find bar
 //!   paste    text (what is on the clipboard) or kept: true when that is what "copy" last put there, on, count (both as they came), from, to → "do"
 //!   rest     from, to          → "cursor": n | null, where it belongs instead.  Ask when all of a "do" is done, and when the selection has come to rest otherwise
 //!   go       to (the cursor), on (forward, not back)            → "cursor": n | null, where one was before a jump
-//!              All five say "block" (the cursor covers a letter, as in Vim outside insert) and "waits" (for another key).  "do" is a list, to be done in order:
+//!              All five say "block" (the cursor covers a letter, as in Vim outside insert), "waits" (for another key) and "mark" (Emacs' is set).  "do" is a list, to be done in order:
 //!              ["select",from,to]   ["change",{as "change" above}]   ["copy",text]   ["paste",on,count]: ask "paste"   ["run",id]: an action
 //!              ["rows",n,select]: n rows down on the screen, or up; with "block" not at all when there is none that way
-//!              ["halves",n,select]: the same with halves of what is in sight   ["find",text,on]: find it, and go to the next or the one before   ["middle"]
+//!              ["halves",n,select]: the same with halves of what is in sight   ["find",text,on]: find it as a whole word, and go to the next or the one before   ["middle"]
 //!   settings keys? ("vscode", "vim", "emacs": ask for the keymap again then),
 //!            speed?, computer_colours?, step_back?, click_goes?, video?, subtitles?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
@@ -120,7 +120,7 @@ struct App {
     /// Asked to close: answered when all is saved.
     closing: Option<u64>,
     /// Editing with the keys, where the cursor last came to rest, and how many steps there were when something to paste was asked for.
-    hands: Hands, keymap: Keymap, stood: usize, pasting: Option<usize>,
+    hands: Hands, keymap: Keymap, stood: usize, pasting: Vec<usize>,
 }
 
 /// UTF-16 units in the first `chars` characters, and the other way.
@@ -137,7 +137,7 @@ type Out = Map<String, Value>;
 
 impl App {
     fn new(tx: mpsc::Sender<Msg>) -> App {
-        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), there: false, ticks: 0, closing: None, hands: Hands::default(), keymap: Keymap::default(), stood: 0, pasting: None }
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), there: false, ticks: 0, closing: None, hands: Hands::default(), keymap: Keymap::default(), stood: 0, pasting: Vec::new() }
     }
 
     // ---- places ----
@@ -180,8 +180,11 @@ impl App {
         let c = self.open.as_mut().and_then(|o| f(&mut o.project))?;
         let removed = before.map_or(0, |t| units_between(&t, c.at, c.at + c.removed));
         if let Some(o) = &mut self.open { o.saver.changed() }
-        self.hands.changed(&c);
-        self.stood = c.cursor;
+        // What is heard, and how something looks, leaves the cursor and what the keys remember alone.
+        if cursor {
+            self.hands.changed(&c);
+            self.stood = c.cursor;
+        }
         let to = if cursor { Some(self.out(c.cursor)) } else { None };
         Some(json!({ "at": self.out(c.at), "removed": removed, "text": c.inserted, "cursor": to }))
     }
@@ -192,9 +195,11 @@ impl App {
         Some(change)
     }
 
-    /// Do what the keys mean, as far as it is done here, and tell the app the rest.  What is changed since `since`, or since now, is one step to undo.
-    fn perform(&mut self, all: Vec<Do>, since: Option<usize>, out: &mut Out) {
-        let steps = since.or(self.open.as_ref().map(|o| o.project.doc.steps())).unwrap_or(0);
+    /// Do what the keys mean, as far as it is done here, and tell the app the rest.  What has changed after each of these numbers of steps, or
+    /// from now on, is one step to undo.
+    fn perform(&mut self, all: Vec<Do>, runs: Vec<usize>, out: &mut Out) {
+        let now = self.open.as_mut().map_or(0, |o| o.project.doc.begin());
+        let runs = if runs.is_empty() { vec![now] } else { runs };
         let mut list: Vec<Value> = Vec::new();
         for d in all {
             let told = match d {
@@ -204,7 +209,7 @@ impl App {
                 Do::Run(id) => Some(json!(["run", id])),
                 Do::Select(a, z) => Some(json!(["select", self.out(a), self.out(z)])),
                 Do::Copy(text) => Some(json!(["copy", text])),
-                Do::Paste(after, n) => { self.pasting = Some(steps); Some(json!(["paste", after, n])) }
+                Do::Paste(after, n) => { self.pasting.clone_from(&runs); Some(json!(["paste", after, n])) }
                 Do::Rows(n, on) => Some(json!(["rows", n, on])),
                 Do::Halves(n, on) => Some(json!(["halves", n, on])),
                 Do::Find(text, on) => Some(json!(["find", text, on])),
@@ -213,7 +218,7 @@ impl App {
             list.extend(told);
         }
         let changed = list.iter().any(|d| d[0] == "change");
-        if let Some(o) = self.open.as_mut().filter(|o| o.project.doc.steps() > steps) { o.project.doc.one_step_since(steps) }
+        if let Some(o) = self.open.as_mut() { o.project.doc.one_step_since(&runs) }
         out.insert("do".into(), json!(list));
         if changed { self.show(out) }
     }
@@ -225,16 +230,15 @@ impl App {
             "press" => {
                 let key = Key::parse(&r.key, r.mac);
                 let theirs = key.as_ref().is_none_or(|k| !self.hands.waits() && self.keymap.theirs(k));
-                let since = self.hands.steps_before();
                 let does = key.filter(|_| !theirs).and_then(|k| self.hands.press(doc, &k, r.typed.chars().next(), selected));
                 out.insert("taken".into(), json!(does.is_some()));
-                if let Some(does) = does { let since = since.filter(|_| self.hands.block()); self.perform(does, since, out) }
+                if let Some(does) = does { let runs = self.hands.left(); self.perform(does, runs, out) }
             }
-            "run" => { let does = self.hands.run(doc, &r.text, selected); self.perform(does, None, out) }
+            "run" => { let does = self.hands.run(doc, &r.text, selected); self.perform(does, vec![], out) }
             "paste" => {
                 let does = self.hands.paste(doc, Some(r.text.as_str()).filter(|_| !r.kept), r.on, r.count.max(1), selected);
-                let since = self.pasting.take();
-                self.perform(does, since, out)
+                let runs = std::mem::take(&mut self.pasting);
+                self.perform(does, runs, out)
             }
             rest_or_go => {
                 self.hands.places.went(doc, self.stood, selected.1);
@@ -245,6 +249,7 @@ impl App {
         }
         out.insert("block".into(), json!(self.hands.block()));
         out.insert("waits".into(), json!(self.hands.waits()));
+        out.insert("mark".into(), json!(self.hands.marked()));
         Ok(())
     }
 
@@ -439,7 +444,11 @@ impl App {
         let at = self.inn(r.at);
         let o = self.open.as_ref().expect("looked at above");
         match r.cmd.as_str() {
-            "edit" => { let end = self.inn(r.at + r.removed); self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true); }
+            "edit" => {
+                let end = self.inn(r.at + r.removed);
+                if let Some(o) = &self.open { self.hands.typed(&o.project.doc, at, end - at) }
+                self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true);
+            }
             "style" => {
                 let style = if r.text.is_empty() { None } else { Some(Style::of(&r.text).ok_or_else(|| format!("no style {:?}", r.text))?) };
                 let (from, to) = (self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(r.from as u64) as usize));

@@ -149,12 +149,24 @@ came into Vim by accident). `keymap.json` is on top of whichever is chosen.
 - **The core decides, the window does.** `hands.rs` gets the key, the text and what is selected, and answers with what to do: select this,
   replace that, run a command. So the three apps have the same Vim, and it is tested without a screen.
 - A line in Vim and Emacs is a **turn**, as it is in the file. `gj`, `gk` and the arrows go by the rows on the screen.
-- **A turn deleted whole takes nothing with it**: the next one keeps its speaker and its times. Put back where it was said, with `p` or
-  paste, it has its own speaker and times again; put anywhere else it gets the times between its neighbours, as anything typed does.
+- **What is left of a turn keeps its speaker.** A turn deleted whole takes nothing with it: the next one keeps its speaker and its times, and so it
+  does when what went was empty, or was all of one turn and the beginning of the next. Two turns that both have words left are one, and the first one's.
+- **A turn that is moved keeps its speaker**, for nobody else said it. Put back where it was said, with `p` or paste, it has its times again too;
+  put anywhere else it gets the times between its neighbours, as anything typed does. A copy has the speaker of the turn it is put beside.
+- **A change that is as many turns as what it takes the place of** is made turn by turn: each keeps its speaker. And as many words as there were
+  have the times of those, one by one.
+- **Changing between small and capital letters, and making turns one, says nothing about the words**: times, styles and doubts stay.
+  Only when it is one word has somebody looked at it, and it is in doubt no longer.
 - **Vim**: normal, insert, visual and visual line; counts; `d c y gu gU g~` with every movement and with words, sentences, turns, quotes and
-  brackets; `. u Ctrl+R p P J r x s ~ f t ; , * n N / zz`. All that was typed between going into insert and Escape is one step to undo.
+  brackets; `. u Ctrl+R p P J r x s ~ f t ; , * n N / zz`. All that was typed between going into insert and Escape is one step to undo;
+  going somewhere else in between, with an arrow or a click, begins a new one, and `.` types what was typed after it. A movement that ends where a turn
+  begins stops at the end of the one before, so that `d)` and `db` never make two turns one; from a turn's beginning it takes whole turns. `*` finds whole words.
   `:` opens the palette, since there is nothing to save or quit. No macros, marks or named registers. The cursor is a block except in insert.
-- **Emacs**: movement, the mark, killing and yanking with `Alt+Y`, and `Ctrl+X` and `Ctrl+C` in front of the app's own commands.
+- **Emacs**: movement, the mark, killing and yanking with `Alt+Y`, and `Ctrl+X` and `Ctrl+C` in front of the app's own commands. With the mark set,
+  every movement selects from it, the arrows too; Home and End go to the turn's then. Typing, yanking, `Ctrl+D`, `Alt+D` and changing the case are done at the cursor and leave what is selected
+  alone; Backspace, Delete and `Ctrl+W` take it out. The mark is gone when the text changes, or when the cursor goes somewhere by a click.
+  What was selected with the mouse or with Shift is replaced by typing, as everywhere.
+- Typing over what is selected is one step to undo, in all three.
 - What is deleted or copied is on the clipboard, in all three, and what another program copied is what is pasted.
 - Keys that would mean something else in the chosen set are not the app's: there the app's command has another key, and the tips say which.
 

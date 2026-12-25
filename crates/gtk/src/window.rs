@@ -30,7 +30,7 @@ pub struct Win {
     also: gtk::Box, taken_along: RefCell<Vec<String>>,
     open: RefCell<Option<Open>>, player: Option<Player>, engine: RefCell<Option<Child>>, run: Cell<u32>,
     /// Set while the screen is being changed to what the document says.
-    applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
+    applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>, typed_over: Cell<Option<usize>>,
     /// The sound as waves, the strip they are drawn on, and who reads the outline.
     sound: Rc<Sound>, strip: std::cell::OnceCell<Strip>,
     /// All that is found, and a count of the changes made while it is shown.
@@ -126,7 +126,7 @@ impl Win {
                 also: gtk::Box::builder().spacing(6).visible(false).build(), taken_along: RefCell::default(),
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
-                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
+                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), typed_over: Cell::new(None), taken: Cell::new(false),
                 sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
                 subtitle: gtk::Label::builder().css_classes(["on-film"]).justify(gtk::Justification::Center).halign(gtk::Align::Center).valign(gtk::Align::End).visible(false).build(), shown: Cell::default(), dragged: Cell::default(), until: Cell::default(), tall: Cell::default(),
                 film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
@@ -526,7 +526,9 @@ impl Win {
             let Some(w) = w.upgrade().filter(|w| !w.applying.get()) else { return };
             b.stop_signal_emission_by_name("insert-text");
             let from = at.offset() as usize;
+            w.by_hand(from, 0);
             w.typed(from, 0, text);
+            if let Some(steps) = w.typed_over.take() { w.doc(|p| p.doc.one_step_since(&[steps])); }
             *at = b.iter_at_mark(&b.get_insert());
         });
         let w = self.weak();
@@ -534,7 +536,13 @@ impl Win {
             let Some(w) = w.upgrade().filter(|w| !w.applying.get()) else { return };
             b.stop_signal_emission_by_name("delete-range");
             let (a, z) = (from.offset().min(to.offset()) as usize, from.offset().max(to.offset()) as usize);
+            w.by_hand(a, z - a);
+            let steps = w.doc(|p| p.doc.steps());
             w.typed(a, z - a, "");
+            // What is typed over something selected comes as two changes, with nothing in between.
+            w.typed_over.set(steps);
+            let f = w.with(|w, ()| w.typed_over.set(None));
+            glib::idle_add_local_full(glib::Priority::HIGH, move || { f(()); glib::ControlFlow::Break });
         });
         // The keys that a text view would otherwise take.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
@@ -747,6 +755,8 @@ impl Win {
 
     // ---- the text ----
 
+    /// The user is about to type, or take out, something here.
+    fn by_hand(&self, at: usize, removed: usize) { if let Some(o) = self.open.borrow().as_ref() { self.hands.borrow_mut().typed(&o.project.doc, at, removed) } }
     fn typed(&self, at: usize, removed: usize, text: &str) {
         self.measure("typed");
         let began = std::time::Instant::now();
@@ -799,22 +809,23 @@ impl Win {
     /// A key in the text: whether it was a command of Vim's.
     pub fn press(&self, key: &Key, typed: Option<char>) -> bool {
         self.new_hands();
-        let since = self.hands.borrow().steps_before();
         let selected = self.selected();
         let does = self.open.borrow().as_ref().and_then(|o| self.hands.borrow_mut().press(&o.project.doc, key, typed, selected));
         let Some(does) = does else { return false };
-        self.perform(does, since.filter(|_| self.hands.borrow().block()));
+        let runs = self.hands.borrow_mut().left();
+        self.perform(does, runs);
         true
     }
     /// One of the commands that are only for the text.
     pub fn hand(&self, id: &str) {
         let selected = self.selected();
         let does = self.open.borrow().as_ref().map(|o| self.hands.borrow_mut().run(&o.project.doc, id, selected));
-        self.perform(does.unwrap_or_default(), None);
+        self.perform(does.unwrap_or_default(), vec![]);
     }
-    /// Do these; what they change since `since`, or since now, is one step to undo.
-    fn perform(&self, all: Vec<Do>, since: Option<usize>) {
-        let steps = since.or(self.doc(|p| p.doc.steps())).unwrap_or(0);
+    /// Do these.  What has changed after each of these numbers of steps, or from now on, is one step to undo.
+    fn perform(&self, all: Vec<Do>, runs: Vec<usize>) {
+        let now = self.doc(|p| p.doc.begin()).unwrap_or(0);
+        let runs = if runs.is_empty() { vec![now] } else { runs };
         let b = self.view.buffer();
         for d in all {
             match d {
@@ -825,7 +836,7 @@ impl Win {
                 }
                 Do::Edit(at, gone, new) => self.typed(at, gone, &new),
                 Do::Copy(text) => { self.copying.set(true); self.win.clipboard().set_text(&text); self.ours.set(true); self.copying.set(false) }
-                Do::Paste(after, n) => self.paste(after, n, steps),
+                Do::Paste(after, n) => self.paste(after, n, runs.clone()),
                 Do::Run("undo") => self.undo(Project::undo),
                 Do::Run("redo") => self.undo(Project::redo),
                 Do::Run(id) => { let _ = WidgetExt::activate_action(&self.win, &format!("win.{id}"), None); }
@@ -835,11 +846,11 @@ impl Win {
                     let rows = (self.view.visible_rect().height() - self.covered()) / row / 2;
                     self.rows(n * rows.max(1), on);
                 }
-                Do::Find(what, on) => { self.find_text.set_text(&what); self.go_match(on) }
+                Do::Find(what, on) => { self.whole.set_active(true); self.find_text.set_text(&what); self.go_match(on) }
                 Do::Middle => { self.view.scroll_to_mark(&b.get_insert(), 0.0, true, 0.0, 0.5); }
             }
         }
-        self.one_step(steps);
+        self.doc(|p| p.doc.one_step_since(&runs));
         self.rest();
     }
     /// So many rows down on the screen, or up.  On the first row and the last GTK goes to the end of it, and Vim stays.
@@ -853,12 +864,11 @@ impl Win {
             if on { b.move_mark(&b.get_insert(), &at) } else { b.place_cursor(&at) }
         }
     }
-    fn one_step(&self, steps: usize) { self.doc(|p| if p.doc.steps() > steps { p.doc.one_step_since(steps) }); }
-    fn paste(&self, after: bool, n: usize, steps: usize) {
+    fn paste(&self, after: bool, n: usize, runs: Vec<usize>) {
         let f = self.with(move |w, text: Option<String>| {
             let selected = w.selected();
             let does = w.open.borrow().as_ref().map(|o| w.hands.borrow_mut().paste(&o.project.doc, text.as_deref(), after, n, selected));
-            w.perform(does.unwrap_or_default(), Some(steps));
+            w.perform(does.unwrap_or_default(), runs.clone());
         });
         if self.ours.get() { return f(None) }
         self.win.clipboard().read_text_async(gio::Cancellable::NONE, move |r| f(r.ok().flatten().map(Into::into)));
@@ -921,6 +931,9 @@ impl Win {
     fn put(&self, c: &Change) {
         self.hands.borrow_mut().changed(c);
         self.stood.set(c.cursor);
+        self.put_in(c);
+    }
+    fn put_in(&self, c: &Change) {
         // Before the letters move from under it.
         self.unblock();
         self.applying.set(true);
@@ -1877,7 +1890,7 @@ impl Win {
                 // The insertion point and the other end of what is selected: neither may move with what is put after them.
                 let ends = [b.get_insert(), b.selection_bound()].map(|m| b.iter_at_mark(&m).offset());
                 let Some((c, duration)) = self.doc(|p| { p.heard = heard; (p.doc.hear(turn, |n| fill("Speaker {n}", &[("n", &n)])), p.duration) }) else { return };
-                self.put(&c);
+                self.put_in(&c);
                 b.select_range(&b.iter_at_offset(ends[0]), &b.iter_at_offset(ends[1]));
                 self.progress.set_fraction(0.15 + 0.85 * heard / duration.max(1.0));
                 self.touched();

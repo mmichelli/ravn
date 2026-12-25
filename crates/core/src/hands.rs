@@ -31,7 +31,7 @@ pub enum Do {
     Rows(i32, bool),
     /// So many halves of what is in sight.
     Halves(i32, bool),
-    /// Look for this, and go to the next one or the one before.
+    /// Look for this as a whole word, and go to the next one or the one before.
     Find(String, bool),
     /// Have the cursor in the middle of what is in sight.
     Middle,
@@ -64,14 +64,24 @@ pub struct Hands {
     /// The last change, to be done again: its keys, and what was typed after them.
     last: Option<(Vec<char>, String)>,
     typing: Option<Typing>,
-    /// Emacs: the mark, what has been killed, whether the last command killed, and what was yanked last: where, how long, and which.
-    mark: Option<usize>, ring: Vec<String>, killed: bool, yanked: Option<(usize, usize, usize)>,
+    /// Insert has just been left: how many steps there were before each of the times something was typed.
+    left: Vec<usize>,
+    /// What is pasted takes the place of what is selected, which is whole turns or not.
+    over: Option<bool>,
+    /// Emacs: the mark, what has been killed, whether the last command killed, and what was yanked last.
+    mark: Option<usize>, ring: Vec<String>, killed: bool, yanked: Option<Yank>,
     pub places: Places,
 }
 
-/// Going on in insert: from where, how long the text and how many steps there were, how many times it is to be, and the keys that led there.
-#[derive(Debug)]
-struct Typing { at: usize, long: usize, steps: usize, times: usize, keys: Vec<char> }
+/// Going on in insert: what is typed is from here to there, and the cursor is where it went last.  `coming`: where something is about to be typed,
+/// and over how many letters; of two letters that are alike, a change does not tell which one is new.  How many times it is to be, and the keys that
+/// led there.  `runs`: how many steps there were when it began, and each time it was gone on with somewhere else.
+#[derive(Debug, Default)]
+struct Typing { begun: bool, coming: Option<(usize, usize)>, from: usize, to: usize, now: usize, runs: Vec<usize>, times: usize, keys: Vec<char> }
+
+/// What was yanked: where, over how many letters, which of what is kept, and how many changes are still to come of it.
+#[derive(Debug, Clone, Copy)]
+struct Yank { at: usize, over: usize, which: usize, changes: usize }
 
 /// Why there is nothing to do: more keys are to come, or it is no command.
 enum Stop { More, No }
@@ -234,27 +244,52 @@ impl Hands {
     /// Whether a command is half pressed.
     pub fn waits(&self) -> bool { !self.typed.is_empty() }
 
-    /// The text has changed: what is remembered of it moves along.
+    /// The text has changed: what is remembered of it moves along.  Not for what is heard, which comes after all there is.
     pub fn changed(&mut self, c: &Change) {
+        // Only how it looks, or whose it is.
+        if c.removed == 0 && c.inserted.is_empty() { return }
         self.places.changed(c);
-        if self.yanked.is_some_and(|y| c.at != y.0) { self.yanked = None }
+        self.yanked = self.yanked.and_then(|y| Some(Yank { changes: y.changes.checked_sub(1)?, ..y }));
         self.mark = None;
+        let Some(t) = self.typing.as_mut().filter(|t| t.begun) else { return };
+        let (at, removed) = t.coming.take().unwrap_or((c.at, c.removed));
+        (t.from, t.to, t.now) = (t.from.min(at), t.to.max(at + removed) + chars(&c.inserted) - c.removed, c.cursor);
+    }
+
+    /// The user is about to type, or take out, this in insert.  Somewhere else than where the typing was, it is a new step and what `.` types.
+    pub fn typed(&mut self, doc: &Doc, at: usize, removed: usize) {
+        if let Some(t) = self.typing.take_if(|t| t.begun && at != t.now && at + removed != t.now) {
+            self.again(doc, &t);
+            let runs = t.runs.into_iter().chain([doc.steps()]).collect();
+            self.typing = Some(Typing { begun: true, coming: None, from: at, to: at, now: at, runs, times: 1, keys: vec!['i'] });
+        }
+        if let Some(t) = &mut self.typing { t.coming = Some((at, removed)) }
+    }
+    /// What was typed is what `.` types.
+    fn again(&mut self, doc: &Doc, t: &Typing) -> String {
+        let text = doc.slice(t.from, t.to);
+        self.last = Some((t.keys.clone(), text.clone()));
+        text
     }
 
     /// All of it has been done.  Where the cursor belongs, if not here: outside insert it is on a letter, and not after the last one.
     pub fn rest(&mut self, doc: &Doc, selected: (usize, usize)) -> Option<usize> {
-        if let Some(t) = self.typing.as_mut().filter(|t| t.long == usize::MAX) { (t.at, t.long) = (selected.1, length(doc)) }
-        if self.mode != Mode::Normal || selected.0 != selected.1 { return None }
-        let (turn, c) = doc.place(selected.1);
-        (c > 0 && c == doc.turns.get(turn)?.len()).then(|| selected.1 - 1)
+        let at = selected.1;
+        if let Some(t) = self.typing.as_mut().filter(|t| !t.begun) { (t.begun, t.from, t.to, t.now) = (true, at, at, at) }
+        if self.mode != Mode::Normal || selected.0 != at { return None }
+        let (turn, c) = doc.place(at);
+        (c > 0 && c == doc.turns.get(turn)?.len()).then(|| at - 1)
     }
 
     /// Where the cursor goes when this was undone or redone.  In Vim that is where it begins, and for whole turns the first of them.
     pub fn undone(&self, c: &Change) -> usize { if self.block() { c.at + usize::from(c.inserted.starts_with('\n')) } else { c.cursor } }
 
-    /// Vim: what a key does, or None when it is not Vim's.  `typed` is the letter it would write.  `selected`: from, and where the cursor is.
+    /// What a key does in Vim, and in Emacs with the mark set; None when it does what it always does.  `typed` is the letter it would write.
+    /// `selected`: from, and where the cursor is.
     pub fn press(&mut self, doc: &Doc, key: &Key, typed: Option<char>, selected: (usize, usize)) -> Option<Vec<Do>> {
+        if self.keys == Keys::Emacs { return self.with_mark(doc, key, typed, selected) }
         if self.keys != Keys::Vim { return None }
+        self.over = None;
         let bare = !key.ctrl && !key.alt && !key.cmd;
         let escape = (bare && key.name == "escape") || (key.ctrl && !key.alt && key.name == "[");
         if self.mode == Mode::Insert { return escape.then(|| self.leave(doc, selected.1)) }
@@ -314,6 +349,33 @@ impl Hands {
         self.shown = selected;
     }
 
+    /// Whether Emacs' mark is set.  While it is, each key is to be asked about.
+    pub fn marked(&self) -> bool { self.mark.is_some() }
+    /// The mark is where the selection begins; when it is not, the cursor went somewhere else.
+    fn region(&mut self, selected: (usize, usize)) -> bool { self.mark = self.mark.filter(|m| *m == selected.0); self.mark.is_some() }
+
+    /// Emacs with the mark set: the arrows select, and what is typed takes the place of nothing.
+    fn with_mark(&mut self, doc: &Doc, key: &Key, typed: Option<char>, selected: (usize, usize)) -> Option<Vec<Do>> {
+        if !self.region(selected) { return None }
+        // What goes by word where this is: a Mac has Option for it, and Cmd to go to the ends.
+        let mac = cfg!(target_os = "macos");
+        let by_word = if mac { key.alt } else { key.ctrl };
+        if (key.alt && !mac) || (key.shift && typed.is_none() && key.name != "enter") { return None }
+        let id = match (key.name.as_str(), by_word) {
+            ("left", _) if key.cmd => "turn-start", ("right", _) if key.cmd => "turn-end", ("up", _) if key.cmd => "text-start", ("down", _) if key.cmd => "text-end",
+            _ if key.cmd => return None,
+            ("left", false) => "letter-back", ("right", false) => "letter-on", ("left", true) => "word-back", ("right", true) => "word-on",
+            ("up", false) => "row-up", ("down", false) => "row-down", ("pageup", false) => "page-up", ("pagedown", false) => "page-down",
+            ("home", _) => if key.ctrl { "text-start" } else { "turn-start" }, ("end", _) => if key.ctrl { "text-end" } else { "turn-end" },
+            (name, false) if !key.ctrl && selected.0 != selected.1 => {
+                let letter = if name == "enter" { '\n' } else { typed? };
+                return Some(vec![Do::Select(selected.1, selected.1), Do::Edit(selected.1, 0, letter.into())])
+            }
+            _ => return None,
+        };
+        Some(self.run(doc, id, selected))
+    }
+
     /// Out of insert.  What was typed there is one step to undo, and what `.` types again.
     fn leave(&mut self, doc: &Doc, at: usize) -> Vec<Do> {
         self.mode = Mode::Normal;
@@ -321,17 +383,15 @@ impl Hands {
         let (turn, c) = doc.place(at);
         let left = if c > 0 { at - 1 } else { doc.offset(turn) };
         let Some(t) = self.typing.take() else { return vec![Do::Select(left, left)] };
-        let long = length(doc);
-        // Unless there was clicking about in between.
-        let text = if at >= t.at && long >= t.long && long - t.long == at - t.at { doc.slice(t.at, at) } else { String::new() };
-        let mut does = vec![];
-        if t.times > 1 && !text.is_empty() { does.push(Do::Edit(at, 0, text.repeat(t.times - 1))) }
-        self.last = Some((t.keys, text));
-        does.push(if does.is_empty() { Do::Select(left, left) } else { let left = left + (at - t.at) * (t.times - 1); Do::Select(left, left) });
-        does
+        let text = self.again(doc, &t);
+        self.left = t.runs;
+        if t.times < 2 || text.is_empty() { return vec![Do::Select(left, left)] }
+        let more = if matches!(t.keys.last(), Some('o' | 'O')) { format!("\n{text}").repeat(t.times - 1) } else { text.repeat(t.times - 1) };
+        let end = t.to + chars(more.trim_end()) - 1;
+        vec![Do::Edit(t.to, 0, more), Do::Select(end, end)]
     }
-    /// How many steps there were before insert, when it has just been left: those since are one.
-    pub fn steps_before(&self) -> Option<usize> { self.typing.as_ref().map(|t| t.steps) }
+    /// When insert has just been left: how many steps there were before each time something was typed.  The steps of each are one.
+    pub fn left(&mut self) -> Vec<usize> { std::mem::take(&mut self.left) }
 
     /// Into insert at a place; or, when a change is done again, what was typed then.
     fn insert(&mut self, doc: &Doc, mut does: Vec<Do>, at: usize, times: usize, keys: &[char], again: Option<&str>) -> Vec<Do> {
@@ -348,7 +408,7 @@ impl Hands {
                 if !matches!(does.last(), Some(Do::Edit(place, ..)) if *place < at) { does.push(Do::Select(at, at)) }
                 self.mode = Mode::Insert;
                 // Where it begins is known when this has been done: see `rest`.
-                self.typing = Some(Typing { at, long: usize::MAX, steps: doc.steps(), times, keys: keys.to_vec() });
+                self.typing = Some(Typing { runs: vec![doc.steps()], times, keys: keys.to_vec(), ..Typing::default() });
             }
         }
         does
@@ -407,8 +467,11 @@ impl Hands {
                         for i in 0..count.unwrap_or(1) { let last = v.on(p).is_none_or(|q| v.class(q, e == 'E') != v.class(p, e == 'E')); if i > 0 || !last { p = v.word_end(p, e == 'E') } }
                         Went { to: p, kind: Kind::With }
                     } else { self.movement(&v, &mut two, from, count, true)? };
-                    let (a, z) = if go.to < from { (go.to, from) } else { (from, go.to) };
-                    match go.kind { Kind::Upto => (a, z, false), Kind::With => (a, (z.0, (z.1 + 1).min(v.len(z.0).max(z.1))), false), Kind::Lines => (a, z, true) }
+                    let (a, mut z) = if go.to < from { (go.to, from) } else { (from, go.to) };
+                    // What ends where a turn begins, ends with the one before it; and from a turn's beginning it is whole turns.
+                    let ends = go.kind == Kind::Upto && z.1 == 0 && z.0 > a.0 && !matches!(o[1], 'w' | 'W');
+                    if ends { z = (z.0 - 1, v.len(z.0 - 1)) }
+                    match go.kind { Kind::Upto => (a, z, ends && a <= v.first_letter(a.0)), Kind::With => (a, (z.0, (z.1 + 1).min(v.len(z.0).max(z.1))), false), Kind::Lines => (a, z, true) }
                 };
             let does = self.operate(&v, op, a, z, lines, at, keys, again);
             if !matches!(op, 'y' | 'c') { self.last = Some((keys.to_vec(), String::new())) }
@@ -421,8 +484,15 @@ impl Hands {
             'a' => self.insert(doc, vec![], v.flat((l, (col + 1).min(v.len(l)))), n, keys, again),
             'I' => self.insert(doc, vec![], v.flat(v.first_letter(l)), n, keys, again),
             'A' => self.insert(doc, vec![], v.flat((l, v.len(l))), n, keys, again),
-            'o' => { let end = v.flat((l, v.len(l))); self.insert(doc, vec![Do::Edit(end, 0, "\n".into())], end + 1, 1, keys, again) }
-            'O' => { let start = v.flat((l, 0)); self.insert(doc, vec![Do::Edit(start, 0, "\n".into())], start, 1, keys, again) }
+            'o' | 'O' => {
+                let (start, end) = (v.flat((l, 0)), v.flat((l, v.len(l))));
+                match again.filter(|t| !t.trim().is_empty()) {
+                    Some(text) if c == 'o' => vec![Do::Edit(end, 0, format!("\n{text}").repeat(n))],
+                    Some(text) => { let new = format!("{}\n", text.trim_end()).repeat(n); let to = start + chars(&new) - 2; vec![Do::Edit(start, 0, new), Do::Select(to, to)] }
+                    None if c == 'o' => self.insert(doc, vec![Do::Edit(end, 0, "\n".into())], end + 1, n, keys, again),
+                    None => self.insert(doc, vec![Do::Edit(start, 0, "\n".into())], start, n, keys, again),
+                }
+            }
             'v' | 'V' => { (self.mode, self.ends) = (if c == 'v' { Mode::Visual } else { Mode::Lines }, (at, at)); self.show(&v) }
             'u' => vec![Do::Run("undo"); n.min(1000)],
             '.' => {
@@ -431,6 +501,7 @@ impl Hands {
                 let old = Read { keys: &keys, i: 0 }.number().map_or(0, |n| n.to_string().len());
                 let keys: Vec<char> = match count { Some(n) => n.to_string().chars().chain(keys[old..].iter().copied()).collect(), None => keys };
                 let does = self.command(doc, at, &keys, Some(&text));
+                self.mode = Mode::Normal;
                 self.last = Some((keys, text));
                 return does;
             }
@@ -487,8 +558,13 @@ impl Hands {
             }
             'o' | 'O' => { self.ends = (self.ends.1, self.ends.0); self.show(v) }
             'J' => { self.mode = Mode::Normal; joins(v, from.0, (last.0 - from.0).max(1)) }
-            'r' => { let new = r.next()?; self.mode = Mode::Normal; let mut does = each_line(v, from, if lines { (last.0, v.len(last.0)) } else { to }, lines, |t| new.to_string().repeat(chars(t))); does.push(Do::Select(a, a)); does }
-            'p' | 'P' => { let shown = self.shown; self.mode = Mode::Normal; vec![Do::Edit(shown.0.min(shown.1), shown.0.abs_diff(shown.1), String::new()), Do::Paste(false, n)] }
+            'r' => {
+                let new = r.next()?;
+                self.mode = Mode::Normal;
+                let (from, to) = if lines { ((from.0, 0), (last.0, v.len(last.0))) } else { (from, to) };
+                vec![other(v, from, to, |t| t.chars().map(|c| if c == '\n' { c } else { new }).collect()), Do::Select(a, a)]
+            }
+            'p' | 'P' => { (self.mode, self.over) = (Mode::Normal, Some(lines)); vec![Do::Paste(false, n)] }
             'i' | 'a' => {
                 let what = r.next()?;
                 let (a, z, whole) = v.object(doc.place(self.ends.1), what, c == 'a', n).ok_or(Stop::No)?;
@@ -536,7 +612,7 @@ impl Hands {
                 }
                 self.insert(v.doc, does, from, 1, keys, again)
             }
-            _ => { let mut does = each_line(v, a, z, lines, |t| cased(op, t)); does.push(Do::Select(from, from)); does }
+            _ => vec![other(v, a, z, |t| cased(op, t)), Do::Select(from, from)],
         }
     }
 
@@ -604,12 +680,28 @@ impl Hands {
         let (text, lines) = match clipboard { Some(t) if t != self.kept.0 => (t.to_string(), t.ends_with('\n') && self.keys == Keys::Vim), _ => self.kept.clone() };
         if text.is_empty() { return vec![] }
         let at = selected.1;
+        let (from, to) = (at.min(selected.0), at.max(selected.0));
         if self.keys != Keys::Vim {
-            let (from, to) = (at.min(selected.0), at.max(selected.0));
-            if self.keys == Keys::Emacs { if self.ring.last() != Some(&text) { self.ring.push(text.clone()) } self.yanked = Some((from, chars(&text), self.ring.len() - 1)) }
+            let (from, to) = if self.keys == Keys::Emacs && self.region(selected) { (at, at) } else { (from, to) };
+            if self.keys == Keys::Emacs {
+                if self.ring.last() != Some(&text) { self.ring.push(text.clone()) }
+                self.yanked = Some(Yank { at: from, over: to - from, which: self.ring.len() - 1, changes: 1 });
+            }
             return vec![Do::Edit(from, to - from, text)];
         }
         let v = View::new(doc);
+        if let Some(turns) = self.over.take() {
+            let all = if lines { vec![text.trim_end_matches('\n'); times.min(1000)].join("\n") } else { text.repeat(times.min(1000)) };
+            if turns { return vec![Do::Edit(from, to - from, all), Do::Select(from, from)] }
+            if lines {
+                // The space before it goes where a turn ends.
+                let (l, c) = doc.place(from);
+                let first = from + 1 - v.line(l)[..c].iter().rev().take_while(|c| c.is_whitespace()).count();
+                return vec![Do::Edit(from, to - from, format!("\n{all}\n")), Do::Select(first, first)]
+            }
+            let end = from + chars(&all) - 1;
+            return vec![Do::Edit(from, to - from, all), Do::Select(end, end)]
+        }
         let (l, c) = doc.place(at);
         if lines {
             let all = vec![text.trim_end_matches('\n'); times.min(1000)].join("\n");
@@ -629,7 +721,7 @@ impl Hands {
         let (from, to) = (at.min(selected.0), at.max(selected.0));
         let (p, picked) = (doc.place(at), from < to);
         let (killed, yanked) = (std::mem::take(&mut self.killed), self.yanked.take());
-        let marked = self.mark.is_some();
+        let marked = self.region(selected);
         let word = |mut p: Place| { while v.class(p, false) != Class::Word { match v.on(p) { Some(q) => p = q, None => return p } } while v.class(p, false) == Class::Word { match v.on(p) { Some(q) => p = q, None => return p } } p };
         let word_back = |mut p: Place| { while let Some(q) = v.back(p) { if v.class(q, false) == Class::Word { break } p = q } while let Some(q) = v.back(p).filter(|q| v.class(*q, false) == Class::Word) { p = q } p };
         let go = |to: Place| { let to = v.flat(to); vec![Do::Select(self.mark.unwrap_or(to), to)] };
@@ -661,17 +753,21 @@ impl Hands {
             }
             "paste" => return vec![Do::Paste(false, 1)],
             "paste-older" => {
-                let Some((at, long, i)) = yanked else { return vec![] };
-                let i = i.checked_sub(1).unwrap_or(self.ring.len() - 1);
-                self.kept = (self.ring[i].clone(), false);
-                let text = self.ring[i].clone();
-                self.yanked = Some((at, chars(&text), i));
-                return vec![Do::Edit(at, long, text)];
+                let Some(y) = yanked else { return vec![] };
+                let which = y.which.checked_sub(1).unwrap_or(self.ring.len() - 1);
+                let text = self.ring[which].clone();
+                self.kept = (text.clone(), false);
+                // As if this had been yanked and not the other, which may have tidied away a space.
+                self.yanked = Some(Yank { which, changes: 2, ..y });
+                return vec![Do::Run("undo"), Do::Edit(y.at, y.over, text)];
             }
             _ => {}
         }
         let gone = |a: usize, z: usize| if a < z { vec![Do::Edit(a, z - a, String::new())] } else { vec![] };
         let next = v.flat(word(p));
+        // Done at the cursor, whatever is between it and the mark.
+        let picked = picked && !(marked && matches!(id, "delete-on" | "delete-word-back" | "delete-word-on" | "upper" | "lower" | "capital"));
+        let (from, to) = if marked && id == "delete-turn" { (at, at) } else { (from, to) };
         match id {
             "delete-back" | "delete-on" | "delete-word-back" | "delete-word-on" | "delete-rest" | "delete-turn" | "cut" if picked && !matches!(id, "delete-rest" | "delete-turn") => {
                 if id == "cut" { let copy = self.kill(doc.slice(from, to), None); [vec![copy], gone(from, to)].concat() } else { gone(from, to) }
@@ -697,7 +793,7 @@ impl Hands {
                 let mut fresh = true;
                 let new: String = match id { "upper" => cased('U', &old), "lower" => cased('u', &old),
                     _ => old.chars().map(|c| { let up = std::mem::replace(&mut fresh, !c.is_alphanumeric()); if up { c.to_uppercase().to_string() } else { c.to_lowercase().to_string() } }).collect() };
-                if new.contains('\n') || old.is_empty() { return vec![] }
+                if (!picked && new.contains('\n')) || old.is_empty() { return vec![] }
                 vec![Do::Edit(a, z - a, new)]
             }
             "swap-letters" => {
@@ -722,24 +818,19 @@ impl Hands {
     }
 }
 
-fn length(doc: &Doc) -> usize { doc.turns.iter().map(|t| t.len() + 1).sum::<usize>().saturating_sub(1) }
-
 /// Make the next `n` turns one with this one, and leave the cursor where the last of them began.
 fn joins(v: &View, l: usize, n: usize) -> Vec<Do> {
     let n = n.min(v.lines() - 1 - l);
-    // From the last, so that the places of the others stand.
-    (0..n).rev().map(|i| Do::Edit(v.flat((l + i, v.len(l + i))), 1, String::new())).collect()
+    if n == 0 { return vec![] }
+    let (from, to) = (v.flat((l, v.len(l))), v.flat((l + n, 0)));
+    let between = v.doc.turns[l + 1..l + n].iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+    vec![Do::Edit(from, to - from, if between.is_empty() { between } else { format!(" {between} ") })]
 }
 
-/// Change what is between two places turn by turn, from the last: no turn becomes part of another.
-fn each_line(v: &View, a: Place, z: Place, lines: bool, new: impl Fn(&str) -> String) -> Vec<Do> {
-    (a.0..=z.0).rev().filter_map(|l| {
-        let from = v.flat((l, if l == a.0 && !lines { a.1 } else { 0 }));
-        let to = v.flat((l, if l == z.0 && !lines { z.1 } else { v.len(l) }));
-        let old = v.doc.slice(from, to);
-        let new = new(&old);
-        (new != old).then(|| Do::Edit(from, to - from, new))
-    }).collect()
+/// Have other letters between two places.  As many turns, so each stays what it is.
+fn other(v: &View, a: Place, z: Place, new: impl Fn(&str) -> String) -> Do {
+    let (from, to) = (v.flat(a), v.flat(z));
+    Do::Edit(from, to - from, new(&v.doc.slice(from, to)))
 }
 
 /// Where one has been in the text.
@@ -786,19 +877,20 @@ mod tests {
             self.hands.changed(&c);
             self.at = (c.cursor, c.cursor);
         }
-        fn does(&mut self, all: Vec<Do>, since: Option<usize>) {
-            let steps = since.unwrap_or(self.doc.steps());
+        fn does(&mut self, all: Vec<Do>, runs: Vec<usize>) {
+            let steps = self.doc.begin();
+            let runs = if runs.is_empty() { vec![steps] } else { runs };
             for d in all {
                 match d {
                     Do::Select(a, z) => { let end = length(&self.doc); self.at = (a.min(end), z.min(end)) }
                     Do::Edit(at, gone, new) => { assert!(at + gone <= length(&self.doc), "outside the text: {at} {gone} {new:?}"); self.edit(at, gone, &new) }
-                    Do::Paste(after, n) => { let c = self.clipboard.clone(); let more = self.hands.paste(&self.doc, c.as_deref(), after, n, self.at); self.does(more, Some(steps)) }
+                    Do::Paste(after, n) => { let c = self.clipboard.clone(); let more = self.hands.paste(&self.doc, c.as_deref(), after, n, self.at); self.does(more, runs.clone()) }
                     Do::Run(id @ ("undo" | "redo")) => if let Some(c) = if id == "undo" { self.doc.undo() } else { self.doc.redo() } { let at = self.hands.undone(&c); self.at = (at, at) },
                     Do::Run(id) => self.ran.push(id),
                     _ => {}
                 }
             }
-            if self.doc.steps() > steps { self.doc.one_step_since(steps) }
+            self.doc.one_step_since(&runs);
             if let Some(at) = self.hands.rest(&self.doc, self.at) { self.at = (at, at) }
         }
         /// Vim's way of writing keys: `<esc>`, `<c-r>`.
@@ -809,17 +901,17 @@ mod tests {
                     rest = after;
                     match name.strip_prefix("c-") { Some(l) => (Key { ctrl: true, name: l.into(), ..Key::default() }, None), None => (Key { name: match name { "esc" => "escape", n => n }.into(), ..Key::default() }, None) }
                 } else { rest = &rest[c.len_utf8()..]; (Key { name: c.to_lowercase().to_string(), shift: c.is_uppercase(), ..Key::default() }, Some(c)) };
-                let since = self.hands.steps_before();
                 match self.hands.press(&self.doc, &key, typed, self.at) {
-                    Some(all) => { let since = since.filter(|_| self.hands.block()); self.does(all, since) }
-                    None => if let Some(c) = typed { let (a, z) = (self.at.0.min(self.at.1), self.at.0.max(self.at.1)); self.edit(a, z - a, &c.to_string()) },
+                    Some(all) => { let runs = self.hands.left(); self.does(all, runs) }
+                    None => if let Some(c) = typed { let (a, z) = (self.at.0.min(self.at.1), self.at.0.max(self.at.1)); self.hands.typed(&self.doc, a, z - a); self.edit(a, z - a, &c.to_string()) },
                 }
             }
             self
         }
-        fn run(&mut self, ids: &str) -> &mut Self { for id in ids.split(' ') { assert!(COMMANDS.contains(&id), "{id}"); let all = self.hands.run(&self.doc, id, self.at); self.does(all, None) } self }
+        fn run(&mut self, ids: &str) -> &mut Self { for id in ids.split(' ') { assert!(COMMANDS.contains(&id), "{id}"); let all = self.hands.run(&self.doc, id, self.at); self.does(all, vec![]) } self }
         fn is(&self) -> String { let t = self.doc.text(); let i = t.char_indices().nth(self.at.1).map_or(t.len(), |c| c.0); format!("{}|{}", &t[..i], &t[i..]) }
     }
+    fn length(doc: &Doc) -> usize { doc.turns.iter().map(|t| t.len() + 1).sum::<usize>().saturating_sub(1) }
     fn vim(text: &str, keys: &str) -> String { Editor::new(Keys::Vim, text).keys(keys).is() }
 
     #[test]
@@ -857,8 +949,8 @@ mod tests {
         assert_eq!((e.doc.turns[0].speaker, e.doc.turns[0].ends()), (Some(0), 1.0));
         assert_eq!(e.keys("u").is(), "one\n|three");
         assert_eq!((e.keys("u").is(), e.doc.turns[1].speaker), ("one\nt|wo\nthree".into(), Some(1)));
-        // Put back where it was, it has its speaker and times again; elsewhere it has the times of where it is.
-        for (keys, turn, speaker, start) in [("jddP", 1, Some(1), 100.0), ("jddkp", 1, Some(1), 100.0), ("ddP", 0, Some(0), 0.0), ("Gddp", 2, Some(2), 200.0), ("ddp", 1, Some(1), 101.0)] {
+        // Put back where it was, it has its times again; elsewhere it has those of where it is.  Its speaker it has anywhere.
+        for (keys, turn, speaker, start) in [("jddP", 1, Some(1), 100.0), ("jddkp", 1, Some(1), 100.0), ("ddP", 0, Some(0), 0.0), ("Gddp", 2, Some(2), 200.0), ("ddp", 1, Some(0), 101.0)] {
             let mut e = Editor::new(Keys::Vim, "|one\ntwo\nthree");
             let was = e.doc.text();
             e.keys(keys);
@@ -867,7 +959,7 @@ mod tests {
         }
         for (text, keys, now) in [
             ("|one\ntwo", "ddp", "two\n|one"), ("|one\ntwo", "yyp", "one\n|one\ntwo"), ("one\n|two", "yyP", "one\n|two\ntwo"), ("|one\ntwo\nthree", "2dd", "|three"), ("|one\ntwo\nthree", "dj", "|three"), ("one\ntwo\n|three", "dgg", "|"),
-            ("|one\ntwo\nthree", "J", "one| two\nthree"), ("|one\ntwo\nthree", "3J", "one| two three"), ("|one", "otwo<esc>", "one\ntw|o"), ("|one", "Otwo<esc>", "tw|o\none"), ("|one\ntwo", "yypp", "one\none\n|one\ntwo"),
+            ("|one\ntwo\nthree", "J", "one| two\nthree"), ("|one\ntwo\nthree", "3J", "one two| three"), ("|one", "otwo<esc>", "one\ntw|o"), ("|one", "Otwo<esc>", "tw|o\none"), ("|one\ntwo", "yypp", "one\none\n|one\ntwo"),
         ] { assert_eq!(vim(text, keys), now, "{text:?} {keys}") }
     }
 
@@ -930,6 +1022,117 @@ mod tests {
     }
 
     #[test]
+    fn whatever_is_deleted_or_moved_words_stay_with_who_said_them() {
+        let who = |e: &Editor| e.doc.turns.iter().map(|t| t.speaker.unwrap()).collect::<Vec<_>>();
+        for (text, keys, now, speakers) in [
+            // An empty turn goes, and nothing of the others.
+            ("one\n|\nthree", "dd", "one\n|three", vec![0, 2]), ("|\ntwo", "J", "|two", vec![1]), ("on|e\n\nthree", "J", "on|e\nthree", vec![0, 2]),
+            // Movements that end where a turn begins.
+            ("One. |Two.\nthree", "d)", "One.| \nthree", vec![0, 1]), ("o|ne\ntwo", "d}", "|o\ntwo", vec![0, 1]), ("|one\ntwo\nthree", "d}", "|two\nthree", vec![1, 2]),
+            ("one two\n|three", "db", "one| \nthree", vec![0, 1]), ("o|ne\ntwo", "c)x<esc>", "o|x\ntwo", vec![0, 1]),
+            // Moved, and copied.
+            ("|one\ntwo\nthree", "ddp", "two\n|one\nthree", vec![1, 0, 2]), ("|one\ntwo\nthree", "ddGp", "two\nthree\n|one", vec![1, 2, 0]), ("|one\ntwo", "yyjp", "one\ntwo\n|one", vec![0, 1, 1]),
+            ("|one\ntwo\nthree", "yyjVp", "one\n|one\nthree", vec![0, 1, 2]), ("|one two\nthree", "yyjviwp", "one two\n\n|one two\n", vec![0, 1, 1, 1]),
+            ("|one\ntwo\nthree", "ggVGU", "|ONE\nTWO\nTHREE", vec![0, 1, 2]), ("|one\ntwo\nthree", "VGrx", "|xxx\nxxx\nxxxxx", vec![0, 1, 2]),
+        ] {
+            let mut e = Editor::new(Keys::Vim, text);
+            e.keys(keys);
+            assert_eq!((e.is().as_str(), who(&e)), (now, speakers), "{text:?} {keys}");
+        }
+        // The end of one and the beginning of the next: what is left of each is still theirs.
+        for (at, gone, new, now, speakers) in [(4, 5, "", "one\nhree", vec![0, 2]), (0, 5, "", "wo\nthree", vec![1, 2]), (2, 3, "", "onwo\nthree", vec![0, 2]), (2, 3, "\n", "on\nwo\nthree", vec![0, 1, 2]), (2, 8, "a\nb\nc", "ona\nb\ncree", vec![0, 1, 2]), (3, 1, "", "one two\nthree", vec![0, 2])] {
+            let mut e = Editor::new(Keys::Vscode, "one\ntwo\nthree");
+            e.edit(at, gone, new);
+            assert_eq!((e.doc.text().as_str(), who(&e)), (now, speakers), "{at} {gone} {new:?}");
+        }
+        // Killed in two goes, as is done in Emacs.
+        let mut e = Editor::new(Keys::Emacs, "|one\ntwo\nthree");
+        e.run("delete-rest delete-rest text-end turn-start paste");
+        assert_eq!((e.is().as_str(), who(&e)), ("two\none\n|three", vec![1, 0, 2]));
+        // Somebody turned out to be somebody else while their turn was away.
+        let mut e = Editor::new(Keys::Vim, "|one\ntwo\nthree");
+        e.keys("dd");
+        e.doc.rename_speaker(0, "P2", 0);
+        e.keys("p");
+        assert_eq!(who(&e), [1, 2, 2]);
+    }
+
+    #[test]
+    fn other_letters_and_fewer_turns_change_no_time_and_no_doubt() {
+        let words = |e: &Editor| e.doc.turns.iter().flat_map(|t| t.words.iter().map(|w| (w.start, w.end, w.sure))).collect::<Vec<_>>();
+        for keys in ["ggVGU", "gUU", "gUG", "g~~", "J", "3J", "ggVGJ", "VjJ"] {
+            let mut e = Editor::new(Keys::Vim, "|one two\nthree four\nfive");
+            for t in &mut e.doc.turns { for (i, w) in t.words.iter_mut().enumerate() { (w.sure, w.end) = (0.1 + i as f32 / 10.0, w.start + 0.3) } }
+            let (was, text) = (words(&e), e.doc.text());
+            e.keys(keys);
+            assert_ne!(e.doc.text(), text);
+            assert_eq!(words(&e), was, "{keys}");
+            assert_eq!(e.keys("u").doc.text(), text, "{keys}");
+        }
+        assert_eq!(vim("|one\ntwo\nthree\nfour", "3J"), "one two| three\nfour");
+        let mut e = Editor::new(Keys::Vscode, "one two\nthree four");
+        e.at = (4, 13);
+        assert_eq!(e.run("upper").doc.text(), "one TWO\nTHREE four");
+    }
+
+    #[test]
+    fn what_vim_types_again_and_undoes_is_what_was_typed_there() {
+        for (text, keys, now) in [
+            ("|one", "ix<esc>ay<esc>u", "x|one"), ("|one two", "ywPPu", "one| one two"), ("|one", "3ox<esc>", "one\nx\nx\n|x"), ("|one", "2Ox<esc>", "x\n|x\none"), ("|one", "2ox<esc>u", "on|e"), ("|one", "2ox<esc>.", "one\nx\nx\nx\n|x"),
+            ("|one", "Ox<esc>j.", "x\n|x\none"), ("|one \ntwo", "ox y<esc>.", "one\nx y\nx |y\ntwo"), ("one t|wo", "yiwviwp", "one tw|o"),
+        ] { assert_eq!(vim(text, keys), now, "{text:?} {keys}") }
+        // Gone somewhere else while typing: what was typed there is a step of its own, and what is typed again.
+        let mut e = Editor::new(Keys::Vim, "|one two");
+        e.keys("iab");
+        e.at = (6, 6);
+        assert_eq!(e.keys("cd<esc>").is(), "abone c|dtwo");
+        assert_eq!(e.keys("0.").is(), "c|dabone cdtwo");
+        assert_eq!(e.keys("uu").doc.text(), "abone two");
+        assert_eq!(e.keys("u").doc.text(), "one two");
+        // Something is heard meanwhile.
+        let mut e = Editor::new(Keys::Vim, "|one two");
+        e.keys("cwab");
+        e.doc.hear(Turn::heard(None, "", &[("more".into(), 900.0, 901.0, 1.0)]), |n| n.to_string());
+        assert_eq!(e.keys("c<esc>w.").doc.text(), "abc abc\nmore");
+    }
+
+    #[test]
+    fn emacs_leaves_what_is_selected_alone() {
+        let key = |name: &str| Key { name: name.into(), ..Key::default() };
+        let marked = |e: &mut Editor, k: &str, typed: Option<char>| { let all = e.hands.press(&e.doc, &key(k), typed, e.at); let did = all.is_some(); e.does(all.unwrap_or_default(), vec![]); did };
+        for (ids, now) in [("delete-on", "one| wo"), ("delete-word-on", "one| three"), ("paste", "oneX| two three"), ("upper", "one TWO| three"), ("delete-back", "| two three"), ("cut", "| two three")] {
+            let mut e = Editor::new(Keys::Emacs, "|one two three");
+            e.clipboard = Some("X".into());
+            e.run("mark word-on");
+            assert_eq!(e.at, (0, 3));
+            e.run(ids);
+            assert_eq!(e.is(), if ids == "delete-on" { "one|two three" } else { now }, "{ids}");
+            assert!(!e.hands.marked());
+        }
+        let mut e = Editor::new(Keys::Emacs, "|one two three");
+        e.run("mark");
+        assert!(marked(&mut e, "right", None) && marked(&mut e, "right", None));
+        assert_eq!(e.at, (0, 2));
+        assert!(marked(&mut e, "x", Some('x')) && !marked(&mut e, "y", Some('y')));
+        assert_eq!(e.is(), "onx|e two three");
+        // A click elsewhere: no more mark.
+        e.run("mark word-on");
+        e.at = (9, 9);
+        assert!(!marked(&mut e, "left", None));
+        assert_eq!(e.run("letter-on").at, (10, 10));
+        // What was yanked is exchanged whole, also when it began alike or a space was tidied away.
+        let mut e = Editor::new(Keys::Emacs, "|abc abd x");
+        e.run("delete-word-on letter-on delete-word-on paste paste-older");
+        assert_eq!(e.is(), " abc| x");
+        assert_eq!(e.run("paste-older").is(), " abd| x");
+        e.clipboard = Some("\nnew".into());
+        e.run("letter-on paste");
+        e.clipboard = None;
+        assert_eq!(e.is(), " abd\nnew|x");
+        assert_eq!(e.run("paste-older").is(), " abd abd|x");
+    }
+
+    #[test]
     fn back_and_forward_go_to_where_one_was_also_after_editing() {
         let mut e = Editor::new(Keys::Vscode, "a\nb\nc\nd\ne\nf");
         e.hands.places.went(&e.doc, 0, 6);
@@ -975,7 +1178,7 @@ mod tests {
             for _ in 0..3 {
                 let steps = e.doc.steps();
                 for _ in 0..dice(5) + 1 { let long = length(&e.doc); let at = dice(long + 1); let gone = dice((long - at).min(6) + 1); e.doc.edit(at, gone, ["", "x", "y z", "\n", "a\nb"][dice(5)]); }
-                e.doc.one_step_since(steps);
+                e.doc.one_step_since(&[steps]);
             }
             let mut screen: Vec<char> = e.doc.text().chars().collect();
             for back in [true, true, true, false, false, false] {
