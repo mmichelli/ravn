@@ -100,6 +100,17 @@ class Window:
             self.crossed += bool(self.sent)
             self.put(self.past(c["at"]), c["removed"], wide(c["text"]))
             if c["cursor"] is not None: self.cursor = (min(c["cursor"], len(self.text)),) * 2
+        for what, *with_ in r.get("do") or []:
+            if what == "select": self.cursor = tuple(min(max(self.past(x), 0), len(self.text)) for x in with_)
+            if what != "change": continue
+            c = with_[0]
+            a, new = self.past(c["at"]), wide(c["text"])
+            # Which end moves is of no use to what counts the letters.
+            self.cursor = tuple(sorted(self.cursor))
+            self.put(a, c["removed"], new)
+            if new: self.strip(self.number(a), self.number(a + len(new)) + 1)
+            if c["cursor"] is not None: self.cursor = (min(c["cursor"], len(self.text)),) * 2
+            c = None
         if c and c["text"]: a = self.past(c["at"]); self.strip(self.number(a), self.number(a + len(wide(c["text"]))) + 1)
         # Paper.swift leaves rows that do not fit alone, so there may be none.
         if "rows" in r: assert r["rows"]["from"] + r["rows"]["removed"] <= len(self.rows), r["rows"]
@@ -218,6 +229,56 @@ class Window:
             at += n + 1
 
 
+class Typist:
+    """Session.swift, "editing with the keys": who has a window, a clipboard, and somebody's keys."""
+    def __init__(self, window, set_):
+        self.w, self.clipboard, self.ran, self.rows = window, "", [], []
+        assert window.wait(window.ask("settings", keys=set_))["ok"]
+        self.map = window.wait(window.ask("keymap", mac=True))
+        assert self.map["sets"] == [["vscode", "VS Code"], ["vim", "Vim"], ["emacs", "Emacs"]] and self.map["chosen"] == set_, self.map
+        self.block, self.halfway, self.ours = self.map["block"], False, False
+
+    def ask(self, cmd, **with_):
+        r = self.w.wait(self.w.ask(cmd, **({"from": self.w.cursor[0], "to": self.w.cursor[1]} | with_)))
+        assert r["ok"], r
+        self.block, self.halfway = r["block"], r["waits"]
+        return r
+
+    def does(self, r):
+        for what, *with_ in r.get("do") or []:
+            assert what in ["select", "change", "copy", "paste", "run", "rows", "halves", "find", "middle"], r
+            if what == "copy": self.clipboard, self.ours = with_[0], True
+            if what == "run": self.ran.append(with_[0])
+            if what in ["rows", "halves", "find"]: self.rows.append([what, *with_])
+            if what == "paste": return self.does(self.ask("paste", text="" if self.ours else self.clipboard, kept=self.ours, on=with_[0], count=with_[1]))
+        to = self.ask("rest")["cursor"]
+        if to is not None: self.w.cursor = to, to
+
+    def press(self, key, typed=""):
+        """False: it is not Vim's."""
+        if not (self.block or self.halfway or key.startswith("ctrl+") or key == "escape"): return False
+        r = self.ask("press", key=key, typed=typed, mac=True)
+        if r["taken"]: self.does(r)
+        return r["taken"]
+
+    def keys(self, text):
+        for c in text:
+            if self.press("shift+" + c.lower() if c.isupper() else c, c): continue
+            assert not self.block, c
+            self.w.cursor = (self.w.wait(self.w.ask("edit", at=self.w.cursor[1], removed=0, text=c))["change"]["cursor"],) * 2
+        self.w.right()
+
+    def chord(self, *keys):
+        """What the keymap has for a key, or for two in a row."""
+        ids = [id for k, id in self.map["keys"] if k == " ".join(keys)]
+        assert ids, keys
+        self.does(self.ask("run", text=ids[0]))
+        self.w.right()
+
+    @property
+    def text(self): return plain(self.w.text)
+
+
 def pretend_models(folder):
     """Files as long as the real ones, with nothing in them."""
     for name, size in re.findall(r'file\("([^"]+)", "[^"]+", (\d+)', (root / "crates/core/src/models.rs").read_text()):
@@ -332,6 +393,104 @@ with tempfile.TemporaryDirectory() as t:
     assert not any(other.hello["settings"][k] for k in ["click_goes", "video", "subtitles"])
     other.p.stdin.close()
     assert w.wait(w.ask("close"))["ok"] and "Hello! Thank you" in (t / "interview.ravn").read_text()
+    w.p.stdin.close()
+# The keys of Vim and Emacs.
+with tempfile.TemporaryDirectory() as t:
+    t = Path(t)
+    whole = "\U0001f600 one two\nthree four\nfive six\nseven eight"
+    (t / "talk.txt").write_text(whole.replace("\n", "\n\n") + "\n")
+    w = Window(t / "data", t / "none", t / "models", 0)
+    v = Typist(w, "vim")
+    assert v.block and w.wait(w.ask("open", path=str(t / "talk.txt")))["opened"]["text"] == whole
+    v.keys("wx")
+    assert (v.text.split("\n")[0], w.cursor, v.clipboard) == ("\U0001f600 ne two", (3, 3), "o"), (v.text, w.cursor, v.clipboard)
+    v.keys("ujddp")
+    assert v.text == "\U0001f600 one two\nfive six\nthree four\nseven eight"
+    v.keys("uu")
+    assert v.text == whole
+    # What another program put on the clipboard since is what is pasted.
+    v.clipboard, v.ours = "\u00e5\U0001f426", False
+    v.keys("gg0P")
+    assert v.text == "\u00e5\U0001f426" + whole, v.text
+    v.keys("u")
+    v.keys("ggwcw")
+    assert v.halfway is False and not v.block
+    v.keys("ONE")
+    assert v.press("escape") and v.block
+    # Nothing left to leave: the find bar may have it.
+    assert not v.press("escape")
+    v.keys("w.")
+    assert v.text.split("\n")[0] == "\U0001f600 ONE ONE"
+    # At the edges of a turn and of the text one stays, and nothing is done.
+    was = v.text, w.state["undo"]
+    for keys in ["ggh", "gg0X", "G$l", "gg0k", "Gj"]:
+        v.keys(keys)
+        a, z = w.line(w.cursor[1])
+        assert (v.text, w.state["undo"]) == was and w.cursor[1] == ((0 if "G" not in keys else w.cursor[1])), (keys, w.cursor)
+    v.keys("ggJ")
+    assert v.text.startswith("\U0001f600 ONE ONE three four\n"), v.text
+    v.keys("u")
+    # The arrows go by the rows on the screen, which only the app knows.  With Shift, Command or Option they are not Vim's.
+    assert v.press("down") and v.press("up") and v.rows == [["rows", 1, False], ["rows", -1, False]], v.rows
+    assert v.press("ctrl+d") and v.rows[-1] == ["halves", 1, False]
+    assert not any(v.press(k) for k in ["shift+down", "shift+home", "cmd+c", "alt+left", "tab", "f3", "ctrl+k"])
+    # Signs are themselves, wherever the keyboard has them.
+    v.keys("gg0")
+    v.keys("$")
+    assert w.cursor[0] == len(wide(v.text.split("\n")[0])) - 1, w.cursor
+    for sign in "[]+-^~`{}":
+        v.press(sign, sign)
+        if v.halfway: assert v.press("escape") and not v.halfway
+    v.keys("gg:n")
+    assert v.ran[-2:] == ["palette", "find-next"], v.ran
+    # In an empty turn there is no letter to be on.
+    v.keys("Go")
+    assert v.press("escape") and v.text.endswith("\n") and w.cursor == (len(w.text),) * 2 and v.block
+    v.keys("u")
+    # Back from a jump, and on again.
+    v.keys("ggG")
+    at = w.cursor[1]
+    back = v.ask("go", to=at, on=False)["cursor"]
+    assert back == 0 and v.ask("go", to=back, on=True)["cursor"] == at, (back, at)
+    assert v.ask("go", to=at, on=True)["cursor"] is None
+    e = Typist(w, "emacs")
+    assert not e.block and not e.press("x", "x")
+    keys = {k for k, _ in e.map["keys"]}
+    assert {"ctrl+k", "ctrl+space", "ctrl+x ctrl+f", "ctrl+g"} <= keys, keys
+    w.cursor = 3, 3
+    e.chord("ctrl+k")
+    assert (e.text.split("\n")[0], e.clipboard) == ("\U0001f600 ", "ONE ONE")
+    e.chord("ctrl+y")
+    assert e.text.split("\n")[0] == "\U0001f600 ONE ONE"
+    # Cut from the mark, and paste it at the end.
+    e.chord("ctrl+a")
+    e.chord("ctrl+space")
+    e.chord("ctrl+f")
+    assert w.cursor == (0, 2), w.cursor
+    e.chord("ctrl+g")
+    assert w.cursor[0] == w.cursor[1]
+    # Over the edge of a turn, and none over that of the text.
+    w.cursor = (len(wide(e.text.split("\n")[0])),) * 2
+    e.chord("ctrl+f")
+    assert w.line(w.cursor[1])[0] == w.cursor[1]
+    e.chord("ctrl+b")
+    e.chord("ctrl+d")
+    assert e.text.startswith("\U0001f600 ONE ONE three four\n"), e.text
+    w.wait(w.ask("undo"))
+    was = e.text, w.state["undo"]
+    w.cursor = len(w.text), len(w.text)
+    e.chord("ctrl+d")
+    e.chord("ctrl+k")
+    w.cursor = 0, 0
+    e.chord("ctrl+b")
+    assert (e.text, w.state["undo"]) == was and w.cursor == (0, 0)
+    e.chord("ctrl+n")
+    assert e.rows == [["rows", 1, False]], e.rows
+    # Every key there is for the text is one the core knows.
+    for id in sorted({id for _, id in e.map["keys"]} - set(core)): e.does(e.ask("run", text=id))
+    w.right()
+    assert Typist(w, "vscode").map["shown"]["find-next"] == "F3"
+    assert w.wait(w.ask("close"))["ok"]
     w.p.stdin.close()
 # A text without times, imported beside its recording: the waves come, the times are found, and no letter is changed.
 with tempfile.TemporaryDirectory() as t:

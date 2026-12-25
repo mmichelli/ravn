@@ -22,6 +22,43 @@ struct Style: Decodable {
 }
 /// How the whole text is set: "plain", "serif" or "typewriter"; the size; and hundredths of it from line to line.
 struct Dress: Decodable, Equatable { var font = "plain", size = 17, apart = 145 }
+/// What the keys of Vim and Emacs, and the commands that only edit, come to.  To be done in order.
+enum Deed: Decodable {
+    /// The other end of what is selected, and the cursor.
+    case select(Int, Int)
+    case change(Change), copy(String), run(String), middle
+    /// Whether it goes after the cursor, and how many times.
+    case paste(Bool, Int)
+    /// How many down, or up, and whether what is on the way is selected.
+    case rows(Int, Bool), halves(Int, Bool)
+    /// Whether to the next one or the one before.
+    case find(String, Bool)
+    init(from decoder: Decoder) throws {
+        var all = try decoder.unkeyedContainer()
+        switch try all.decode(String.self) {
+        case "select":
+            let from = try all.decode(Int.self), to = try all.decode(Int.self)
+            self = .select(from, to)
+        case "change": self = .change(try all.decode(Change.self))
+        case "copy": self = .copy(try all.decode(String.self))
+        case "run": self = .run(try all.decode(String.self))
+        case "middle": self = .middle
+        case "paste":
+            let after = try all.decode(Bool.self), count = try all.decode(Int.self)
+            self = .paste(after, count)
+        case "rows":
+            let n = try all.decode(Int.self), on = try all.decode(Bool.self)
+            self = .rows(n, on)
+        case "halves":
+            let n = try all.decode(Int.self), on = try all.decode(Bool.self)
+            self = .halves(n, on)
+        case "find":
+            let text = try all.decode(String.self), on = try all.decode(Bool.self)
+            self = .find(text, on)
+        default: throw DecodingError.dataCorruptedError(in: all, debugDescription: "not known")
+        }
+    }
+}
 /// What is on the picture now, and until when.
 struct Subtitle: Decodable, Equatable { let lines: String; var spot: Int; let until: Double }
 /// An action that was found, what it is called, and its key.
@@ -69,8 +106,13 @@ struct Reply: Decodable {
     var ask: Ask?; var opened: Opened?; var download: Download?
     var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var times: [Double]?; var voices: [String]?; var text: String?; var versions: [Version]?; var path: String?
     var subtitle: Subtitle?; var actions: [Found]?; var keys: [[String]]?; var shown: [String: String]?
+    /// Of the keys: whether it was one of Vim's, what to do, where the cursor belongs, whether it covers a letter, and whether another key is waited for.
+    var taken: Bool?; var `do`: [Deed]?; var cursor: Int?; var block: Bool?; var waits: Bool?
+    var sets: [[String]]?; var chosen: String?
     /// Of the waves: which letter these begin at, and whether it is all.
     var from: Int?; var heights: String?; var done: Bool?
+    /// Whether the text is another now.
+    var edits: Bool { change != nil || (`do` ?? []).contains { (deed: Deed) -> Bool in if case .change = deed { return true } else { return false } } }
 }
 
 /// The words the app says.  The English text is the key; the core has the others.

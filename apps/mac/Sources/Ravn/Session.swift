@@ -140,6 +140,8 @@ enum Card { case timing, dress, picked }
     private func heard(_ r: Reply) {
         if let o = r.opened { opened(o) }
         paper.take(r)
+        if let on = r.block { block = on }
+        if let more = r.waits { halfway = more }
         if r.event == "waves", let from = r.from, let heights = r.heights {
             waves.add(from, heights)
             // The first of them: the word being said is to be seen in them too.
@@ -148,13 +150,14 @@ enum Card { case timing, dress, picked }
         }
         // The times may be others now.
         if r.rows != nil, r.event != nil { wordOld = true; showSaid() }
-        if r.change != nil { wordOld = true }
+        if r.edits { wordOld = true }
         if let o = r.opened { showStart(o.cursor) }
         if let s = r.state { take(s) }
-        if let text = r.toast { say(text) }
+        // What is wrong in the file of keys is told to every window's core, and to the user once.
+        if let text = r.toast, r.keys == nil || window == nil || NSApp.orderedWindows.first(where: { $0.delegate is Session }) === window { say(text) }
         if let d = r.download { askDownload(d.size) }
-        if r.change != nil, finding { lookSoon() }
-        if r.change != nil || r.rows != nil { showSubtitle(anew: true) }
+        if r.edits, finding { lookSoon() }
+        if r.edits || r.rows != nil { showSubtitle(anew: true) }
     }
 
     private func take(_ s: Shown) {
@@ -190,6 +193,7 @@ enum Card { case timing, dress, picked }
 
     private func died() {
         broken = true
+        (busy, early) = (false, [])
         player.pause()
         showPlaying()
         paper.stop()
@@ -222,6 +226,7 @@ enum Card { case timing, dress, picked }
             let at = NSRange(location: min(cursor, self.paper.storage.length), length: 0)
             self.paper.page.setSelectedRange(at)
             self.paper.page.reveal(at)
+            self.paper.showBlock()
         }
     }
     private func every(_ seconds: Double, _ what: Selector) -> Timer {
@@ -519,10 +524,12 @@ enum Card { case timing, dress, picked }
     /// The buttons that style what is selected come once the selection rests, and go with it.  Not while finding or timing, which select too.
     func pickSoon() {
         pickTurn += 1
-        guard paper.cursor.length > 0 else { if card == .picked { show(nil) }; return }
+        if paper.cursor.length == 0, card == .picked { show(nil) }
         let turn = pickTurn
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self, turn == self.pickTurn, self.paper.cursor.length > 0, !self.finding, self.card != .timing, !self.broken, self.window?.firstResponder === self.paper.page else { return }
+            guard let self, turn == self.pickTurn else { return }
+            self.rest()
+            guard self.paper.cursor.length > 0, !self.finding, self.card != .timing, !self.broken, self.window?.firstResponder === self.paper.page else { return }
             self.show(.picked)
         }
     }
@@ -581,6 +588,10 @@ enum Card { case timing, dress, picked }
         case "undo", "redo": step(id)
         case "find": showFind(replace: false)
         case "replace": showFind(replace: true)
+        case "find-next": goMatch(true)
+        case "find-back": goMatch(false)
+        case "place-back": goPlace(false)
+        case "place-on": goPlace(true)
         case "doubt": goDoubt(back: false)
         case "doubt-back": goDoubt(back: true)
         case "checked": check(true)
@@ -641,6 +652,133 @@ enum Card { case timing, dress, picked }
     /// What could be done when the list was asked for.
     private var could: Set<String> = []
 
+    // ---- editing with the keys ----
+
+    /// The cursor covers a letter, as in Vim outside insert.
+    private(set) var block = false { didSet { if block != oldValue { paper.showBlock() } } }
+    /// A command of Vim's is half pressed.
+    private var halfway = false
+    /// An answer about a key is waited for, and these have been pressed since.
+    private var busy = false, early: [NSEvent] = []
+    /// What the clipboard counted when a deletion or a copy was put there.
+    private var copied = -1
+
+    var inText: Bool { isOpen && !broken && window?.firstResponder === paper.page }
+    /// This window's core is to know the keys, and says what they are.
+    func readKeys() {
+        ask("keymap", ["mac": true]) { [weak self] r in
+            Commands.shared.take(r)
+            self?.halfway = false
+            self?.rest()
+        }
+    }
+
+    /// A key, first of all.  False: it goes where it would have gone.
+    func press(_ event: NSEvent) -> Bool {
+        if busy { early.append(event); return true }
+        return take(event)
+    }
+    private func take(_ event: NSEvent) -> Bool {
+        guard inText, let vim = Commands.shared.forVim(event), block || halfway || vim.always else { return Commands.shared.handle(event, in: self) }
+        about("press", ["key": vim.key, "typed": vim.typed, "mac": true]) { [weak self] r in
+            guard let self else { return }
+            if r.taken == true { self.perform(r.do ?? []); return }
+            self.busy = false
+            if !Commands.shared.handle(event, in: self) { self.pass(event) }
+            self.goOn()
+        }
+        return true
+    }
+    /// One of the commands that only edit text or move in it.
+    func hand(_ id: String) { about("run", ["text": id]) { [weak self] r in self?.perform(r.do ?? []) } }
+    /// Ask about what is selected once the text on screen is the core's.  Keys wait until it has been done.
+    private func about(_ cmd: String, _ args: [String: Any], then: @escaping (Reply) -> Void) {
+        busy = true
+        paper.calm { [weak self] in
+            guard let self else { return }
+            self.ask(cmd, self.paper.ends.merging(args) { $1 }, quiet: true, then: then)
+        }
+    }
+    /// The keys that came meanwhile, in order.
+    private func goOn() {
+        while !busy, !early.isEmpty {
+            let event = early.removeFirst()
+            if !take(event) { pass(event) }
+        }
+    }
+    /// It is nobody's: where it would have gone.
+    private func pass(_ event: NSEvent) {
+        if block, inText, !Commands.shared.harmless(event) { return }
+        if !event.modifierFlags.intersection([.command, .control]).isEmpty, NSApp.mainMenu?.performKeyEquivalent(with: event) == true { return }
+        (NSApp.keyWindow ?? window)?.sendEvent(event)
+    }
+
+    /// The text and the selection are as they are to be; the rest of it is done here.
+    private func perform(_ all: [Deed]) {
+        var moved = false
+        for deed in all {
+            switch deed {
+            case .select, .change: moved = true
+            case .copy(let text):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                copied = NSPasteboard.general.changeCount
+            case .paste(let after, let count):
+                // The answer goes on from here.
+                let ours = NSPasteboard.general.changeCount == copied, text = ours ? "" : NSPasteboard.general.string(forType: .string) ?? ""
+                about("paste", ["text": text, "kept": ours, "on": after, "count": count]) { [weak self] r in self?.perform(r.do ?? []) }
+                return
+            case .run(let id): run(id)
+            case .rows(let n, let on): rows(n, on); moved = true
+            case .halves(let n, let on): rows(n * paper.page.half(at: paper.head), on); moved = true
+            case .find(let text, let on): (what, whole, chosenToo) = (text, false, []); goAgain(on); lookSoon()
+            case .middle: stopFollowing(); paper.page.center(paper.head)
+            }
+        }
+        if moved { stopFollowing(); paper.keepInSight() }
+        rest { [weak self] in
+            self?.busy = false
+            self?.goOn()
+        }
+    }
+    private func rows(_ n: Int, _ on: Bool) {
+        let from = paper.ends["from"] as? Int ?? paper.head
+        let to = paper.page.rows(n, from: paper.head, letters: block && !on, stays: block)
+        paper.select(from: on ? from : to, to: to)
+    }
+    /// The cursor has come to rest: the core puts it on a letter where it belongs on one, and remembers where one was before a jump.
+    func rest(_ then: (() -> Void)? = nil) {
+        // Without somebody waiting it is of no use while more is on its way.
+        guard isOpen, !broken, then != nil || (!busy && !paper.waits && !paper.page.hasMarkedText()) else { then?(); return }
+        let at = paper.cursor
+        ask("rest", paper.ends, quiet: true) { [weak self] r in
+            if let self, let cursor = r.cursor.map({ self.paper.now($0) }), self.paper.cursor == at { self.paper.select(from: cursor, to: cursor) }
+            then?()
+        }
+    }
+    /// To where one was in the text before a jump, or on again.
+    private func goPlace(_ on: Bool) {
+        paper.calm { [weak self] in
+            guard let self else { return }
+            self.ask("go", ["to": self.paper.head, "on": on], quiet: true) { [weak self] r in
+                guard let self, let to = r.cursor else { return }
+                self.window?.makeFirstResponder(self.paper.page)
+                self.jump(self.paper.now(to))
+            }
+        }
+    }
+    /// Emacs looks further with the key it looks with.
+    func findOn() -> Bool {
+        guard finding, elsewhere, !what.isEmpty else { return false }
+        goMatch(true)
+        return true
+    }
+    func stopFinding() -> Bool {
+        let was = finding
+        endFind()
+        return was
+    }
+
     // ---- the text ----
 
     /// In a field and not in the transcript: undo is the field's own there.
@@ -653,7 +791,8 @@ enum Card { case timing, dress, picked }
         }
     }
 
-    private func jump(_ at: Int, _ length: Int = 0) { stopFollowing(); paper.select(at, length) }
+    /// What is gone to is not selected where letters are commands.
+    private func jump(_ at: Int, _ length: Int = 0) { stopFollowing(); paper.select(at, block && inText ? 0 : length) }
     @objc func turnBefore(_ sender: Any?) { goTurn(false) }
     @objc func turnAfter(_ sender: Any?) { goTurn(true) }
     private func goTurn(_ on: Bool) {
@@ -670,8 +809,8 @@ enum Card { case timing, dress, picked }
             guard let self else { return }
             self.ask("doubt", ["at": self.paper.cursor.location, "back": back]) { [weak self] r in
                 guard let self, let place = r.place.flatMap({ self.paper.now($0) }) else { return }
-                self.jump(place.location, place.length)
                 self.window?.makeFirstResponder(self.paper.page)
+                self.jump(place.location, place.length)
             }
         }
     }
@@ -780,6 +919,7 @@ enum Card { case timing, dress, picked }
         unsought = false
         paper.matches = []
         window?.makeFirstResponder(paper.page)
+        if block { paper.select(from: paper.cursor.location, to: paper.cursor.location) }
         pickSoon()
     }
     /// Another word is looked for: what was chosen beside the old one is of no use.
@@ -841,17 +981,31 @@ enum Card { case timing, dress, picked }
     @objc func findNext(_ sender: Any?) { goMatch(true) }
     @objc func findBefore(_ sender: Any?) { goMatch(false) }
     private func goMatch(_ on: Bool, orHere: Bool = false) {
+        if !finding { goAgain(on); return }
         // Return, pressed before the typing had paused.
         if unsought || (moment != nil && !orHere) { look(go: true); return }
-        let all = paper.matches, at = paper.cursor.location
-        guard !all.isEmpty else { showCount(); return }
-        // The first one that begins here or later; round to the other end when there is none.
-        var i = paper.match(after: at)
+        if let to = next(in: paper.matches, on, orHere) { jump(to.location, to.length) }
+        showCount()
+    }
+    /// The first one that begins here or later, or the one before; round to the other end when there is none.
+    private func next(in all: [NSRange], _ on: Bool, _ orHere: Bool = false) -> NSRange? {
+        guard !all.isEmpty else { return nil }
+        let at = paper.cursor.location
+        var i = Paper.first(of: all, after: at)
         if i < all.count, all[i].location < at { i += 1 }
         if !on { i -= 1 } else if !orHere, i < all.count, all[i].location == at { i += 1 }
-        let to = all[(i + all.count) % all.count]
-        jump(to.location, to.length)
-        showCount()
+        return all[(i + all.count) % all.count]
+    }
+    /// What was looked for last, also when the find bar is closed.
+    private func goAgain(_ on: Bool) {
+        guard !what.isEmpty else { showFind(replace: false); return }
+        paper.calm { [weak self] in
+            guard let self else { return }
+            self.ask("find", ["text": self.what, "whole": self.whole, "also": self.chosenToo]) { [weak self] r in
+                guard let self, let to = self.next(in: (r.places ?? []).compactMap { self.paper.now($0) }, on) else { return }
+                self.jump(to.location, to.length)
+            }
+        }
     }
     func replace(all: Bool) {
         paper.calm { [weak self] in
@@ -1007,7 +1161,7 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
             }
             return can(id)
         }
-        if item.action == #selector(findNext(_:)) || item.action == #selector(findBefore(_:)) { return finding }
+        if item.action == #selector(findNext(_:)) || item.action == #selector(findBefore(_:)) { return isOpen && !broken }
         if item.action == #selector(backToSound(_:)) { return isAway }
         return isOpen && !broken
     }

@@ -175,6 +175,9 @@ final class Beside: NSSplitView, NSSplitViewDelegate {
         DispatchQueue.main.async { [weak self] in self?.arrange() }
     }
     private func arrange() {
+        // The text keeps the keyboard, whatever is moved about it.
+        let focus = window?.firstResponder
+        defer { if let view = focus as? NSView, view.window != nil, window?.firstResponder !== view { window?.makeFirstResponder(view) } }
         if film.superview === self { removeArrangedSubview(film); film.removeFromSuperview() }
         isVertical = !above
         if shows { insertArrangedSubview(film, at: above ? 0 : 1) }

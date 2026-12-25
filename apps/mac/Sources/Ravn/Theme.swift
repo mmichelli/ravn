@@ -27,7 +27,8 @@ enum Theme {
     static var nsAccent: NSColor { own ? colour(0x8A3F74, 0xE0A3CC) : .controlAccentColor }
     static var accent: Color { Color(nsColor: nsAccent) }
     /// What stands on something filled with the accent.
-    static var onFill: Color { own ? Color(nsColor: colour(0xFFFFFF, 0x14121C)) : .white }
+    static var nsOnFill: NSColor { own ? colour(0xFFFFFF, 0x14121C) : .white }
+    static var onFill: Color { Color(nsColor: nsOnFill) }
     static var nsInk: NSColor { own ? colour(0x1E1A2B, 0xF0EEF5) : .labelColor }
     /// What stands beside the words: times, keys, hints.
     static var nsMuted: NSColor { own ? colour(0x1E1A2B, 0xF0EEF5, 0.62, 0.62) : .secondaryLabelColor }

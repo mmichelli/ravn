@@ -53,7 +53,8 @@ import AppKit
     /// Lines that have to be made to look as the core says, once nothing typed is on its way: places are not the same before that.
     private var bare: Range<Int>?
     /// The selection as it was, and the end of it that moves.
-    private var chosen = NSRange(), head = 0
+    private var chosen = NSRange()
+    private(set) var head = 0
     /// The text is being changed by us, not by the user.
     private var putting = false
 
@@ -88,6 +89,22 @@ import AppKit
     var cursor: NSRange { page.selectedRange() }
     /// The first and the last place of the selection, for the core.
     var span: [String: Any] { ["from": cursor.location, "to": NSMaxRange(cursor)] }
+    /// The end of the selection that stays and the one that moves, for the keys.
+    var ends: [String: Any] { ["from": cursor.location + (head == cursor.location ? cursor.length : 0), "to": head] }
+    /// As the core has it: from here, with the cursor there.
+    func select(from: Int, to: Int) {
+        let from = min(max(from, 0), storage.length), to = min(max(to, 0), storage.length)
+        page.setSelectedRange(NSRange(location: min(from, to), length: abs(to - from)))
+        (chosen, head) = (cursor, to)
+        showBlock()
+    }
+    /// The letter the cursor is on, where letters are commands.
+    func showBlock() {
+        let at = cursor, text = storage.mutableString
+        let on = session?.block == true && at.length == 0 && at.location < text.length && text.character(at: at.location) != 10
+        page.block = on ? text.rangeOfComposedCharacterSequence(at: at.location) : nil
+    }
+    func keepInSight() { page.keepInSight(head) }
     func select(_ at: Int, _ length: Int) {
         let from = min(max(at, 0), storage.length)
         let place = NSRange(location: from, length: min(max(length, 0), storage.length - from))
@@ -117,6 +134,7 @@ import AppKit
         let now = cursor
         head = NSMaxRange(now) == NSMaxRange(chosen) && now.location != chosen.location ? now.location : NSMaxRange(now)
         chosen = now
+        showBlock()
         if !putting { session?.moved() }
         session?.pickSoon()
     }
@@ -124,15 +142,18 @@ import AppKit
     /// The match one has gone to has a colour of its own, which the selection's would hide.
     private func showMatch() { page.isAtMatch = match(at: cursor) != nil }
     /// The first match that ends after a place.
-    func match(after place: Int) -> Int {
-        var low = 0, high = matches.count
-        while low < high { let mid = (low + high) / 2; if NSMaxRange(matches[mid]) <= place { low = mid + 1 } else { high = mid } }
+    func match(after place: Int) -> Int { Paper.first(of: matches, after: place) }
+    static func first(of all: [NSRange], after place: Int) -> Int {
+        var low = 0, high = all.count
+        while low < high { let mid = (low + high) / 2; if NSMaxRange(all[mid]) <= place { low = mid + 1 } else { high = mid } }
         return low
     }
     /// The number of the match that is just here.
     func match(at place: NSRange) -> Int? {
         let i = match(after: place.location)
-        return i < matches.count && matches[i] == place ? i : nil
+        guard i < matches.count else { return nil }
+        // What was found is not selected where letters are commands.
+        return matches[i] == place || (place.length == 0 && session?.block == true && matches[i].location == place.location) ? i : nil
     }
 
     /// A change that neither makes nor takes away a line.
@@ -289,7 +310,15 @@ import AppKit
             put(past(c.at), c.removed, c.text)
             if let cursor = c.cursor { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()); clearOfBar() }
         }
-        if let c = r.change, !c.text.isEmpty { strip(lines.line(at: past(c.at))..<(lines.line(at: past(c.at) + c.text.utf16.count) + 1)) }
+        if let c = r.change { undress(c) }
+        // Before the rows, which are those of the text when all of it is done.  The rest of it is the session's.
+        for deed in r.do ?? [] {
+            if case .select(let from, let to) = deed { select(from: past(from), to: past(to)) }
+            guard case .change(let c) = deed else { continue }
+            put(past(c.at), c.removed, c.text)
+            undress(c)
+            if let cursor = c.cursor { select(from: cursor, to: cursor) }
+        }
         if let r = r.rows, r.from + r.removed <= rows.count {
             rows.replaceSubrange(r.from..<(r.from + r.removed), with: r.rows)
             if let old = bare { bare = old.lowerBound..<(old.upperBound + max(0, r.rows.count - r.removed)) }
@@ -300,6 +329,7 @@ import AppKit
         if let id = r.id, id == awaited { go() }
     }
 
+    private func undress(_ c: Change) { if !c.text.isEmpty { strip(lines.line(at: past(c.at))..<(lines.line(at: past(c.at) + c.text.utf16.count) + 1)) } }
     private func strip(_ new: Range<Int>) { bare = bare.map { min($0.lowerBound, new.lowerBound)..<max($0.upperBound, new.upperBound) } ?? new }
     private func clothe() {
         guard sent.isEmpty, let all = bare else { return }
@@ -331,13 +361,15 @@ import AppKit
         let added = text.utf16.count
         guard removed > 0 || added > 0, at >= 0, removed >= 0, at + removed <= storage.length else { return }
         putting = true
-        let cursor = page.selectedRange()
+        let cursor = page.selectedRange(), backwards = head == cursor.location
         storage.replaceCharacters(in: NSRange(location: at, length: removed), with: NSAttributedString(string: text, attributes: page.style))
         let stays = kept(cursor, at, removed, added)
         // Not without need: it would forget which end Shift and an arrow move.
         if page.selectedRange() != stays { page.setSelectedRange(stays) }
+        (chosen, head) = (stays, backwards ? stays.location : NSMaxRange(stays))
         slide(at, removed, added)
         putting = false
+        showBlock()
     }
 
     /// Where a selection is after a change.  It begins at its first letter and ends after its last; a cursor stays before what is put in at it.

@@ -9,7 +9,8 @@ import SwiftUI
     static let titles: [(id: String, title: String)] = [
         ("palette", "Show all commands"), ("open", "Open a recording or a transcript"), ("import", "Import a transcript…"), ("export", "Export"),
         ("play", "Play and stop"), ("play-here", "Play from the cursor"), ("back", "Back 5 seconds"), ("on", "Forward 5 seconds"), ("slower", "Slower"), ("faster", "Faster"),
-        ("undo", "Undo"), ("redo", "Redo"), ("find", "Find"), ("replace", "Find and replace"), ("doubt", "Next doubtful word"), ("doubt-back", "Previous doubtful word"),
+        ("undo", "Undo"), ("redo", "Redo"), ("find", "Find"), ("find-next", "Next match"), ("find-back", "Previous match"), ("replace", "Find and replace"), ("place-back", "Go back"), ("place-on", "Go forward"),
+        ("doubt", "Next doubtful word"), ("doubt-back", "Previous doubtful word"),
         ("checked", "Checked to here"), ("unchecked", "Uncheck from here"), ("go-on", "First unchecked turn"), ("quote", "Copy as a quote"),
         ("bold", "Bold"), ("italic", "Italic"), ("underline", "Underline"), ("mark-yellow", "Highlight yellow"), ("mark-green", "Highlight green"), ("mark-blue", "Highlight blue"), ("plain", "Clear formatting"),
         ("style", "Text style"), ("larger", "Larger text"), ("smaller", "Smaller text"), ("usual-size", "Reset text size"),
@@ -17,18 +18,22 @@ import SwiftUI
         ("subtitle-up", "Move subtitle up"), ("subtitle-down", "Move subtitle down"), ("subtitle-left", "Move subtitle left"), ("subtitle-right", "Move subtitle right"), ("earlier", "Earlier versions"),
         ("speaker-1", "Change to speaker 1"), ("speaker-2", "Change to speaker 2"), ("speaker-3", "Change to speaker 3"), ("speaker-4", "Change to speaker 4"), ("speaker-5", "Change to speaker 5"),
         ("speaker-6", "Change to speaker 6"), ("speaker-7", "Change to speaker 7"), ("speaker-8", "Change to speaker 8"), ("speaker-9", "Change to speaker 9"),
-        ("settings", "Settings"), ("keys", "Keyboard shortcuts"), ("keymap", "Edit shortcuts"), ("about", "About Ravn"), ("close", "Close the window"),
+        ("settings", "Settings"), ("keys", "Keyboard shortcuts"), ("keys-vscode", "VS Code keys"), ("keys-vim", "Vim keys"), ("keys-emacs", "Emacs keys"), ("keymap", "Edit shortcuts"), ("about", "About Ravn"), ("close", "Close the window"),
     ]
     /// Those that need no transcript.
-    static let ofTheApp: Set<String> = ["palette", "open", "import", "settings", "keys", "keymap", "about", "close"]
+    static let ofTheApp: Set<String> = ["palette", "open", "import", "settings", "keys", "keys-vscode", "keys-vim", "keys-emacs", "keymap", "about", "close"]
+    private static let actions = Set(titles.map { $0.id })
     static func title(_ id: String) -> String { t(titles.first { $0.id == id }?.title ?? id) }
     /// The number, from 1, of the speaker a command gives the text to.
     static func speaker(_ id: String) -> Int? { id.hasPrefix("speaker-") ? Int(id.dropFirst(8)) : nil }
 
     /// The key of each as it is shown; empty when it has none.
     @Published private(set) var shown: [String: String] = [:]
+    /// Whose keys the text can be edited with, as [["vim", "Vim"]…], and whose it is.
+    @Published private(set) var sets: [[String]] = []
+    @Published private(set) var chosen = "vscode"
     /// As the core names them: "shift+cmd+p", or two in a row with a space between.  An action's own first one comes last.
-    private var keys: [(key: String, id: String)] = []
+    private var keys: [(key: String, id: String)] = [], said: [[String]] = []
     private var file = Places.data + "/keymap.json"
     private var stamp: Date?
     /// The first of two keys has been pressed.
@@ -42,19 +47,21 @@ import SwiftUI
     // ---- the file ----
 
     private func changed() -> Date? { (try? FileManager.default.attributesOfItem(atPath: file))?[.modificationDate] as? Date }
-    /// Read the keys.  What is wrong in the user's file is told in the window that asks.
-    func read(for session: Session) {
+    /// What a core says about the keys.  Each window asks its own, which has to know them too.
+    func take(_ r: Reply) {
+        guard let all = r.keys else { return }
+        if let path = r.path { file = path }
         stamp = changed()
-        session.ask("keymap", ["mac": true]) { [weak self] r in
-            guard let self, let keys = r.keys else { return }
-            self.keys = keys.compactMap { (both: [String]) -> (key: String, id: String)? in both.count == 2 ? (key: both[0], id: both[1]) : nil }
-            self.shown = r.shown ?? [:]
-            if let path = r.path, path != self.file { self.file = path; self.stamp = self.changed() }
-            Delegate.shared.keysChanged()
-        }
+        let shown = r.shown ?? [:], chosen = r.chosen ?? self.chosen
+        if all == said && shown == self.shown && chosen == self.chosen { return }
+        said = all
+        keys = all.compactMap { (both: [String]) -> (key: String, id: String)? in both.count == 2 ? (key: both[0], id: both[1]) : nil }
+        (self.shown, self.chosen, sets) = (shown, chosen, r.sets ?? [])
+        first = nil
+        Delegate.shared.keysChanged()
     }
-    /// Read them again when the file has been saved.
-    func follow(for session: Session) { if keys.isEmpty || changed() != stamp { read(for: session) } }
+    /// Whether they have to be read again: the file has been saved.
+    var old: Bool { keys.isEmpty || changed() != stamp }
 
     // ---- keys pressed ----
 
@@ -73,7 +80,10 @@ import SwiftUI
             return key + name
         }
         if let name = Commands.named[event.keyCode] { return [with(shift, name)] }
-        guard let plain = event.characters(byApplyingModifiers: [])?.lowercased(), !plain.isEmpty else { return [] }
+        var plain = event.characters(byApplyingModifiers: [])?.lowercased() ?? ""
+        // An accent that waits for a letter writes nothing yet.
+        if plain.isEmpty { plain = event.charactersIgnoringModifiers?.lowercased() ?? "" }
+        if plain.isEmpty { return [] }
         // "+" and "?" are on Shift on some keyboards and not on others.
         guard shift, let typed = event.characters(byApplyingModifiers: .shift), let sign = typed.first, !sign.isLetter else { return [with(shift, plain)] }
         return [with(true, plain), with(false, typed)]
@@ -83,23 +93,58 @@ import SwiftUI
     func press(_ event: NSEvent) -> Bool {
         // A dialog, a list that is open and what is being composed have their keys to themselves.
         guard let session = NSApp.keyWindow?.delegate as? Session, session.window?.attachedSheet == nil, !session.paper.page.hasMarkedText() else { first = nil; return false }
+        return session.press(event)
+    }
+
+    /// The key as Vim is to be asked about it, what it writes, and whether to ask also while text is typed.  Nil: it is not for Vim.
+    func forVim(_ event: NSEvent) -> (key: String, typed: String, always: Bool)? {
+        guard chosen == "vim", first == nil, let key = names(event).first else { return nil }
+        let held = event.modifierFlags, name = Commands.named[event.keyCode], always = held.contains(.control) || name == "escape"
+        if !held.intersection([.command, .control]).isEmpty { return (key, "", always) }
+        if let name { return (key, name == "space" ? " " : "", always) }
+        var typed = event.characters ?? ""
+        if typed.isEmpty { typed = event.charactersIgnoringModifiers ?? "" }
+        // A sign is itself, on whatever key a keyboard has it: "[" and "$" are on Option on many.  The letters there are nothing to Vim.
+        if typed.unicodeScalars.count == 1, typed.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 32 && !$0.properties.isAlphabetic }) { return (typed, typed, always) }
+        return (key, held.contains(.option) ? "" : typed, always)
+    }
+    /// Where letters are commands, only keys that move or do something else go on to the text: none that writes or deletes.
+    func harmless(_ event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command) { return true }
+        guard let name = Commands.named[event.keyCode] else { return false }
+        return !["enter", "space", "backspace", "delete"].contains(name)
+    }
+
+    /// Do what the keymap has a key for.
+    func handle(_ event: NSEvent, in session: Session) -> Bool {
         let names = self.names(event)
         if let one = first {
             first = nil
-            if let two = keys.first(where: { both in names.contains { both.key == "\(one) \($0)" } }) { session.run(two.id) }
+            if let two = keys.first(where: { both in names.contains { both.key == "\(one) \($0)" } }) { _ = run(two.id, in: session) }
             return true
         }
         // In a field, Option writes signs and moves by words.
         if session.elsewhere, Commands.named[event.keyCode]?.hasPrefix("f") != true, event.modifierFlags.intersection([.command, .control]).isEmpty { return false }
         for name in names {
             if let one = keys.first(where: { $0.key == name }) {
-                guard session.can(one.id) else { return false }
-                session.run(one.id)
-                return true
+                if run(one.id, in: session) { return true }
+                continue
             }
             if keys.contains(where: { $0.key.hasPrefix(name + " ") }) { first = name; return true }
         }
         return false
+    }
+    private func run(_ id: String, in session: Session) -> Bool {
+        guard Commands.actions.contains(id) else {
+            // These are for the text; a field has its own.
+            if session.inText { session.hand(id); return true }
+            return id == "cancel" && session.stopFinding()
+        }
+        // Emacs looks further with the key it looks with.
+        if id == "find", chosen == "emacs", session.findOn() { return true }
+        guard session.can(id) else { return false }
+        session.run(id)
+        return true
     }
 
     // ---- keys in the menus ----

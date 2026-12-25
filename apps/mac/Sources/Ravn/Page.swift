@@ -138,7 +138,7 @@ final class Page: NSTextView {
     func wear() {
         backgroundColor = Theme.nsGround
         showSelection()
-        insertionPointColor = Theme.nsAccent
+        showCursor()
         typingAttributes = style
         if let storage = textStorage, storage.length > 0 { storage.addAttribute(.foregroundColor, value: Theme.nsInk, range: NSRange(location: 0, length: storage.length)) }
         needsDisplay = true
@@ -149,6 +149,33 @@ final class Page: NSTextView {
     private func showSelection() {
         selectedTextAttributes = [.backgroundColor: isAtMatch ? NSColor.clear : NSColor.selectedTextBackgroundColor]
         needsDisplay = true
+    }
+
+    /// The letter the cursor covers, where letters are commands.  At the end of a line there is none, and the usual cursor is there.
+    var block: NSRange? { didSet { if block != oldValue { redraw(oldValue); redraw(block); showCursor() } } }
+    private var focused = false { didSet { redraw(block) } }
+    /// The usual cursor is there all the same, without a colour: hidden in another way it might not be moved by the arrows.
+    private func showCursor() { insertionPointColor = block == nil ? Theme.nsAccent : .clear }
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        focused = true
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        focused = false
+        return true
+    }
+    /// Over the letter, which is written again on it.
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard focused, let block, let storage = textStorage, sees(block), let box = boxes(block).first else { return }
+        Theme.nsAccent.setFill()
+        box.fill()
+        let letter = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: block))
+        letter.addAttribute(.foregroundColor, value: Theme.nsOnFill, range: NSRange(location: 0, length: letter.length))
+        // The box begins one size of the font above the line the letters stand on.
+        letter.draw(at: NSPoint(x: box.minX, y: box.minY + reading.pointSize - reading.ascender))
     }
 
     // ---- the column ----
@@ -196,7 +223,7 @@ final class Page: NSTextView {
         }
         for place in paper.matches[paper.match(after: shown.location)...] {
             if place.location >= NSMaxRange(shown) { break }
-            fill(place, isAtMatch && place == selectedRange() ? Theme.matchNow : Theme.match)
+            fill(place, isAtMatch && place.location == selectedRange().location ? Theme.matchNow : Theme.match)
         }
         if let said = paper.said, said.location <= NSMaxRange(shown), NSMaxRange(said) >= shown.location { fill(said, Theme.said) }
 
@@ -318,6 +345,73 @@ final class Page: NSTextView {
         enclosingScrollView?.reflectScrolledClipView(clip)
     }
 
+    /// Bring a place into sight, and no further than that.
+    func keepInSight(_ place: Int) {
+        scrollRangeToVisible(NSRange(location: place, length: 0))
+        clearOfBar(place)
+    }
+    /// Have a place in the middle of what is in sight.
+    func center(_ place: Int) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let line = box(at: NSRange(location: place, length: 0)), seen = clip.bounds
+        clip.setBoundsOrigin(NSPoint(x: seen.minX, y: max(0, min(line.midY - (seen.height - covered) / 2, frame.height - seen.height))))
+        enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    // ---- by the rows on the screen ----
+
+    /// How far across one was when going up or down began, for as long as nothing else has moved the cursor.
+    private var column: (x: CGFloat, at: Int)?
+
+    private func breaks(_ place: Int) -> Bool { textStorage?.mutableString.character(at: place) == 10 }
+    /// The row a place is on: its letters, with the break that ends it, and its box in the column.
+    private func row(of place: Int) -> (letters: NSRange, box: NSRect) {
+        guard let layout = layoutManager, let length = textStorage?.length else { return (NSRange(), .zero) }
+        // The empty row after a last break has no letters.
+        if place >= length, length == 0 || breaks(length - 1) { return (NSRange(location: length, length: 0), layout.extraLineFragmentRect) }
+        var glyphs = NSRange()
+        let box = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: min(place, length - 1)), effectiveRange: &glyphs)
+        return (layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil), box)
+    }
+    private func across(_ place: Int) -> CGFloat {
+        guard let layout = layoutManager, let container = textContainer, let length = textStorage?.length else { return 0 }
+        if place < length { return row(of: place).box.minX + layout.location(forGlyphAt: layout.glyphIndexForCharacter(at: place)).x }
+        if length == 0 || breaks(length - 1) { return container.lineFragmentPadding }
+        return layout.boundingRect(forGlyphRange: NSRange(location: layout.glyphIndexForCharacter(at: length - 1), length: 1), in: container).maxX
+    }
+    /// So many rows down from a place, or up.  `letters`: on a letter, and not after the last one.  Past the first row and the last is
+    /// the start of the text and the end of it; with `stays` one goes no further than there are rows.
+    func rows(_ n: Int, from place: Int, letters: Bool, stays: Bool) -> Int {
+        guard let length = textStorage?.length else { return place }
+        let x: CGFloat
+        if let was = column, was.at == place { x = was.x } else { x = across(place) }
+        var on = row(of: place), left = abs(n)
+        while left > 0 {
+            let next = n > 0 ? NSMaxRange(on.letters) : on.letters.location - 1
+            if next < 0 || (n > 0 && (on.letters.length == 0 || (next == length && !breaks(length - 1)))) { break }
+            on = row(of: next)
+            left -= 1
+        }
+        if left > 0, !stays { column = nil; return n < 0 ? 0 : length }
+        if left == abs(n) { return place }
+        let to = nearest(x, on.letters, on.box, letters)
+        column = (x: x, at: to)
+        return to
+    }
+    private func nearest(_ x: CGFloat, _ row: NSRange, _ box: NSRect, _ letters: Bool) -> Int {
+        guard let layout = layoutManager, let container = textContainer, let text = textStorage?.mutableString, row.length > 0 else { return row.location }
+        let last = NSMaxRange(row) - 1
+        var end = breaks(last) ? last : NSMaxRange(row)
+        // After the last letter of a row that goes on is the next row.
+        if end > row.location, letters || (!breaks(last) && end < text.length) { end = text.rangeOfComposedCharacterSequence(at: end - 1).location }
+        var part: CGFloat = 0
+        var at = layout.characterIndex(for: NSPoint(x: x, y: box.midY), in: container, fractionOfDistanceBetweenInsertionPoints: &part)
+        if part > 0.5, at < text.length { at = NSMaxRange(text.rangeOfComposedCharacterSequence(at: at)) }
+        return min(max(at, row.location), end)
+    }
+    /// How many rows half of what is in sight is.
+    func half(at place: Int) -> Int { max(1, Int((visibleRect.height - covered) / max(row(of: place).box.height, 1) / 2)) }
+
     // ---- typing ----
 
     /// How deep we are in the text view's own handling of what was typed.
@@ -342,9 +436,26 @@ final class Page: NSTextView {
         // Tab plays and stops.
         if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, !hasMarkedText() { paper.session?.playStop(); return }
         paper.session?.stopFollowing()
-        super.keyDown(with: event)
+        // To the ends of the row, as elsewhere than on a Mac; a Mac would only scroll.
+        if event.keyCode == 115 || event.keyCode == 119, event.modifierFlags.intersection([.command, .option, .control]).isEmpty, !hasMarkedText() {
+            switch (event.keyCode == 115, event.modifierFlags.contains(.shift)) {
+            case (true, false): moveToLeftEndOfLine(nil)
+            case (true, true): moveToLeftEndOfLineAndModifySelection(nil)
+            case (false, false): moveToRightEndOfLine(nil)
+            case (false, true): moveToRightEndOfLineAndModifySelection(nil)
+            }
+        } else { super.keyDown(with: event) }
         paper.clearOfBar()
     }
+    // At the edges of the text there is nothing to delete, and nothing to beep about.
+    private var atStart: Bool { selectedRange() == NSRange(location: 0, length: 0) }
+    private var atEnd: Bool { selectedRange() == NSRange(location: textStorage?.length ?? 0, length: 0) }
+    override func deleteBackward(_ sender: Any?) { if !atStart { super.deleteBackward(sender) } }
+    override func deleteWordBackward(_ sender: Any?) { if !atStart { super.deleteWordBackward(sender) } }
+    override func deleteToBeginningOfLine(_ sender: Any?) { if !atStart { super.deleteToBeginningOfLine(sender) } }
+    override func deleteToEndOfParagraph(_ sender: Any?) { if !atEnd { super.deleteToEndOfParagraph(sender) } }
+    override func deleteForward(_ sender: Any?) { if !atEnd { super.deleteForward(sender) } }
+    override func deleteWordForward(_ sender: Any?) { if !atEnd { super.deleteWordForward(sender) } }
     /// Escape would offer to finish the word.
     override func complete(_ sender: Any?) { paper?.session?.escape() }
     override func cancelOperation(_ sender: Any?) { paper?.session?.escape() }
@@ -369,6 +480,7 @@ final class Page: NSTextView {
         session.stopFollowing()
         guard event.modifierFlags.contains(.command) else {
             super.mouseDown(with: event)
+            session.rest()
             // It has been let go by now.  A click that selects nothing goes there in the recording.
             let up = window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow
             if event.clickCount == 1, !event.modifierFlags.contains(.shift), selectedRange().length == 0, hypot(up.x - event.locationInWindow.x, up.y - event.locationInWindow.y) < 5 { session.goSentence() }
@@ -378,6 +490,14 @@ final class Page: NSTextView {
         paper.calm { [weak self] in
             self?.setSelectedRange(NSRange(location: min(at, paper.storage.length), length: 0))
             session.playHere()
+        }
+    }
+    /// The buttons on the side of a mouse.
+    override func otherMouseDown(with event: NSEvent) {
+        switch event.buttonNumber {
+        case 3: paper?.session?.run("place-back")
+        case 4: paper?.session?.run("place-on")
+        default: super.otherMouseDown(with: event)
         }
     }
     /// Three clicks take the turn, without the break after it.

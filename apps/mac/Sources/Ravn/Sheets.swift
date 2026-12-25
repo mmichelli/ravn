@@ -164,6 +164,7 @@ struct WhoView: View {
 
 struct SettingsView: View {
     @ObservedObject private var look = Look.shared
+    @ObservedObject private var commands = Commands.shared
     /// Asks a core of the settings' own, which keeps what was chosen.
     private let ask: (String, [String: Any], @escaping (Reply) -> Void) -> Void
     /// The people whose voices are known, once the core has said who they are.
@@ -192,6 +193,11 @@ struct SettingsView: View {
                     }
                 }
                 Toggle(t("Click text to jump in the recording"), isOn: Binding(get: { look.clickGoes }, set: { look.clickGoes = $0; keep(["click_goes": $0]) }))
+            }
+            Section {
+                Picker(t("Keyboard shortcuts"), selection: Binding(get: { commands.chosen }, set: { Delegate.shared.use(keys: $0) })) {
+                    ForEach(commands.sets.filter { $0.count == 2 }, id: \.self) { Text($0[1]).tag($0[0]) }
+                }
             }
             Section(t("Saved voices")) {
                 Text(t(voices.isEmpty ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer.")).foregroundStyle(Theme.muted)

@@ -52,7 +52,8 @@ import SwiftUI
         s.start { [weak self, weak s] in
             guard let self, let s else { return }
             // The first to answer brings the words the menus are in.
-            if !self.worded { self.worded = true; self.makeMenus(); Commands.shared.read(for: s) }
+            if !self.worded { self.worded = true; self.makeMenus() }
+            s.readKeys()
             s.show()
             then(s)
         }
@@ -101,6 +102,7 @@ import SwiftUI
         case "keymap": editKeys()
         case "about": about()
         case "close": NSApp.keyWindow?.performClose(nil)
+        case "keys-vscode", "keys-vim", "keys-emacs": use(keys: String(id.dropFirst(5)))
         default: break
         }
     }
@@ -112,7 +114,17 @@ import SwiftUI
         return id != "palette" && Commands.ofTheApp.contains(id)
     }
 
-    @objc private func followKeys() { if let s = sessions.first(where: { !$0.service.stopped && $0.window != nil }) { Commands.shared.follow(for: s) } }
+    @objc private func followKeys() { if Commands.shared.old { readKeys() } }
+    /// Each window's core has to read them.
+    private func readKeys() {
+        for s in sessions where s.window != nil { s.readKeys() }
+        if sessions.isEmpty { keeper?.send("keymap", ["mac": true]) { Commands.shared.take($0) } }
+    }
+    /// Edit with the keys of another program.
+    func use(keys set: String) {
+        let service = sessions.first { !$0.service.stopped }?.service ?? keeper
+        service?.send("settings", ["keys": set]) { [weak self] _ in self?.readKeys() }
+    }
     func keysChanged() {
         makeMenus()
         for s in sessions { s.keysChanged() }
@@ -196,11 +208,14 @@ import SwiftUI
             own("New window", #selector(newWindow(_:)), "cmd+n"), item("open", "Open…"), item("import"), line(),
             item("export", "Export…"), item("earlier"), item("another"), line(), item("close", "Close"),
         ])
+        // The Mac's keys for these work beside Ravn's own.
+        let again = own("The next match", #selector(Session.findNext(_:)), "cmd+g"), before = own("The match before", #selector(Session.findBefore(_:)), "shift+cmd+g")
+        for i in [again, before] { i.isHidden = true; i.allowsKeyEquivalentWhenHidden = true }
         let edit = menu("Edit", [
             item("undo"), item("redo"), line(),
             own("Cut", #selector(NSText.cut(_:)), "cmd+x"), own("Copy", #selector(NSText.copy(_:)), "cmd+c"), item("quote"),
             own("Paste", #selector(NSText.paste(_:)), "cmd+v"), own("Select all", #selector(NSText.selectAll(_:)), "cmd+a"), line(),
-            item("find"), item("replace"), own("The next match", #selector(Session.findNext(_:)), "cmd+g"), own("The match before", #selector(Session.findBefore(_:)), "shift+cmd+g"), line(),
+            item("find"), item("replace"), item("find-next"), item("find-back"), again, before, line(),
             item("palette"),
         ])
         let look = menu("Text style", [
@@ -213,7 +228,7 @@ import SwiftUI
         ])
         let speakers = (1...9).map { (n: Int) -> NSMenuItem in item("speaker-\(n)") }
         let turns: [NSMenuItem] = [
-            own("Previous turn", #selector(Session.turnBefore(_:)), "cmd+up"), own("Next turn", #selector(Session.turnAfter(_:)), "cmd+down"), line(),
+            own("Previous turn", #selector(Session.turnBefore(_:)), "cmd+up"), own("Next turn", #selector(Session.turnAfter(_:)), "cmd+down"), item("place-back"), item("place-on"), line(),
             item("doubt"), item("doubt-back"), line(), item("checked"), item("unchecked"), item("go-on"), line(), own("Speaker", #selector(Session.whoHere(_:)), "cmd+k"),
         ]
         let transcript = menu("Transcript", turns + speakers)
