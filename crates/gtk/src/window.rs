@@ -12,7 +12,7 @@ use std::{cell::{Cell, RefCell}, io::{BufRead, BufReader}, path::{Path, PathBuf}
 pub const KEYS: &[(&str, &[&str])] = &[
     ("play", &["<Ctrl>space"]), ("play-here", &["<Ctrl>j"]), ("back", &["<Alt>Left"]), ("on", &["<Alt>Right"]),
     ("slower", &["<Alt>minus"]), ("faster", &["<Alt>plus", "<Alt>equal"]), ("undo", &["<Ctrl>z"]), ("redo", &["<Ctrl><Shift>z", "<Ctrl>y"]),
-    ("find", &["<Ctrl>f"]), ("replace", &["<Ctrl>h"]), ("doubt", &["F8"]), ("doubt-back", &["<Shift>F8"]), ("checked", &["<Ctrl>Return"]), ("unchecked", &["<Ctrl><Shift>Return"]),
+    ("find", &["<Ctrl>f"]), ("replace", &["<Ctrl>h"]), ("doubt", &["F8"]), ("doubt-back", &["<Shift>F8"]), ("checked", &["<Ctrl>Return"]), ("unchecked", &["<Ctrl><Shift>Return"]), ("go-on", &["F7"]), ("settings", &["<Ctrl>comma"]),
     ("export", &["<Ctrl>e"]), ("quote", &["<Ctrl><Shift>c"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]),
 ];
 fn models_dir() -> PathBuf { std::env::var_os("RAVN_MODELS").map_or_else(|| data().join("models"), PathBuf::from) }
@@ -30,6 +30,8 @@ pub struct Win {
     view: gtk::TextView, margin: Margin, scroll: gtk::ScrolledWindow, follow_btn: gtk::Revealer,
     play: gtk::Button, time: gtk::Label, place: gtk::Scale, length: gtk::Label, speed: gtk::Label, note: gtk::Label, doubt: gtk::Button, progress: gtk::ProgressBar,
     find_bar: gtk::SearchBar, find_text: gtk::SearchEntry, with: gtk::Entry, count: gtk::Label, with_row: gtk::Box, whole: gtk::ToggleButton,
+    /// Other spellings of what is looked for, and those the user has taken along.
+    also: gtk::Box, taken_along: RefCell<Vec<String>>,
     open: RefCell<Option<Open>>, player: Option<Player>, engine: RefCell<Option<Child>>, run: Cell<u32>,
     /// Set while the screen is being changed to what the document says.
     applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
@@ -74,8 +76,9 @@ impl Win {
                 speed: gtk::Label::builder().css_classes(["time"]).width_chars(5).build(), note: gtk::Label::builder().css_classes(["caption", "quiet"]).ellipsize(pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build(),
                 doubt: gtk::Button::builder().css_classes(["flat", "caption"]).visible(false).build(),
                 progress: gtk::ProgressBar::builder().css_classes(["osd"]).visible(false).build(),
-                find_bar: gtk::SearchBar::new(), find_text: gtk::SearchEntry::builder().placeholder_text(t("Find")).hexpand(true).build(), with: gtk::Entry::builder().placeholder_text(t("Replace with")).hexpand(true).build(),
+                find_bar: gtk::SearchBar::new(), find_text: gtk::SearchEntry::builder().placeholder_text(t("Find a word, or a time such as 12:34")).hexpand(true).build(), with: gtk::Entry::builder().placeholder_text(t("Replace with")).hexpand(true).build(),
                 count: gtk::Label::builder().css_classes(["time", "quiet"]).width_chars(12).build(), with_row: gtk::Box::new(gtk::Orientation::Horizontal, 6),
+                also: gtk::Box::builder().spacing(6).visible(false).build(), taken_along: RefCell::default(),
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false) };
@@ -119,6 +122,7 @@ impl Win {
         self.with_row.append(&gtk::Button::builder().label(t("Replace all")).action_name("win.replace-all").build());
         let both = gtk::Box::new(gtk::Orientation::Vertical, 6);
         both.append(&first);
+        both.append(&self.also);
         both.append(&self.with_row);
         self.find_bar.set_child(Some(&adw::Clamp::builder().maximum_size(720).child(&both).build()));
         self.find_bar.connect_entry(&self.find_text);
@@ -163,7 +167,7 @@ impl Win {
         head.pack_start(&button("edit-undo-symbolic", "Undo (Ctrl+Z)", "undo"));
         head.pack_start(&button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Earlier versions", "win.earlier"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
         head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program (Ctrl+E)")).action_name("win.export").build());
         head.pack_end(&button("edit-find-symbolic", "Find (Ctrl+F)", "find"));
@@ -199,6 +203,8 @@ impl Win {
         act("doubt-back", |w| w.go_doubt(false));
         act("checked", |w| w.set_checked(true));
         act("unchecked", |w| w.set_checked(false));
+        act("go-on", |w| w.go_unchecked());
+        act("settings", |w| w.settings());
         act("export", |w| w.export());
         act("open", |w| w.choose());
         act("quote", |w| w.quote());
@@ -269,7 +275,7 @@ impl Win {
 
         let f = self.with(|w, to: f64| if !w.moving.get() { w.seek(to); w.following.set(true); w.show_said(true) });
         self.place.connect_value_changed(move |s| f(s.value()));
-        let f = self.with(|w, ()| w.show_matches(true));
+        let f = self.with(|w, ()| w.sought());
         self.find_text.connect_search_changed(move |_| f(()));
         let f = self.with(|w, ()| w.go_match(true));
         self.find_text.connect_activate(move |_| f(()));
@@ -409,7 +415,7 @@ impl Win {
         let on = |name: &str, yes: bool| if let Some(a) = self.win.lookup_action(name).and_downcast::<gio::SimpleAction>() { a.set_enabled(yes) };
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
-        for name in ["export", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker"] { on(name, p.is_some()) }
+        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker"] { on(name, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
             self.doubt.set_visible(doubts > 0);
@@ -423,7 +429,12 @@ impl Win {
 
     fn select(&self, at: usize, len: usize) {
         let b = self.view.buffer();
+        // Going somewhere is not selecting with the mouse: what the middle button pastes stays what it
+        // was, and the search field, which would lose it, keeps its own selection.
+        let primary = self.view.primary_clipboard();
+        b.remove_selection_clipboard(&primary);
         b.select_range(&b.iter_at_offset((at + len) as i32), &b.iter_at_offset(at as i32));
+        b.add_selection_clipboard(&primary);
         self.view.scroll_to_mark(&b.get_insert(), 0.12, false, 0.0, 0.0);
     }
 
@@ -451,6 +462,12 @@ impl Win {
         self.doc(|p| { let (turn, _) = p.doc.place(at); if let Some(t) = p.doc.turns.get(turn) { p.checked = if yes { t.ends() } else if turn == 0 { 0.0 } else { p.doc.turns[turn - 1].ends() } } });
         self.touched();
         if yes { self.go_turn(true) }
+    }
+
+    /// To the first turn that is not checked.
+    fn go_unchecked(&self) {
+        let to = self.doc(|p| p.doc.turns.iter().position(|t| t.ends() > p.checked + 0.01).map(|i| p.doc.offset(i))).flatten();
+        match to { Some(at) => { self.stop_following(); self.select(at, 0); self.view.grab_focus(); } None => self.toast(&t("All of it is checked.")) }
     }
 
     // ---- who is speaking ----
@@ -518,10 +535,39 @@ impl Win {
         if let Some((a, z)) = b.selection_bounds() { let s = b.text(&a, &z, false); if !s.contains('\n') && !s.is_empty() { self.find_text.set_text(&s) } }
         self.find_bar.set_search_mode(true);
         self.find_text.grab_focus();
-        self.find_text.select_region(0, -1);
+        // The bar puts the cursor where it was once it is there: what is typed next is to replace what stands.
+        let f = self.with(|w, ()| w.find_text.select_region(0, -1));
+        glib::idle_add_local_once(move || f(()));
         self.show_matches(false);
     }
-    fn matches(&self) -> Vec<(usize, usize)> { let what = self.find_text.text(); self.doc(|p| find::find(&p.doc, &what, false, self.whole.is_active())).unwrap_or_default() }
+    fn matches(&self) -> Vec<(usize, usize)> {
+        let mut what = vec![self.find_text.text().to_string()];
+        what.extend(self.taken_along.borrow().iter().cloned());
+        self.doc(|p| find::any(&p.doc, &what, self.whole.is_active())).unwrap_or_default()
+    }
+    /// What is looked for is another word now: offer the other ways the text spells it.
+    fn sought(&self) {
+        self.taken_along.borrow_mut().clear();
+        while let Some(c) = self.also.first_child() { self.also.remove(&c) }
+        let what = self.find_text.text();
+        if let Some(time) = find::time(&what) {
+            let span = self.doc(|p| p.doc.word_from(time).and_then(|(turn, w)| p.doc.span(turn, w))).flatten();
+            if let Some((a, n)) = span {
+                let b = self.view.buffer();
+                b.remove_tag_by_name("match", &b.start_iter(), &b.end_iter());
+                self.seek(time); self.stop_following(); self.select(a, n); return self.count.set_label(&clock(time)) }
+        }
+        let others = self.doc(|p| find::alike(&p.doc, &what)).unwrap_or_default();
+        self.also.set_visible(!others.is_empty());
+        if !others.is_empty() { self.also.append(&gtk::Label::builder().label(t("Also spelled")).css_classes(["quiet"]).build()) }
+        for (word, n) in others {
+            let b = gtk::ToggleButton::builder().label(format!("{word}  {n}")).tooltip_text(t("Find and replace this too")).build();
+            let f = self.with(move |w, on: bool| { { let mut all = w.taken_along.borrow_mut(); all.retain(|a| *a != word); if on { all.push(word.clone()) } } w.show_matches(true) });
+            b.connect_toggled(move |b| f(b.is_active()));
+            self.also.append(&b);
+        }
+        self.show_matches(true);
+    }
     fn show_matches(&self, go: bool) {
         let b = self.view.buffer();
         b.remove_tag_by_name("match", &b.start_iter(), &b.end_iter());
@@ -613,17 +659,24 @@ impl Win {
         self.time.set_label(&clock(now));
     }
     fn stop_following(&self) { self.following.set(false); self.show_follow() }
-    fn show_follow(&self) { self.follow_btn.set_reveal_child(!self.following.get() && self.player.as_ref().is_some_and(Player::is_playing)) }
+    /// The way back to the sound is offered when the word being said is out of sight.
+    fn show_follow(&self) {
+        let away = || self.said.get().is_some_and(|(at, _)| {
+            let (seen, word) = (self.view.visible_rect(), self.view.iter_location(&self.view.buffer().iter_at_offset(at as i32)));
+            word.y() + word.height() < seen.y() || word.y() > seen.y() + seen.height()
+        });
+        self.follow_btn.set_reveal_child(!self.following.get() && self.player.as_ref().is_some_and(Player::is_playing) && away());
+    }
 
     /// Mark the word that is being said, and keep it in sight while the view follows.
     fn show_said(&self, go: bool) {
         let now = self.player.as_ref().map_or(0.0, Player::time);
         let span = self.doc(|p| p.doc.word_at_time(now).and_then(|(turn, w)| p.doc.span(turn, w))).flatten();
-        self.show_follow();
-        if span == self.said.get() && !go { return }
+        if span == self.said.get() && !go { return self.show_follow() }
         let b = self.view.buffer();
         b.remove_tag_by_name("said", &b.start_iter(), &b.end_iter());
         self.said.set(span);
+        self.show_follow();
         let Some((at, len)) = span else { return };
         let mut from = b.iter_at_offset(at as i32);
         b.apply_tag_by_name("said", &from, &b.iter_at_offset((at + len) as i32));
@@ -790,7 +843,7 @@ impl Win {
 
     fn find_sound(&self, recording: &Path, time: f64) {
         let Some(p) = &self.player else { return };
-        if !recording.exists() { return }
+        if !recording.is_file() { return }
         let f = self.with(|w, whole: bool| {
             if let Some(p) = &w.player { p.pause() }
             w.show_play();
@@ -808,7 +861,8 @@ impl Win {
         let open = self.open.borrow();
         let Some(o) = open.as_ref() else { return };
         let (text, button) = if let Some(why) = &o.saver.failed { (fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), None) }
-            else if !o.recording.exists() { (t("The recording is not where it was. The text is here."), Some(t("Find it…"))) }
+            else if o.project.media.as_os_str().is_empty() { (t("This text has no recording yet."), Some(t("Choose one…"))) }
+            else if !o.recording.is_file() { (t("The recording is not where it was. The text is here."), Some(t("Find it…"))) }
             else if self.engine.borrow().is_none() && (o.project.duration == 0.0 || o.project.heard + 1.0 < o.project.duration) && !o.project.finished { (fill("Written down to {time}.", &[("time", &clock(o.project.heard))]), Some(t("Go on"))) }
             else { (String::new(), None) };
         self.banner.set_title(&text);
@@ -816,7 +870,7 @@ impl Win {
         self.banner.set_revealed(!text.is_empty());
     }
     fn finish_or_find(&self) {
-        let there = self.open.borrow().as_ref().is_some_and(|o| o.recording.exists());
+        let there = self.open.borrow().as_ref().is_some_and(|o| o.recording.is_file());
         if there { return self.listen() }
         let f = self.with(|w, path: PathBuf| {
             if let Some(o) = w.open.borrow_mut().as_mut() { o.recording = path.clone(); o.project.media = path.clone(); }
@@ -998,12 +1052,41 @@ impl Win {
         ask.save(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });
     }
 
+    fn settings(&self) {
+        let now = Settings::load();
+        let d = adw::PreferencesDialog::builder().title(t("Settings")).content_width(520).build();
+        let page = adw::PreferencesPage::new();
+        let playing = adw::PreferencesGroup::builder().title(t("Playing")).build();
+        let back = adw::SpinRow::with_range(0.0, 10.0, 0.5);
+        back.set_title(&t("Step back when stopped"));
+        back.set_subtitle(&t("In seconds. It starts again a little before where you stopped."));
+        back.set_value(now.step_back);
+        back.connect_value_notify(|r| { let v = r.value(); Settings::change(|s| s.step_back = v) });
+        playing.add(&back);
+        let look = adw::PreferencesGroup::builder().title(t("Colours")).build();
+        let own = adw::SwitchRow::builder().title(t("The computer's colours")).subtitle(t("In place of Ravn's own. On Omarchy they follow the theme.")).active(now.computer_colours).build();
+        own.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.computer_colours = v); crate::colours::wear() });
+        look.add(&own);
+        let files = adw::PreferencesGroup::builder().title(t("Where things are")).description(t("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.")).build();
+        for (name, dir) in [("Earlier versions", data().join("versions")), ("Speech models", models_dir())] {
+            let row = adw::ActionRow::builder().title(t(name)).subtitle(glib::markup_escape_text(&dir.display().to_string())).build();
+            let b = gtk::Button::builder().icon_name("folder-open-symbolic").tooltip_text(t("Show in the file manager")).valign(gtk::Align::Center).css_classes(["flat"]).build();
+            let win = self.win.clone();
+            b.connect_clicked(move |_| { let _ = std::fs::create_dir_all(&dir); gtk::FileLauncher::new(Some(&gio::File::for_path(&dir))).launch(Some(&win), gio::Cancellable::NONE, |_| {}) });
+            row.add_suffix(&b);
+            files.add(&row);
+        }
+        for g in [&playing, &look, &files] { page.add(g) }
+        d.add(&page);
+        d.present(Some(&self.win));
+    }
+
     fn keys(&self) {
         let d = adw::Dialog::builder().title(t("Keys")).content_width(440).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
         for (what, key) in [("Play and stop", "Tab"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
             ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"),
-            ("Checked to here", "Ctrl+Enter"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E")] {
+            ("Checked to here", "Ctrl+Enter"), ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E")] {
             let row = adw::ActionRow::builder().title(t(what)).build();
             row.add_suffix(&gtk::Label::builder().label(key).css_classes(["quiet"]).build());
             list.append(&row);

@@ -160,6 +160,7 @@ impl App {
         if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
         let there = o.recording.is_file();
         let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null }) }
+            else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…") }) }
             else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…") }) }
             else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on") }) }
             else { Value::Null };

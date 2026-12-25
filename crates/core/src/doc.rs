@@ -256,6 +256,14 @@ impl Doc {
         })
     }
 
+    /// The word a written time points at.  Times are written without their fractions, so it is
+    /// the first that begins within that second; or else the one being said.
+    pub fn word_from(&self, time: f64) -> Option<(usize, usize)> {
+        let near = self.turns.iter().enumerate().skip(self.turns.partition_point(|t| t.ends() < time)).take(3)
+            .find_map(|(i, t)| t.words.iter().position(|w| (time..time + 1.0).contains(&w.start)).map(|w| (i, w)));
+        near.or_else(|| self.word_at_time(time))
+    }
+
     /// When the word at a character was said: the word it is in, or the next one.
     pub fn time_at(&self, at: usize) -> f64 {
         let (i, c) = self.place(at);
@@ -590,5 +598,13 @@ mod tests {
             while let Some(c) = d.undo() { text = apply(&text, &c) }
             assert_eq!((d.turns, text), (first.clone(), joined(&first)));
         }
+    }
+
+    #[test]
+    fn a_written_time_points_at_the_word_it_was_written_for() {
+        let words: Vec<_> = [("det?", 68.1, 69.0), ("Den", 69.9, 70.1), ("er", 70.1, 70.3)].iter().map(|(w, a, b)| (w.to_string(), *a, *b, 1.0)).collect();
+        let d = Doc::new(vec![], vec![Turn::heard(None, "", &words[..1]), Turn::heard(None, "", &words[1..])]);
+        assert_eq!((d.word_from(69.0), d.word_from(68.0), d.word_from(70.0)), (Some((1, 0)), Some((0, 0)), Some((1, 1))));
+        assert_eq!(d.word_from(500.0), d.word_at_time(500.0));
     }
 }

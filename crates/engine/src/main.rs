@@ -53,6 +53,29 @@ fn who(voices: &[(f64, f64, usize)], from: f64, to: f64) -> Option<usize> {
     near.iter().map(|v| (v.1.min(to) - v.0.max(from), v.2)).max_by(|a, b| a.0.total_cmp(&b.0)).filter(|(over, _)| *over > -3.0).map(|(_, who)| who)
 }
 
+/// Voices change between sentences.  One or two words cut from the sentence they stand in are
+/// said by whoever says the rest of it.
+fn whole_sentences(heard: &[Heard], speakers: &mut [Option<usize>]) {
+    let ends = |i: usize| heard[i].0.ends_with(['.', '?', '!', '…']);
+    let mut from = 0;
+    while from < heard.len() {
+        let to = (from..heard.len()).find(|&i| ends(i)).unwrap_or(heard.len() - 1);
+        let mut at = from;
+        while at <= to {
+            let next = (at..=to).find(|&i| speakers[i] != speakers[at]).unwrap_or(to + 1);
+            // The longer of its neighbours in the sentence.
+            let run = |i: usize, step: isize| (0..).map(|n| i as isize + n * step).take_while(|&j| j >= from as isize && j <= to as isize && speakers[j as usize] == speakers[i]).count();
+            let (left, right) = (if at > from { run(at - 1, -1) } else { 0 }, if next <= to { run(next, 1) } else { 0 });
+            if next - at <= 2 && left.max(right) > next - at {
+                let who = if left >= right { speakers[at - 1] } else { speakers[next] };
+                speakers[at..next].fill(who);
+            }
+            at = next;
+        }
+        from = to + 1;
+    }
+}
+
 /// Gathers words into turns.
 struct Turns { voices: Vec<(f64, f64, usize)>, words: Vec<Heard>, speaker: Option<usize>, lang: String, out: Vec<(Turn, f64)> }
 
@@ -65,10 +88,7 @@ impl Turns {
     }
     fn add(&mut self, heard: Vec<Heard>, lang: &str) {
         let mut speakers: Vec<Option<usize>> = heard.iter().map(|w| who(&self.voices, w.1, w.2)).collect();
-        // One word in the middle of somebody's sentence is theirs too: voices change between sentences.
-        for i in 1..speakers.len().saturating_sub(1) {
-            if speakers[i - 1] == speakers[i + 1] && !heard[i - 1].0.ends_with(['.', '?', '!']) { speakers[i] = speakers[i - 1] }
-        }
+        whole_sentences(&heard, &mut speakers);
         for (w, speaker) in heard.into_iter().zip(speakers) {
             if let Some(last) = self.words.last() {
                 let ended = last.0.ends_with(['.', '?', '!', '…']);
@@ -257,5 +277,19 @@ mod tests {
     #[test]
     fn a_pause_is_not_missing_speech() {
         assert!(missed(&[(0.0, 2.0), (9.0, 11.0)], &[said("a b", 0.0), said("c d", 9.0)].concat()).is_empty());
+    }
+
+    #[test]
+    fn a_word_or_two_stay_with_their_sentence_and_whole_answers_do_not() {
+        let try_it = |text: &str, who: &[usize]| {
+            let mut speakers: Vec<_> = who.iter().map(|w| Some(*w)).collect();
+            whole_sentences(&said(text, 0.0), &mut speakers);
+            speakers.into_iter().map(|s| s.unwrap()).collect::<Vec<_>>()
+        };
+        assert_eq!(try_it("Nå er stiene her.", &[0, 1, 1, 1]), [1, 1, 1, 1]);
+        assert_eq!(try_it("Er du der? Ja. Fint da.", &[0, 0, 0, 1, 0, 0]), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(try_it("vi skal dit i morgen tidlig", &[0, 0, 0, 1, 1, 1]), [0, 0, 0, 1, 1, 1]);
+        assert_eq!(try_it("jeg tror det er bra", &[0, 0, 1, 0, 0]), [0, 0, 0, 0, 0]);
+        assert_eq!(try_it("Ja", &[1]), [1]);
     }
 }
