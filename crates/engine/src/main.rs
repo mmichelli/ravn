@@ -9,8 +9,9 @@
 //! each new voice is like.
 //!
 //! For trying things out, `--apart` sets how different two voices must be, `--same` how like they must be to be
-//! one person in two parts, `--parts 600,1800` how long the first part and the others are, in seconds, and
-//! `--explain` tells on standard error how long each step took.
+//! one person in two parts, `--step` how far the window that listens for them moves, `--parts 300,600` how long
+//! the first part and the others are, in seconds; `--explain` tells on standard error how long each step took,
+//! and `--only-voices` writes no words, but what was found out about the voices there.
 //!
 //!   ravn-engine --get --models DIR [--languages no,en]
 //!
