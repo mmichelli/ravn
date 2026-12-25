@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make subtitles for a film: SRT and VTT</title>
+<meta name="description" content="Correct running text, see the subtitle on the picture, move it, and export SRT or VTT. And when to use another program.">
+<link rel="canonical" href="https://ravn.michelli.no/subtitles/">
+<link rel="alternate" hreflang="en" href="https://ravn.michelli.no/subtitles/">
+<link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/undertekster/">
+<link rel="alternate" hreflang="x-default" href="https://ravn.michelli.no/subtitles/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ravn">
+<meta property="og:locale" content="en_GB">
+<meta property="og:title" content="Make subtitles for a film: SRT and VTT">
+<meta property="og:description" content="Correct running text, see the subtitle on the picture, move it, and export SRT or VTT. And when to use another program.">
+<meta property="og:url" content="https://ravn.michelli.no/subtitles/">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=4">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ravn: correct the text while you listen">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/img/ravn-mark.svg?v=4" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=4">
+<link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css?v=4">
+</head>
+<body>
+<a class="skip" href="#main">To the text</a>
+<header class="bar">
+  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=4" alt="" width="42" height="42"><span>Ravn</span></a>
+  <nav aria-label="Pages">
+    <span class="pages"><a href="/use-cases/" class="within">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a></span>
+    <a class="lang-switch" href="/no/undertekster/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
+    <a class="nav-get" href="/download/">Download</a>
+  </nav>
+</header>
+
+<main id="main">
+<section class="page-head"><div><h1>Subtitles for a film</h1><p class="lede">What is said has to be on the picture at the right moment, in a form people have time to read.</p></div><picture class="scene"><source srcset="/img/scene-film-evening.svg?v=4" media="(prefers-color-scheme: dark)"><img src="/img/scene-film-day.svg?v=4" alt="A fox and a hare in front of a film on a sheet, with subtitles. The raven has the best seat, on top of the pole." width="1200" height="896"></picture></section><p class="said">“The film is done. It is only the subtitles that are missing.”</p><section class="watch"><figure class="shot"><picture><source srcset="/img/app/film-narrow-en-dark.webp?v=4" media="(max-width: 40rem) and (prefers-color-scheme: dark)" width="1260" height="1780"><source srcset="/img/app/film-narrow-en-light.webp?v=4" media="(max-width: 40rem)" width="1260" height="1780"><source srcset="/img/app/film-en-dark.webp?v=4" media="(prefers-color-scheme: dark)"><img src="/img/app/film-en-light.webp?v=4" alt="An interview with a film: the text on one side, a drawn mail boat on the other, with the subtitle of what is being said on the picture." width="2080" height="1400" loading="lazy"></picture></figure></section>
+<section class="split"><h2>From film to subtitle file</h2><div><ul class="rows"><li><h3>Drop the film on Ravn</h3><p>The text comes beside the picture, and the subtitle stands on the picture as the file will have it.</p></li><li><h3>Correct the text, not the subtitles</h3><p>You work in running text. Ravn cuts it into subtitles of at most two lines and 42 characters a line, and prefers to break where a sentence ends.</p></li><li><h3>Move one that covers something</h3><p>Drag it to one of nine places on the picture. SRT and VTT files keep the place, but not every player respects it.</p></li><li><h3>Were the times made for another cut?</h3><p><kbd>Ctrl</kbd>+<kbd>T</kbd> moves them all, or ties them to what you hear.</p></li><li><h3>Export</h3><p>SRT for most players and editing programs, VTT for the web.</p></li></ul></div></section>
+<section class="split"><h2>Where Ravn stops</h2><div><div class="prose"><p>Ravn does not check reading speed, and does not shorten what people say. When somebody talks fast, the subtitle will be too long to read, and you have to cut words yourself.</p><p>For the last finish, frame by frame, or for a broadcaster with a style guide of its own, open the SRT file in <a href="https://github.com/SubtitleEdit/subtitleedit">Subtitle Edit</a>. It is free and made for exactly that.</p></div></div></section>
+<section class="split"><h2>Read on</h2><div><ul class="rows"><li><h3><a href="/handbook/readable-subtitles/">Subtitles people have time to read</a></h3><p>Two lines, 42 characters, one to seven seconds: the usual limits and where they are from, where to break a line, and what to cut.</p></li><li><h3><a href="/handbook/what-the-model-gets-wrong/">What the model gets wrong</a></h3><p>Names, a lost “not”, missing words, the wrong speaker, and sentences nobody said. Which mistakes you see, and which you have to hear.</p></li><li><h3><a href="/handbook/listening-through/">Listening through</a></h3><p>Six steps from the first five minutes to the last sample, in an order that saves you from doing it twice.</p></li></ul></div></section>
+<section class="get-it">
+  <h2>Try it on the recording you are dreading</h2>
+  <p><a class="button" href="/download/">Download Ravn</a></p>
+</section>
+</main>
+
+<footer>
+  <p class="motto">Every word, once more.</p>
+  <div class="footer-cols"><div><p class="footer-h">What do you have to write out?</p><a href="/research-interviews/">Interviews for research</a><a href="/oral-history/">Oral history</a><a href="/journalism/">An interview for an article</a><a href="/subtitles/">Subtitles for a film</a><a href="/long-recordings/">Something very long</a><a href="/existing-transcripts/">A transcript you already have</a></div><div><p class="footer-h">Ravn</p><a href="/use-cases/">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/languages/">Languages</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a><a href="/download/">Download</a></div><div><p class="footer-h">Good to know</p><a href="/limits/">What it can't do</a><a href="/alternatives/">Ravn and the others</a><a href="/credits/">Thanks to</a><a href="/terms/">Terms</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></div></div>
+  <p class="fine">Ravn is free and open source, under the MIT licence. This site has no cookies and no tracking.</p>
+</footer>
+</body>
+</html>

@@ -2,181 +2,12 @@
 """Builds the website (site/) in English and Norwegian:  python3 web/build.py
 
 Every page is written twice, once per language, from the same pieces, so the two never drift apart.
-Edit here, not in site/*.html.  The pictures come from web/draw.py; those of the app are real.
-
-NOT LIVE YET: the download button goes to github.com/mmichelli/ravn/releases/latest, and "Source" to the
-repository.  Both start working with the first release, and the site should not be published before it.
+Edit here (the front page, the guide, privacy and download), in web/pages.py (all the others) or in web/parts.py
+(what they are put together from), not in site/.  The drawings come from web/draw.py; the pictures of the app are real.
 """
-import os
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.join(HERE, "..", "site")
-SITE = "https://ravn.michelli.no"
-SOURCE = "https://github.com/mmichelli/ravn"
-RELEASES = SOURCE + "/releases/latest"
-V = "3"  # bump when style.css or a picture changes, so browsers fetch them again
-
-SLUG = {"en": {"home": "", "guide": "guide/", "private": "privacy/", "download": "download/"},
-        "nb": {"home": "no/", "guide": "no/veiledning/", "private": "no/personvern/", "download": "no/last-ned/"}}
-NAV = {"en": [("guide", "Guide"), ("private", "Privacy")], "nb": [("guide", "Veiledning"), ("private", "Personvern")]}
-# Title and description.  Each title starts with what the visitor is looking for.
-META = {
-    "en": {
-        "home": ("Ravn: correct a long transcript while you listen", "Ravn writes a first draft of your recording on your own computer. Then you correct the text while the sound plays, from the keyboard. For interviews, oral history and other long recordings."),
-        "guide": ("How to correct a transcript in Ravn: guide and keys", "From a recording to a text you can vouch for: listening and correcting, names and speakers, every key, and the export for Word, NVivo, MAXQDA, ATLAS.ti and subtitles."),
-        "private": ("What leaves your computer when you use Ravn", "The recording and the text stay on your computer. Ravn only goes online to download its speech models, and asks first. Where everything is kept, and how to delete it."),
-        "download": ("Download Ravn for Linux", "Where to get Ravn, how to install it on Linux, how to start, and how much it downloads for the language you need."),
-    },
-    "nb": {
-        "home": ("Ravn: rett en lang utskrift mens du lytter", "Ravn skriver et utkast av opptaket på din egen maskin. Så retter du teksten mens lyden går, rett fra tastaturet. For intervjuer, muntlig historie og andre lange opptak."),
-        "guide": ("Slik retter du en utskrift i Ravn: veiledning og taster", "Fra opptak til en tekst du kan stå inne for: lytte og rette, navn og talere, alle tastene, og eksport til Word, NVivo, MAXQDA, ATLAS.ti og undertekster."),
-        "private": ("Hva som forlater maskinen når du bruker Ravn", "Opptaket og teksten blir på maskinen din. Ravn går bare på nett for å hente talemodellene, og spør først. Her står det hvor alt ligger, og hvordan du sletter det."),
-        "download": ("Last ned Ravn for Linux", "Her får du tak i Ravn, og her står det hvordan du installerer den på Linux, kommer i gang, og hvor mye som lastes ned for språket du trenger."),
-    },
-}
-
-
-def words(lang):
-    return lambda en, nb: en if lang == "en" else nb
-
-
-def url(lang, page):
-    return "/" + SLUG[lang][page]
-
-
-# ---- The pieces. -----------------------------------------------------------
-
-def head(lang, title, about, extra=""):
-    return f"""<!doctype html>
-<html lang="{lang}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<meta name="description" content="{about}">
-{extra}<meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/img/ravn-mark.svg?v={V}" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v={V}">
-<link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css?v={V}">
-</head>
-"""
-
-
-def shell(lang, page, body):
-    t, other = words(lang), "nb" if lang == "en" else "en"
-    title, about = META[lang][page]
-    here = SITE + url(lang, page)
-
-    def current(p):
-        return ' aria-current="page"' if p == page else ""
-
-    extra = f"""<link rel="canonical" href="{here}">
-<link rel="alternate" hreflang="en" href="{SITE + url('en', page)}">
-<link rel="alternate" hreflang="nb" href="{SITE + url('nb', page)}">
-<link rel="alternate" hreflang="x-default" href="{SITE + url('en', page)}">
-<meta property="og:type" content="website">
-<meta property="og:site_name" content="Ravn">
-<meta property="og:locale" content="{t('en_GB', 'nb_NO')}">
-<meta property="og:title" content="{title}">
-<meta property="og:description" content="{about}">
-<meta property="og:url" content="{here}">
-<meta property="og:image" content="{SITE}/img/share/{lang}.jpg?v={V}">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="{t('Ravn: correct the text while you listen', 'Ravn: rett teksten mens du lytter')}">
-<meta name="twitter:card" content="summary_large_image">
-"""
-    pages = "".join(f'<a href="{url(lang, p)}"{current(p)}>{name}</a>' for p, name in NAV[lang])
-    return head(lang, title, about, extra) + f"""<body>
-<a class="skip" href="#main">{t('To the text', 'Til innholdet')}</a>
-<header class="bar">
-  <a class="brand" href="{url(lang, 'home')}"{current('home')}><img src="/img/ravn-mark.svg?v={V}" alt="" width="42" height="42"><span>Ravn</span></a>
-  <nav aria-label="{t('Pages', 'Sider')}">
-    {pages}
-    <a class="lang-switch" href="{url(other, page)}" hreflang="{other}" lang="{other}"><img class="flag" src="/img/flag-{'no' if lang == 'en' else 'gb'}.svg" alt="" width="22" height="16">{t('Norsk', 'English')}</a>
-    <a class="nav-get" href="{url(lang, 'download')}"{current('download')}>{t('Download', 'Last ned')}</a>
-  </nav>
-</header>
-
-<main id="main">
-{body.strip()}
-</main>
-
-<footer>
-  <p class="motto">{t('Every word, once more.', 'Hvert ord, én gang til.')}</p>
-  <p class="footer-links"><a href="{url(lang, 'guide')}">{t('Guide', 'Veiledning')}</a><a href="{url(lang, 'private')}">{t('Privacy', 'Personvern')}</a><a href="{url(lang, 'download')}">{t('Download', 'Last ned')}</a><a href="{SOURCE}">{t('Source', 'Kildekode')}</a><a href="https://elg.michelli.no/{t('', 'no/')}">{t('Elg, for meetings', 'Elg, for møter')}</a></p>
-  <p class="fine">{t('Ravn is free and open source, under the MIT licence. This site has no cookies and no tracking.', 'Ravn er gratis og har åpen kildekode, med MIT-lisens. Nettstedet har ingen informasjonskapsler og ingen sporing.')}</p>
-</footer>
-</body>
-</html>
-"""
-
-
-def scene(name, alt):
-    src = f"/img/scene-{name}-%s.svg?v={V}"
-    return f'<picture class="scene"><source srcset="{src % "evening"}" media="(prefers-color-scheme: dark)"><img src="{src % "day"}" alt="{alt}" width="1200" height="896"></picture>'
-
-
-def shot(lang, name, alt, eager=False):
-    """A real picture of the app, light or dark as the page is; on a phone, of a narrow window."""
-    ending = "no" if lang == "nb" else lang
-    dark, phone = "(prefers-color-scheme: dark)", "(max-width: 40rem)"
-
-    def src(window, look):
-        return f"/img/app/{window}-{ending}-{look}.webp?v={V}"
-
-    loading = "" if eager else ' loading="lazy"'
-    return (f'<figure class="shot"><picture><source srcset="{src(name + "-narrow", "dark")}" media="{phone} and {dark}" width="1260" height="1780">'
-            f'<source srcset="{src(name + "-narrow", "light")}" media="{phone}" width="1260" height="1780">'
-            f'<source srcset="{src(name, "dark")}" media="{dark}">'
-            f'<img src="{src(name, "light")}" alt="{alt}" width="2080" height="1400"{loading}></picture></figure>')
-
-
-def facts(items):
-    return '<dl class="facts">' + "".join(f"<div><dt>{a}</dt><dd>{b}</dd></div>" for a, b in items) + "</dl>"
-
-
-def rows(items):
-    return '<ul class="rows">' + "".join(f"<li><h3>{a}</h3><p>{b}</p></li>" for a, b in items) + "</ul>"
-
-
-def page_head(h1, lede, picture=""):
-    text = f'<div><h1>{h1}</h1><p class="lede">{lede}</p></div>'
-    return f'<section class="page-head{"" if picture else " plain"}">{text}{picture}</section>'
-
-
-def more(lang, page, label, part=""):
-    return f'<p class="more-link"><a href="{url(lang, page)}{part}">{label}</a></p>'
-
-
-def closing(lang):
-    t = words(lang)
-    return f"""
-<section class="get-it">
-  <h2>{t("Try it on the recording you are dreading", "Prøv den på opptaket du gruer deg til")}</h2>
-  <p><a class="button" href="{url(lang, 'download')}">{t("Download Ravn", "Last ned Ravn")}</a></p>
-</section>"""
-
-
-# ---- What the pictures of the app show, for those who cannot see them. ------
-
-def alts(lang):
-    t = words(lang)
-    return {
-        "play": t("Ravn with an interview open: times and names in the margin, the text beside them, and the word being said marked while the sound plays. Words the model was unsure of are underlined.",
-                  "Ravn med et intervju åpent: tid og navn i margen, teksten ved siden av, og ordet som blir sagt, markert mens lyden går."),
-        "replace": t("Find and replace in Ravn: “Fennay” is found in two places and is about to become “Finnay”. Below the search it says that the text also has “Fenney”, once.", "Finn og erstatt i Ravn: «Grindøya» finnes to steder og skal bli «Grinnøya». Under søket står det at teksten også har «Grindøia», én gang."),
-        "import": t("A transcript just brought into Ravn. It has names, but no times yet, and there is a button: Auto-sync.", "En utskrift som nettopp er hentet inn i Ravn. Den har navn, men ingen tider ennå, og en knapp: Synkroniser alt."),
-        "film": t("An interview with a film: the text on one side, a drawn mail boat on the other, with the subtitle of what is being said on the picture.", "Et intervju med film: teksten på den ene siden, en tegnet postbåt på den andre, med underteksten til det som blir sagt, på bildet."),
-        "timing": t("The buttons for the times: Sync, one second or a tenth earlier or later, and Auto-sync.", "Knappene for tidene: Synkroniser, ett sekund eller et tidels sekund fram eller tilbake, og Synkroniser alt."),
-        "style": t("A transcript with one phrase in yellow, one in bold and a sentence in italics. The sentence is selected, and the buttons for styling are over the player.", "En utskrift med noen ord i gult, noen i fet skrift og en setning i kursiv. Setningen er markert, og knappene for formatering ligger over avspilleren."),
-        "who": t("A click on “Ellen” in the margin shows the speakers, the name, and a switch: Remember this voice. It is off.", "Et klikk på «Ingrid» i margen viser talerne, navnet og en bryter: Husk denne stemmen. Den er av."),
-        "palette": t("All commands: “subt” is typed, and below are the commands for subtitles, each with its key.", "Alle kommandoer: «undert» er skrevet, og under står kommandoene for undertekster, hver med sin tast."),
-        "export": t("The export: Word, subtitles, NVivo, MAXQDA, ATLAS.ti, plain text or Markdown.", "Eksporten: Word, undertekster, NVivo, MAXQDA, ATLAS.ti, ren tekst eller Markdown."),
-    }
-
+import pages
+from parts import *
+from parts import META, Page
 
 # ---- The pages. ------------------------------------------------------------
 
@@ -197,6 +28,16 @@ def home(lang):
   <h2 class="quote">{t("“An hour and a quarter of interview, and I have to vouch for every word.”", "«Over en time med intervju, og jeg må stå inne for hvert ord.»")}</h2>
   {shot(lang, "play", alt["play"])}
   <p class="fine caption">{t("This is the app. The interview is made up.", "Slik ser appen ut. Intervjuet er oppdiktet.")}</p>
+</section>
+
+<section class="split">
+  <h2>{t("What do you have to write out?", "Hva skal du skrive ut?")}</h2>
+  <div>{rows([
+    (link(lang, "research", t("Interviews for research", "Intervjuer til forskning")), t("Twelve conversations, and you promised to look after them.", "Tolv samtaler, og du har lovet å passe på dem.")),
+    (link(lang, "press", t("An interview for an article", "Et intervju til en sak")), t("One quote, and it has to be what was said.", "Ett sitat, og det må være det som ble sagt.")),
+    (link(lang, "subs", t("A film that needs subtitles", "En film som trenger undertekster")), t("Text people have time to read.", "Tekst folk rekker å lese.")),
+    (link(lang, "hours", t("Something very long", "Noe veldig langt")), t("Hours of it, in one file.", "Flere timer, i én fil.")),
+  ])}{more(lang, "uses", t("Oral history, old transcripts and more", "Muntlig historie, gamle utskrifter og mer"))}</div>
 </section>
 
 <section class="split">
@@ -254,7 +95,7 @@ def home(lang):
       <p>{t("Nothing is uploaded, neither sound nor text. Ravn only goes online to download its speech models, and it asks you first.", "Ingenting lastes opp, verken lyd eller tekst. Ravn går bare på nett for å hente talemodellene, og spør deg først.")}</p>
       {more(lang, "private", t("What leaves the computer", "Hva som forlater maskinen"))}
     </div>
-    {scene("private", private_alt(lang))}
+    {pages.locked(t)}
   </div>
 </section>
 
@@ -267,10 +108,6 @@ def home(lang):
   {shot(lang, "export", alt["export"])}
 </section>
 """ + closing(lang)
-
-
-def private_alt(lang):
-    return words(lang)("A raven on the turf roof of a locked storehouse, with the key in its beak. A fox sits below and looks up.", "En ravn på torvtaket til et låst stabbur, med nøkkelen i nebbet. En rev sitter nedenfor og ser opp.")
 
 
 def guide(lang):
@@ -397,7 +234,7 @@ def guide(lang):
 def private(lang):
     t = words(lang)
     return page_head(t("The recording stays with you", "Opptaket blir hos deg"),
-                     t("Ravn works on your own computer. There is no account and no server that could receive your recording.", "Ravn arbeider på din egen maskin. Det finnes ingen konto, og ingen server som kan ta imot opptaket."), scene("private", private_alt(lang))) + f"""
+                     t("Ravn works on your own computer. There is no account and no server that could receive your recording.", "Ravn arbeider på din egen maskin. Det finnes ingen konto, og ingen server som kan ta imot opptaket."), pages.locked(t)) + f"""
 <section class="split">
   <h2>{t("What leaves the computer", "Hva som forlater maskinen")}</h2>
   {rows([
@@ -468,6 +305,9 @@ def download(lang):
 
 
 PAGES = {"home": home, "guide": guide, "private": private, "download": download}
+for _page, (_en, _nb, _name, _navn, _title, _about, _tittel, _om, _make) in pages.PAGES.items():
+    META["en"][_page], META["nb"][_page] = Page("/" + _en, _name, _title, _about), Page("/" + _nb, _navn, _tittel, _om)
+    PAGES[_page] = lambda lang, make=_make: make(words(lang), lang) + closing(lang)
 
 
 def missing():
@@ -477,7 +317,7 @@ def missing():
 <main id="main"><section class="page-head">
   <div><h1>There is nothing here.</h1><p class="lede">The page has moved, or the address is wrong. <a href="/">To the front page</a></p>
   <p class="lede" lang="nb">Her er det ingenting. Siden er flyttet, eller adressen er feil. <a href="/no/">Til forsiden</a></p></div>
-  {scene("private", private_alt("en"))}
+  {pages.locked(words("en"))}
 </section></main>
 </body>
 </html>
@@ -492,13 +332,13 @@ def write(path, text):
 
 
 if __name__ == "__main__":
-    for lang in SLUG:
+    for lang in META:
         for page, make in PAGES.items():
-            write(SLUG[lang][page] + "index.html", shell(lang, page, make(lang)))
+            write(url(lang, page)[1:] + "index.html", shell(lang, page, make(lang)))
     write("404.html", missing())
     write("CNAME", "ravn.michelli.no\n")
     write("robots.txt", f"User-agent: *\nAllow: /\nSitemap: {SITE}/sitemap.xml\n")
-    links = lambda page: "".join(f'<xhtml:link rel="alternate" hreflang="{l}" href="{SITE + url(l, page)}"/>' for l in SLUG)
+    links = lambda page: "".join(f'<xhtml:link rel="alternate" hreflang="{l}" href="{SITE + url(l, page)}"/>' for l in META)
     write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
-          + "".join(f"<url><loc>{SITE + url(lang, page)}</loc>{links(page)}</url>\n" for lang in SLUG for page in PAGES) + "</urlset>\n")
-    print(f"{len(SLUG) * len(PAGES)} pages")
+          + "".join(f"<url><loc>{SITE + url(lang, page)}</loc>{links(page)}</url>\n" for lang in META for page in PAGES) + "</urlset>\n")
+    print(f"{len(META) * len(PAGES)} pages")

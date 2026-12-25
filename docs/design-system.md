@@ -120,4 +120,8 @@ selected", because they come when something is. Sentences are only for errors, f
 ## The website
 
 Drawn scenes by day and by evening, a raven that is the same in all of them, scenery only along the bottom edge and never behind text, real pictures of the
-app with an invented interview. `web/draw.py` makes the drawings, `web/build.py` the pages.
+app with an invented interview. A thing is drawn with one clear outline and two or three tones, lit from the sun; no hairs, specks or grain, and calm space
+around it. What cannot be seen when the picture is small is left out.
+
+The pages go into depth: what brings people here, a handbook that is useful with any program, and plain pages about limits and alternatives. What others have
+found out has a link; what we have not tried is said. `web/draw.py` makes the drawings; `web/build.py`, with `web/pages.py` and `web/parts.py`, the pages.
