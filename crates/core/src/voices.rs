@@ -69,7 +69,7 @@ pub fn learned(dir: &Path, name: &str, said: Option<Event>) -> Result<(Voices, S
 }
 
 /// From -1 to 1: 1 is the same.
-fn alike(a: &[f32], b: &[f32]) -> f32 {
+pub fn alike(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() { return -1.0 }
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let long = (dot(a, a) * dot(b, b)).sqrt();
