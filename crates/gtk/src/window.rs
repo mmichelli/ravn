@@ -49,7 +49,7 @@ impl Win {
             .left_margin(6).right_margin(28).top_margin(20).bottom_margin(260).build();
         view.buffer().set_enable_undo(false);
         view.update_property(&[gtk::accessible::Property::Label(&t("Transcript"))]);
-        for (name, set) in [("match", 0), ("doubt", 1), ("said", 2)] {
+        for (name, set) in [("match", 0), ("doubt", 1), ("said", 2), ("now", 3)] {
             let tag = gtk::TextTag::new(Some(name));
             if set == 1 { tag.set_underline(pango::Underline::Error); tag.set_underline_rgba(Some(&gdk::RGBA::new(0.80, 0.55, 0.15, 0.9))) }
             view.buffer().tag_table().add(&tag);
@@ -128,11 +128,12 @@ impl Win {
         self.find_bar.connect_entry(&self.find_text);
 
         let bar = gtk::Box::builder().spacing(8).css_classes(["bar-below"]).build();
-        bar.append(&button("media-seek-backward-symbolic", "Five seconds back (Alt+←)", "back"));
+        let skips = (button("media-seek-backward-symbolic", "Five seconds back (Alt+←)", "back"), button("media-seek-forward-symbolic", "Five seconds on (Alt+→)", "on"));
+        bar.append(&skips.0);
         self.play.add_css_class("circular");
         self.play.add_css_class("suggested-action");
         bar.append(&self.play);
-        bar.append(&button("media-seek-forward-symbolic", "Five seconds on (Alt+→)", "on"));
+        bar.append(&skips.1);
         bar.append(&self.time);
         self.place.set_hexpand(true);
         self.place.update_property(&[gtk::accessible::Property::Label(&t("Place in the recording"))]);
@@ -175,6 +176,10 @@ impl Win {
         all.add_top_bar(&head);
         self.toasts.set_child(Some(&all));
         self.win.set_content(Some(&self.toasts));
+        // A narrow window keeps what has no key everybody knows: the rest is on the keyboard and in the menu.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px));
+        for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), faster.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
+        self.win.add_breakpoint(narrow);
     }
 
     /// Everything that listens to the window, once there is one to listen to.
@@ -290,10 +295,18 @@ impl Win {
         let back = gtk::EventControllerKey::new();
         let w = self.weak();
         back.connect_key_pressed(move |_, key, _, held| match w.upgrade() {
+            Some(w) if key == gdk::Key::Tab && !held.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SHIFT_MASK) && w.with_row.is_visible() => { w.with.grab_focus(); glib::Propagation::Stop }
             Some(w) if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && held.contains(gdk::ModifierType::SHIFT_MASK) => { w.go_match(false); glib::Propagation::Stop }
             _ => glib::Propagation::Proceed,
         });
         self.find_text.add_controller(back);
+        // The match gone to wears its own colour in place of the selection's, until something else is selected.
+        let f = self.with(|w, ()| if w.view.has_css_class("at-match") {
+            w.view.remove_css_class("at-match");
+            let b = w.view.buffer();
+            b.remove_tag_by_name("now", &b.start_iter(), &b.end_iter());
+        });
+        self.view.buffer().connect_mark_set(move |b, _, mark| if *mark == b.get_insert() || *mark == b.selection_bound() { f(()) });
 
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         let w = self.weak();
@@ -334,8 +347,9 @@ impl Win {
         let dark = adw::StyleManager::default().is_dark();
         let table = self.view.buffer().tag_table();
         let paint = |tag: &str, light: &str, night: &str| if let (Some(t), Ok(c)) = (table.lookup(tag), gdk::RGBA::parse(if dark { night } else { light })) { t.set_background_rgba(Some(&c)) };
-        paint("said", "rgba(47,99,176,0.20)", "rgba(143,177,234,0.30)");
+        paint("said", "rgba(138,63,116,0.18)", "rgba(224,163,204,0.30)");
         paint("match", "rgba(224,170,60,0.38)", "rgba(224,170,60,0.34)");
+        paint("now", "rgba(224,150,30,0.80)", "rgba(224,150,30,0.70)");
         self.margin.queue_draw();
     }
 
@@ -584,7 +598,12 @@ impl Win {
         self.count_matches(&all);
     }
     fn count_matches(&self, all: &[(usize, usize)]) {
-        let at = self.view.buffer().selection_bounds().map_or(usize::MAX, |s| s.0.offset() as usize);
+        let b = self.view.buffer();
+        let at = b.selection_bounds().map_or(usize::MAX, |s| s.0.offset() as usize);
+        if let Some(&(a, n)) = all.iter().find(|m| m.0 == at) {
+            b.apply_tag_by_name("now", &b.iter_at_offset(a as i32), &b.iter_at_offset((a + n) as i32));
+            self.view.add_css_class("at-match");
+        }
         self.count.set_label(&match all.iter().position(|m| m.0 == at) {
             _ if self.find_text.text().is_empty() => String::new(),
             _ if all.is_empty() => t("None"),
@@ -606,6 +625,7 @@ impl Win {
             let at = self.cursor();
             let c = self.doc(|p| p.doc.replace_all(&all, &with, at.min(all[0].0)));
             self.changed(c);
+            self.sought();
             return self.toast(&fill("Replaced in {n} places. Ctrl+Z takes it back.", &[("n", &all.len())]));
         }
         let at = self.view.buffer().selection_bounds().map(|s| (s.0.offset() as usize, (s.1.offset() - s.0.offset()) as usize));
@@ -792,6 +812,8 @@ impl Win {
         language.set_selected(if before.is_empty() { guess } else { choices.iter().position(|c| c.1 == before).unwrap_or(3) as u32 });
         let people = adw::ComboRow::builder().title(t("People speaking")).model(&gtk::StringList::new(&[t("Find out").as_str(), "1", "2", "3", "4", "5", "6"])).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+        // Room for the choices to be read whole.
+        list.set_width_request(360);
         list.append(&language);
         list.append(&people);
         d.set_extra_child(Some(&list));
@@ -1093,7 +1115,7 @@ impl Win {
             ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"),
             ("Checked to here", "Ctrl+Enter"), ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E")] {
             let row = adw::ActionRow::builder().title(t(what)).build();
-            row.add_suffix(&gtk::Label::builder().label(key).css_classes(["quiet"]).build());
+            row.add_suffix(&gtk::Label::builder().label(t(key)).css_classes(["quiet"]).build());
             list.append(&row);
         }
         let bar = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(&list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build()).build();

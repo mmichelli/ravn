@@ -14,12 +14,12 @@ use gtk::{gio, glib};
 struct Palette { dark: bool, ground: String, page: String, raised: String, ink: String, accent: String, on_accent: String }
 
 impl Palette {
-    /// The website's colours (docs/design-system.md).
+    /// The website's colours (site/style.css).
     fn ravn(dark: bool) -> Self {
         let [ground, page, raised, ink, accent, on_accent] = if dark {
-            ["#12161E", "#1A2030", "#232B3D", "#EEF1F6", "#8FB1EA", "#12161E"]
+            ["#14121C", "#1D1A28", "#292536", "#F0EEF5", "#E0A3CC", "#14121C"]
         } else {
-            ["#F5F6F3", "#FFFFFF", "#FFFFFF", "#18233A", "#2F63B0", "#FFFFFF"]
+            ["#F5F5F2", "#FFFFFF", "#FFFFFF", "#1E1A2B", "#8A3F74", "#FFFFFF"]
         }.map(String::from);
         Palette { dark, ground, page, raised, ink, accent, on_accent }
     }
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn an_older_gtk_is_given_only_the_named_colours() {
         let css = Palette::ravn(false).css(false);
-        assert!(css.contains("@define-color window_bg_color #F5F6F3;") && !css.contains("--"), "{css}");
+        assert!(css.contains("@define-color window_bg_color #F5F5F2;") && !css.contains("--"), "{css}");
     }
 
     #[test]

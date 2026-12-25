@@ -10,3 +10,4 @@
 .drop-here:drop(active) { border-color: var(--accent-color); background: alpha(var(--accent-color), 0.08); box-shadow: none; }
 .recent row { padding: 6px 4px; }
 .follow { margin-bottom: 14px; }
+.at-match text selection { background: none; color: inherit; }
