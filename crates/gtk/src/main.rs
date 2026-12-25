@@ -3,6 +3,7 @@ mod colours;
 mod margin;
 mod player;
 mod settings;
+mod waves;
 mod window;
 
 use adw::prelude::*;

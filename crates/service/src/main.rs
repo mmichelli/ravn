@@ -435,6 +435,7 @@ impl App {
         out.insert("event".into(), json!("engine"));
         match e {
             Event::Opened { duration } => { if let Some(o) = &mut self.open { o.project.duration = duration } self.note = t("Listening for who is speaking…") }
+            Event::Waves { .. } => {}
             Event::Voices { done } => self.progress = Some(done * 0.15),
             Event::Fetching { done, all } => {
                 self.progress = Some(done as f64 / all.max(1) as f64);

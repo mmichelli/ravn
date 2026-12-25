@@ -10,7 +10,11 @@
 //!
 //! downloads the models those languages need, and is the only thing that opens a connection;
 //! `--take` in its place only takes those that Elg has on this computer.
-//! Without either it reads the recording and the models, and writes to standard output, and
+//!
+//!   ravn-engine --waves RECORDING
+//!
+//! says how loud the recording is all the way through, for the window to draw.
+//! Without any of these it reads the recording and the models, and writes to standard output, and
 //! opens no other file.  It ends when nobody reads what it prints.
 
 mod get;
@@ -114,6 +118,11 @@ fn run(args: &[String]) -> Result<(), Why> {
         say(&Event::Done);
         return Ok(());
     }
+    if args[0] == "--waves" {
+        sound::waves(Path::new(args.get(1).ok_or(Why::Unreadable)?), |at, letters| say(&Event::Waves { at, letters }))?;
+        say(&Event::Done);
+        return Ok(());
+    }
     let from: f64 = arg("--from").and_then(|n| n.parse().ok()).unwrap_or(0.0);
     // Two are left for the window, so that typing is as quick as ever while this runs.
     let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8) as i32);
@@ -190,7 +199,7 @@ fn run(args: &[String]) -> Result<(), Why> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0].starts_with("--") && args[0] != "--get" && args[0] != "--take") { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
+    if args.is_empty() || (args[0].starts_with("--") && !["--get", "--take", "--waves"].contains(&args[0].as_str())) { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
     if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
 }
 

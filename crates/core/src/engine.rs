@@ -14,6 +14,8 @@ pub enum Event {
     Turn { turn: Turn, heard: f64 },
     /// Models are being downloaded: how many bytes, of how many.
     Fetching { done: u64, all: u64 },
+    /// A piece of the outline of the sound, from this letter on ([`crate::waves`]).
+    Waves { at: usize, letters: String },
     /// All of it is transcribed, or downloaded.
     Done,
     Failed { why: Why },

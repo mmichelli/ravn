@@ -266,6 +266,12 @@ impl Doc {
         })
     }
 
+    /// Whose turn it is at a time; `None` when it is nobody's.
+    pub fn turn_at_time(&self, time: f64) -> Option<usize> {
+        let i = self.turns.partition_point(|t| t.ends() < time);
+        self.turns.get(i).filter(|t| t.starts() <= time).map(|_| i)
+    }
+
     /// The word a written time points at.  Times are written without their fractions, so it is
     /// the first that begins within that second; or else the one being said.
     pub fn word_from(&self, time: f64) -> Option<(usize, usize)> {

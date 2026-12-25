@@ -12,6 +12,8 @@ pub struct Beside { pub name: String, pub colour: usize, pub time: String, pub c
 /// Colours for people, told apart in light and in dark, and by those who mix up red and green.
 const PEOPLE: [[&str; 2]; 6] = [["#2F63B0", "#8FB1EA"], ["#9A4A12", "#E8A667"], ["#1B7461", "#6CCDB4"], ["#8A3A86", "#DE9BD9"], ["#7A6200", "#D9C24F"], ["#4F5B6B", "#B4BECB"]];
 
+pub fn colour(person: usize, dark: bool) -> gdk::RGBA { gdk::RGBA::parse(PEOPLE[person % PEOPLE.len()][usize::from(dark)]).expect("they are written above") }
+
 mod imp {
     use super::*;
     #[derive(Default)]
@@ -52,7 +54,7 @@ mod imp {
                     };
                     write(&b.time, 14.0, &muted, false, 58);
                     if !b.name.is_empty() {
-                        let c = gdk::RGBA::parse(PEOPLE[b.colour % PEOPLE.len()][usize::from(dark)]).unwrap_or(ink);
+                        let c = colour(b.colour, dark);
                         write(&b.name, 72.0, &c, true, WIDTH - 72 - 10);
                     }
                     // A quiet line beside what has been checked.

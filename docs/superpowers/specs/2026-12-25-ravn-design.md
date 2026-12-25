@@ -79,6 +79,21 @@ renaming a speaker and typing a letter are undone in the same way.
 The word being said is marked. The view follows it only until the user types, scrolls or clicks, and
 again when they press play. When the word is out of sight, "Back to the sound" is offered.
 
+### Sound waves
+
+Two strips below the text, both drawn from the same outline of the sound (its loudest point in each fiftieth of a second):
+
+- **Close by**: some 20 seconds with the playhead in the middle, moving under it as it plays. The waves have the colour of
+  whoever is speaking, so a change of speaker is seen before it is heard, and sound that nobody has written down is grey.
+  The word being said is shaded. Click to go there, drag to pull the sound along, scroll to see more or less of it.
+- **The whole recording**, in place of a plain slider: what has been played is coloured. It is still a slider to the
+  keyboard and to a screen reader.
+
+The outline comes from the engine (`--waves`), a minute at a time, so it fills in while the user is already working. It is
+worked out anew each time and never written to disk: it is made of the recording, and would have to be deleted with it.
+Heights are relative to how loud this recording is, so a quiet one is as readable as a loud one. Without a recording
+there are no strips.
+
 ### Finding
 
 What is looked for is found whatever its case. Other spellings of the same name in the text

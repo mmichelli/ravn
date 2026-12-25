@@ -150,5 +150,6 @@
  "Show in the file manager": "Vis i filbehandleren",
  "The folder can't be written to": "Mappen kan ikke skrives til",
  "The disk is full": "Disken er full",
- "The folder is gone": "Mappen er borte"
+ "The folder is gone": "Mappen er borte",
+ "Click to go there, drag to pull, scroll to see more or less": "Klikk for å gå dit, dra for å flytte, rull for å se mer eller mindre"
 }

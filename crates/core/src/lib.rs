@@ -11,6 +11,7 @@ pub mod models;
 pub mod saver;
 pub mod settings;
 pub mod versions;
+pub mod waves;
 pub mod words;
 
 pub use doc::{Change, Doc, Speaker, Turn, Word};

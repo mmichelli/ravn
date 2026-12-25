@@ -3,7 +3,7 @@
 //! The text view shows what `ravn_core::Doc` holds, and nothing else changes it: what is typed is
 //! stopped on its way in, given to the document, and what the document says has changed is put on screen.
 
-use crate::{margin::{Beside, Margin}, player::Player, settings::{data, Settings}};
+use crate::{margin::{Beside, Margin}, player::Player, settings::{data, Settings}, waves::{Sound, Strip}};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::{Error, MEDIA}, saver::{self, Saver}, versions, words::{self, fill, t}, Change, Project};
@@ -35,6 +35,8 @@ pub struct Win {
     open: RefCell<Option<Open>>, player: Option<Player>, engine: RefCell<Option<Child>>, run: Cell<u32>,
     /// Set while the screen is being changed to what the document says.
     applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
+    /// The sound as waves, the strip close by, and who reads the outline.
+    sound: Rc<Sound>, near: gtk::Revealer, outline: RefCell<Option<Child>>, reading: Cell<u32>,
     /// The models Elg has have been looked at.
     taken: Cell<bool>,
 }
@@ -81,7 +83,8 @@ impl Win {
                 also: gtk::Box::builder().spacing(6).visible(false).build(), taken_along: RefCell::default(),
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
-                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false) };
+                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
+                sound: Rc::default(), near: gtk::Revealer::new(), outline: RefCell::new(None), reading: Cell::new(0) };
             w.build();
             w
         }).started()
@@ -137,7 +140,10 @@ impl Win {
         bar.append(&self.time);
         self.place.set_hexpand(true);
         self.place.update_property(&[gtk::accessible::Property::Label(&t("Place in the recording"))]);
-        bar.append(&self.place);
+        self.place.add_css_class("over-waves");
+        let whole = gtk::Overlay::builder().child(&Strip::whole(&self.sound)).hexpand(true).valign(gtk::Align::Center).build();
+        whole.add_overlay(&self.place);
+        bar.append(&whole);
         bar.append(&self.length);
         let faster = gtk::Box::builder().css_classes(["linked"]).build();
         faster.append(&button("list-remove-symbolic", "Slower (Alt+−)", "slower"));
@@ -152,6 +158,12 @@ impl Win {
         self.doubt.set_action_name(Some("win.doubt"));
         line.append(&self.doubt);
         line.append(&gtk::Button::builder().label(t("Checked to here")).tooltip_text(t("Mark the text above the cursor as checked (Ctrl+Enter)")).css_classes(["flat", "caption"]).action_name("win.checked").build());
+        let w = self.weak();
+        let who = move |time| w.upgrade()?.doc(|p| p.doc.turn_at_time(time).and_then(|i| p.doc.turns[i].speaker)).flatten();
+        let strip = Strip::near(&self.sound, who, self.with(|w, to: f64| w.go(to)));
+        strip.set_tooltip_text(Some(&t("Click to go there, drag to pull, scroll to see more or less")));
+        self.near.set_child(Some(&strip));
+        below.append(&self.near);
         below.append(&line);
         below.append(&bar);
         let edit = adw::ToolbarView::builder().content(&over).build();
@@ -278,7 +290,7 @@ impl Win {
         click.connect_released(move |_, _, x, y| f((x, y)));
         self.margin.add_controller(click);
 
-        let f = self.with(|w, to: f64| if !w.moving.get() { w.seek(to); w.following.set(true); w.show_said(true) });
+        let f = self.with(|w, to: f64| if !w.moving.get() { w.go(to) });
         self.place.connect_value_changed(move |s| f(s.value()));
         let f = self.with(|w, ()| w.sought());
         self.find_text.connect_search_changed(move |_| f(()));
@@ -660,6 +672,8 @@ impl Win {
         self.show_play();
     }
     fn seek(&self, to: f64) { if let Some(p) = &self.player { p.seek(to) } self.show_time() }
+    /// Go to a moment of the sound, and show the text there.
+    fn go(&self, to: f64) { self.seek(to); self.following.set(true); self.show_said(true) }
     fn skip(&self, by: f64) { if let Some(p) = &self.player { let to = p.time() + by; self.seek(to); self.show_said(false) } }
     fn faster(&self, by: f64) {
         let Some(p) = &self.player else { return };
@@ -682,6 +696,8 @@ impl Win {
         self.place.set_value(now);
         self.moving.set(false);
         self.time.set_label(&clock(now));
+        self.sound.now.set(now);
+        self.draw_waves();
     }
     fn stop_following(&self) { self.following.set(false); self.show_follow() }
     /// The way back to the sound is offered when the word being said is out of sight.
@@ -696,7 +712,8 @@ impl Win {
     /// Mark the word that is being said, and keep it in sight while the view follows.
     fn show_said(&self, go: bool) {
         let now = self.player.as_ref().map_or(0.0, Player::time);
-        let span = self.doc(|p| p.doc.word_at_time(now).and_then(|(turn, w)| p.doc.span(turn, w))).flatten();
+        let (span, word) = self.doc(|p| p.doc.word_at_time(now).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
+        if self.sound.word.replace(word) != word { self.draw_waves() }
         if span == self.said.get() && !go { return self.show_follow() }
         let b = self.view.buffer();
         b.remove_tag_by_name("said", &b.start_iter(), &b.end_iter());
@@ -866,7 +883,7 @@ impl Win {
         self.allow();
         self.say_state();
     }
-    fn show_length(&self, duration: f64) { self.moving.set(true); self.place.set_range(0.0, duration.max(0.1)); self.moving.set(false); self.length.set_label(&clock(duration)) }
+    fn show_length(&self, duration: f64) { self.moving.set(true); self.place.set_range(0.0, duration.max(0.1)); self.moving.set(false); self.length.set_label(&clock(duration)); self.sound.duration.set(duration) }
 
     fn find_sound(&self, recording: &Path, time: f64) {
         let Some(p) = &self.player else { return };
@@ -877,11 +894,33 @@ impl Win {
             if !whole { w.toast(&t("This computer cannot play the recording. The text can still be corrected.")) }
         });
         p.open(recording, f);
+        self.read_waves(recording);
         p.set_speed(Settings::load().speed);
         if time > 0.0 { p.seek(time) }
         self.show_speed();
         self.show_time();
     }
+
+    fn draw_waves(&self) { if let Some(s) = self.near.child() { s.queue_draw() } if let Some(s) = self.place.parent().and_then(|p| p.first_child()) { s.queue_draw() } }
+    /// Have the engine say how loud the recording is all the way through, while the user works on.
+    fn read_waves(&self, recording: &Path) {
+        self.stop_waves();
+        *self.sound.waves.borrow_mut() = Default::default();
+        let Ok(mut child) = engine().arg("--waves").arg(recording).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+        let (out, run) = (child.stdout.take().expect("asked for"), self.reading.get());
+        *self.outline.borrow_mut() = Some(child);
+        let (tell, told) = async_channel::bounded(64);
+        std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { if let Ok(e) = serde_json::from_str::<Event>(&line) { if tell.send_blocking(e).is_err() { break } } });
+        let w = self.me.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(e) = told.recv().await {
+                let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) else { return };
+                if let Event::Waves { at, letters } = e { w.sound.waves.borrow_mut().add(at, &letters); w.near.set_reveal_child(true); w.draw_waves() }
+            }
+            if let Some(w) = w.upgrade().filter(|w| w.reading.get() == run) { w.stop_waves() }
+        });
+    }
+    fn stop_waves(&self) { self.reading.set(self.reading.get() + 1); if let Some(mut c) = self.outline.take() { let _ = c.kill(); let _ = c.wait(); } }
 
     /// What is wrong or unfinished, and what can be done about it.
     fn say_state(&self) {
@@ -932,6 +971,7 @@ impl Win {
     /// The window is asked to close: when everything is saved, it does.
     fn leave(&self) -> glib::Propagation {
         self.stop_engine();
+        self.stop_waves();
         // Where the user was is worth keeping, even when nothing was typed.
         if !self.closing.replace(true) { if let Some(o) = self.open.borrow_mut().as_mut().filter(|o| o.saver.path.exists()) { o.saver.changed() } }
         let (unsaved, failed) = self.open.borrow().as_ref().map_or((false, None), |o| (o.saver.unsaved(), o.saver.failed.clone()));
@@ -1016,6 +1056,7 @@ impl Win {
                 let said = |n| words::amount(n, &words::language());
                 self.note.set_label(&fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]));
             }
+            Event::Waves { .. } => {}
             Event::Voices { done } => self.progress.set_fraction(done * 0.15),
             Event::Turn { turn, heard } => {
                 let at = self.cursor();

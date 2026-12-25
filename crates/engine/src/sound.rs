@@ -1,6 +1,6 @@
 //! The sound of a recording, as the models want it: one channel, 16 000 samples a second.
 
-use ravn_core::engine::Why;
+use ravn_core::{engine::Why, waves::{letter, A_SECOND}};
 use sherpa_onnx::LinearResampler;
 use std::{fs::File, path::Path, sync::OnceLock};
 use symphonia::core::{codecs::{audio::AudioDecoderOptions, registry::CodecRegistry}, errors::Error, formats::{probe::Hint, FormatOptions, TrackType}, io::MediaSourceStream, meta::MetadataOptions};
@@ -17,9 +17,38 @@ fn codecs() -> &'static CodecRegistry {
     })
 }
 
-/// All of the sound in a file, whatever it is packed in.  A damaged stretch is silence, and a file
-/// that is cut off is read as far as it goes.
+/// All of the sound in a file, as the models want it.
 pub fn read(path: &Path) -> Result<Vec<f32>, Why> {
+    let mut out = Vec::new();
+    let mut resampler: Option<(u32, LinearResampler)> = None;
+    each(path, |sound, rate| {
+        if rate as usize == RATE { return out.extend_from_slice(sound) }
+        if resampler.as_ref().is_none_or(|r| r.0 != rate) { resampler = LinearResampler::create(rate as i32, RATE as i32).map(|r| (rate, r)) }
+        if let Some((_, r)) = &resampler { out.extend(r.resample(sound, false)) }
+    })?;
+    if let Some((_, r)) = &resampler { out.extend(r.resample(&[], true)) }
+    if out.is_empty() { return Err(Why::NoSound) }
+    Ok(out)
+}
+
+/// The outline of the sound in a file, said a minute at a time: from which letter, and the letters.
+pub fn waves(path: &Path, mut say: impl FnMut(usize, String)) -> Result<(), Why> {
+    let (mut said, mut letters, mut loudest, mut time) = (0, String::new(), 0_f32, 0.0_f64);
+    each(path, |sound, rate| for s in sound {
+        loudest = loudest.max(s.abs());
+        time += 1.0 / rate as f64;
+        if time * A_SECOND as f64 >= (said + letters.len() + 1) as f64 {
+            letters.push(letter(std::mem::take(&mut loudest)));
+            if letters.len() == A_SECOND * 60 { let n = letters.len(); say(said, std::mem::take(&mut letters)); said += n }
+        }
+    })?;
+    if !letters.is_empty() { say(said, letters) }
+    Ok(())
+}
+
+/// The sound in a file as one channel, a little at a time with its samples a second, whatever it is
+/// packed in.  A damaged stretch is silence, and a file that is cut off is read as far as it goes.
+fn each(path: &Path, mut take: impl FnMut(&[f32], u32)) -> Result<(), Why> {
     let file = File::open(path).map_err(|_| Why::Unreadable)?;
     let mut hint = Hint::new();
     if let Some(e) = path.extension().and_then(|e| e.to_str()) { hint.with_extension(e); }
@@ -30,8 +59,7 @@ pub fn read(path: &Path) -> Result<Vec<f32>, Why> {
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(Why::UnknownFormat)?;
     let mut decoder = codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|_| Why::UnknownFormat)?;
 
-    let (mut out, mut mixed, mut all): (Vec<f32>, Vec<f32>, Vec<f32>) = Default::default();
-    let mut resampler: Option<(u32, LinearResampler)> = None;
+    let (mut mixed, mut all): (Vec<f32>, Vec<f32>) = Default::default();
     let (mut last, mut now) = (0, RATE as u32);
     // An error here is the end of a file that was cut off.
     while let Ok(Some(packet)) = format.next_packet() {
@@ -49,11 +77,7 @@ pub fn read(path: &Path) -> Result<Vec<f32>, Why> {
             Err(Error::DecodeError(_)) => { mixed.clear(); mixed.resize(last, 0.0) }
             Err(_) => break,
         }
-        if now as usize == RATE { out.extend_from_slice(&mixed); continue }
-        if resampler.as_ref().is_none_or(|r| r.0 != now) { resampler = LinearResampler::create(now as i32, RATE as i32).map(|r| (now, r)) }
-        if let Some((_, r)) = &resampler { out.extend(r.resample(&mixed, false)) }
+        take(&mixed, now);
     }
-    if let Some((_, r)) = &resampler { out.extend(r.resample(&[], true)) }
-    if out.is_empty() { return Err(Why::NoSound) }
-    Ok(out)
+    Ok(())
 }
