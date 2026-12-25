@@ -147,5 +147,8 @@
  "Where things are": "Hvor ting ligger",
  "Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.": "Utskrifter lagres ved siden av opptakene. Når du sletter en, slett de tidligere versjonene her også.",
  "Speech models": "Talemodeller",
- "Show in the file manager": "Vis i filbehandleren"
+ "Show in the file manager": "Vis i filbehandleren",
+ "The folder can't be written to": "Mappen kan ikke skrives til",
+ "The disk is full": "Disken er full",
+ "The folder is gone": "Mappen er borte"
 }

@@ -1073,7 +1073,7 @@ impl Win {
                     toast.connect_button_clicked(move |_| gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).open_containing_folder(Some(&win), gio::Cancellable::NONE, |_| {}));
                     w.toasts.add_toast(toast);
                 }
-                Err(e) => w.toast(&fill("Not saved: {why}", &[("why", &e)])),
+                Err(e) => w.toast(&fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))])),
             }
         });
         ask.save(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });

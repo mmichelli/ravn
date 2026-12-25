@@ -1,6 +1,7 @@
 //! Saving in the background, by the rules of `spec/Ravn.tla`: one save at a time, never an older
 //! version over a newer, a failed one tried again, and nothing of another program's written over.
 
+use crate::words::t;
 use crate::{project::Project, write_atomic};
 use std::{fs, path::{Path, PathBuf}, time::SystemTime};
 
@@ -59,8 +60,20 @@ impl Job {
         let path = if theirs { free(&self.path) } else { self.path.clone() };
         // A version that cannot be kept is no reason not to save.
         if let Some(dir) = self.versions.as_ref().filter(|_| !theirs) { let _ = crate::versions::keep(dir, &path); }
-        let result = write_atomic(&path, &self.project.bytes(&path)).map_err(|e| e.to_string()).map(|()| { let s = stamp(&path); (path, s) });
+        let result = write_atomic(&path, &self.project.bytes(&path)).map_err(|e| why(&e)).map(|()| { let s = stamp(&path); (path, s) });
         Done { version: self.version, result }
+    }
+}
+
+/// What went wrong with a file, in the user's words and language.
+pub fn why(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied | ReadOnlyFilesystem => t("The folder can't be written to"),
+        StorageFull | QuotaExceeded => t("The disk is full"),
+        NotFound => t("The folder is gone"),
+        // The computer's own words for it, without its number.
+        _ => { let said = e.to_string(); said.split(" (os error").next().unwrap_or_default().to_string() }
     }
 }
 
@@ -73,6 +86,13 @@ pub fn free(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_went_wrong_is_said_without_numbers() {
+        // No access, no space, no folder, too many files open.
+        assert_eq!([13, 28, 2].map(|n| super::why(&std::io::Error::from_raw_os_error(n))), ["The folder can't be written to", "The disk is full", "The folder is gone"]);
+        assert!(!super::why(&std::io::Error::from_raw_os_error(24)).contains("os error"));
+    }
+
     use super::*;
 
     fn some(dir: &Path) -> (Project, Saver) {

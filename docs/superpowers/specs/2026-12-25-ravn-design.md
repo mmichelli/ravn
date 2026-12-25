@@ -67,20 +67,51 @@ renaming a speaker and typing a letter are undone in the same way.
 | Tab, or Ctrl+Space | play and stop; stopping steps back 1.5 s (can be set, also to nothing) |
 | Ctrl+click on a word, Ctrl+J | play from that word |
 | Alt+← / Alt+→ | five seconds back or on |
-| Ctrl+- / Ctrl+= with Alt | slower, faster (0.5 to 2, same pitch) |
+| Alt+− / Alt++ | slower, faster (0.5 to 2, same pitch) |
 | Ctrl+↑ / Ctrl+↓ | the turn before, the turn after |
-| F8 | the next word the model was unsure of |
+| F7 | on from where the checking stopped |
+| F8 / Shift+F8 | the next word the model was unsure of, the one before |
 | Ctrl+1 … 9 | this turn, or the turns selected, belongs to speaker 1 … 9 |
-| Ctrl+Enter | checked up to here |
+| Ctrl+Enter / Ctrl+Shift+Enter | checked up to here, not checked from here on |
+| Ctrl+F / Ctrl+H | find, find and replace |
+| Ctrl+Shift+C | copy as a quote, with who said it and when |
 
 The word being said is marked. The view follows it only until the user types, scrolls or clicks, and
-again when they press play.
+again when they press play. When the word is out of sight, "Back to the sound" is offered.
+
+### Finding
+
+What is looked for is found whatever its case. Other spellings of the same name in the text
+(Isachsen, Isaksn) are offered beside it, and can be replaced together, as one step to undo. A time
+(1:09) goes to the first word that begins within that second, as times are written without fractions.
 
 ### Speech
 
 Parakeet v3 gives word times and confidences by itself, about 11 times faster than the speech on this
 computer. Norwegian goes to NB-Whisper, exported again with the attention its word times are worked out from.
 Speakers are told apart over the whole recording, not live as in Elg.
+
+- NB-Whisper gives no confidences, so Norwegian has no doubtful words to go to, and Ravn says so.
+- It hears at most 8 seconds at a time: longer, and it left words out. Speech that gave no text is
+  listened to again, and where that fails too the text says `[…]` rather than nothing.
+- One or two words of a sentence that the speaker model gave to somebody else stay with their sentence.
+
+**Voices and people are two things.** The engine numbers the voices it hears; the user names, adds and
+merges people. A voice belongs to a person from the first time it is heard, and when the user says that two
+are the same, what is heard of either later is that person's.
+
+### The models
+
+Nothing is downloaded before the user has seen how much, from where, and said yes. The files are checked
+against checksums written into Ravn, a broken download goes on where it was, and Elg's models are
+used where they are the same. Looking for them on this computer is a step of its own, which never connects.
+
+### Files
+
+- `interview.ravn` is written beside the recording. The recording is only read.
+- An earlier version is kept each hour of work, the 40 last ones, in Ravn's own folder. The settings say where, and
+  that deleting a transcript does not delete them: it matters to somebody who has promised to delete.
+- SRT and VTT can be opened as transcripts. They are saved as a `.ravn`; the subtitle file is left as it was.
 
 ### Exports
 
@@ -99,7 +130,9 @@ the spec first. In words:
 5. **Theirs stays theirs.** A file another program changed is not written over; ours goes beside it.
 6. **Saved in the end.** Once the disk takes writes, what was typed is on it.
 
-Two more are tested, not modelled: the recording is never written to, and nothing connects unasked.
+Tested, not modelled: the recording is never written to; what the user has said about people holds for what is
+heard later; every edit leaves the window and the core with the same text. That nothing connects unasked was
+checked by logging every connection while a recording was transcribed, on Linux.
 
 ## How we know it is done
 

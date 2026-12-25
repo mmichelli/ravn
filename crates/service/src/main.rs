@@ -324,7 +324,7 @@ impl App {
             "export" => {
                 let to = TO.iter().find(|(n, _)| Some(*n) == r.to.as_str()).ok_or("no such export")?.1;
                 let title = o.saver.path.file_stem().unwrap_or_default().to_string_lossy();
-                ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project.doc, to, &title)).map_err(|e| fill("Not saved: {why}", &[("why", &e)]))?;
+                ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project.doc, to, &title)).map_err(|e| fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))]))?;
             }
             "listen" => self.listen(out),
             "download" => self.start("--get", out),
@@ -338,7 +338,7 @@ impl App {
             "versions" => { out.insert("versions".into(), versions::all(&self.data.join("versions"), &o.saver.path).into_iter().map(|(when, path)| json!({ "when": when, "path": path })).collect()); }
             "restore" => {
                 let to = saver::free(&o.saver.path);
-                std::fs::copy(&r.path, &to).map_err(|e| fill("Not saved: {why}", &[("why", &e)]))?;
+                std::fs::copy(&r.path, &to).map_err(|e| fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))]))?;
                 out.insert("path".into(), json!(to));
             }
             "close" => {
