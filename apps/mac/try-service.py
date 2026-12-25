@@ -96,6 +96,8 @@ class Window:
                 self.put(at, len(new), was)
                 if c: self.put(c["at"], c["removed"], wide(c["text"]))
                 for e in since: self.put(e[0], e[1], e[2])
+            # Also when the core sees no change, as with a letter typed over the same letter.
+            self.undress(self.past(at), max(len(new), n))
         elif c:
             self.crossed += bool(self.sent)
             self.put(self.past(c["at"]), c["removed"], wide(c["text"]))
@@ -108,10 +110,10 @@ class Window:
             # Which end moves is of no use to what counts the letters.
             self.cursor = tuple(sorted(self.cursor))
             self.put(a, c["removed"], new)
-            if new: self.strip(self.number(a), self.number(a + len(new)) + 1)
+            self.undress(a, len(new))
             if c["cursor"] is not None: self.cursor = (min(c["cursor"], len(self.text)),) * 2
             c = None
-        if c and c["text"]: a = self.past(c["at"]); self.strip(self.number(a), self.number(a + len(wide(c["text"]))) + 1)
+        if c: self.undress(self.past(c["at"]), len(wide(c["text"])))
         # Paper.swift leaves rows that do not fit alone, so there may be none.
         if "rows" in r: assert r["rows"]["from"] + r["rows"]["removed"] <= len(self.rows), r["rows"]
         if "rows" in r: self.rows[r["rows"]["from"]:r["rows"]["from"] + r["rows"]["removed"]] = r["rows"]["rows"]
@@ -126,6 +128,7 @@ class Window:
 
     def number(self, at): return self.text[:at].count(NL)
     def strip(self, a, z): self.bare = (min(a, self.bare[0]), max(z, self.bare[1])) if self.bare else (a, z)
+    def undress(self, at, n): self.strip(self.number(at), self.number(at + n) + 1)
     def clothe(self):
         if self.sent or not self.bare: return
         (first, end), self.bare, at = self.bare, None, 0
@@ -151,7 +154,8 @@ class Window:
         for from_, long, name in self.rows[i]["looks"]:
             end = from_ + long
             from_, end = from_ if from_ <= at else max(from_, after) + by, end if end <= at else max(end, after) + by
-            assert end <= z - a, (from_, end, z - a)
+            # With more on its way the row can be of a longer line; Page.swift leaves out what does not fit.
+            assert end <= z - a or len(self.sent) > 1, (from_, end, z - a)
             if end > from_: slid.append([from_, end - from_, name])
         self.rows[i]["looks"] = slid
 
@@ -171,7 +175,8 @@ class Window:
         while tail < min(len(old), len(now)) - head and old[-1 - tail] == now[-1 - tail]: tail += 1
         if tail and low(old[-tail]): tail -= 1
         gone, new = old[head:len(old) - tail], now[head:len(now) - tail]
-        if not gone and not new: return
+        self.undress(at, len(now))
+        if not gone and not new: self.clothe(); return
         if NL in gone:
             self.put(at + head, len(new), gone); self.awaited = self.ask("edit", at=at + head, removed=len(gone), text=plain(new))
         else: self.tell(at + head, len(gone), new, gone)
@@ -305,6 +310,8 @@ for seed in range(rounds):
             if w.awaited is None and (w.dice.random() < 0.6 or w.come.empty()): w.user()
             else: w.take(w.come.get(timeout=20))
             if step % 40 == 0: time.sleep(0.004)
+            # Not only in the end: what is drawn again later hides what was wrong.
+            if step % 5 == 0 and not (w.sent or w.bare or w.before or w.awaited): w.right()
         while w.before: w.user()
         w.wait(w.ask("time", at=0))
         while w.state["progress"] is not None: w.take(w.come.get(timeout=20))

@@ -252,7 +252,8 @@ import AppKit
         let new = NSRange(location: at, length: max(0, old.length + storage.length - length))
         guard NSMaxRange(new) <= storage.length else { return }
         let (place, text) = difference(old, storage.mutableString.substring(with: new) as NSString)
-        if place.length == 0 && text.isEmpty { return }
+        undress(at, new.length)
+        if place.length == 0 && text.isEmpty { clothe(); return }
         let gone = old.substring(with: place), range = NSRange(location: at + place.location, length: place.length)
         if !waits, !breaks(text), !breaks(gone) { tell(range, text, was: gone); return }
         // The core sees to line breaks: back to what it has, and ask.
@@ -306,6 +307,8 @@ import AppKit
         if let edit = sent.first, edit.id == r.id {
             sent.removeFirst()
             if !agrees(edit, r.change) { rebase(edit, r.change) }
+            // Also when the core sees no change, as with a letter typed over the same letter: here it is a new one, without its looks.
+            undress(past(edit.at), max(edit.added, edit.removed))
         } else if let c = r.change {
             put(past(c.at), c.removed, c.text)
             if let cursor = c.cursor { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()); clearOfBar() }
@@ -329,7 +332,11 @@ import AppKit
         if let id = r.id, id == awaited { go() }
     }
 
-    private func undress(_ c: Change) { if !c.text.isEmpty { strip(lines.line(at: past(c.at))..<(lines.line(at: past(c.at) + c.text.utf16.count) + 1)) } }
+    /// Also where something only went: the letters around it may have come from another line.
+    private func undress(_ c: Change) { undress(past(c.at), c.text.utf16.count) }
+    private func undress(_ at: Int, _ length: Int) {
+        strip(lines.line(at: min(at, storage.length))..<(lines.line(at: min(at + length, storage.length)) + 1))
+    }
     private func strip(_ new: Range<Int>) { bare = bare.map { min($0.lowerBound, new.lowerBound)..<max($0.upperBound, new.upperBound) } ?? new }
     private func clothe() {
         guard sent.isEmpty, let all = bare else { return }
