@@ -16,6 +16,7 @@ jobs:
       - name: Fast typing and late answers end with the same text
         run: apps/mac/try-service.py target/release/ravn-service
       - name: Open a transcript, type into it, and look at the file
+        if: success() || failure()
         run: apps/mac/smoke.sh
       - uses: actions/upload-artifact@v4
         if: always()

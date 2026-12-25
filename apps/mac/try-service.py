@@ -296,7 +296,7 @@ def pretend_models(folder):
 total, merged, kept, styled = [0, 0, 0], 0, 0, 0
 for seed in range(rounds):
     with tempfile.TemporaryDirectory() as t:
-        t = Path(t)
+        t = Path(t).resolve()  # a Mac has two names for this folder
         pretend_models(t / "models")
         sound, engine = t / "talk.wav", t / "engine"
         sound.write_bytes(b"sound")
@@ -337,7 +337,7 @@ for seed in range(rounds):
         total = [a + b for a, b in zip(total, [w.rebased, w.crossed, w.events])]
 # The file the smoke test opens, looked through as the find bar does it: a name in two spellings, both replaced.
 with tempfile.TemporaryDirectory() as t:
-    t = Path(t)
+    t = Path(t).resolve()  # a Mac has two names for this folder
     subprocess.run([sys.executable, root / "apps/mac/seed.py", t], check=True)
     w = Window(t / "data", t / "none", t / "models", 0)
     assert w.wait(w.ask("open", path=str(t / "interview.ravn")))["opened"]["text"].startswith("Thank you") and w.state["recording"]
@@ -422,7 +422,7 @@ with tempfile.TemporaryDirectory() as t:
     w.p.stdin.close()
 # The keys of Vim and Emacs.
 with tempfile.TemporaryDirectory() as t:
-    t = Path(t)
+    t = Path(t).resolve()  # a Mac has two names for this folder
     whole = "\U0001f600 one two\nthree four\nfive six\nseven eight"
     (t / "talk.txt").write_text(whole.replace("\n", "\n\n") + "\n")
     w = Window(t / "data", t / "none", t / "models", 0)
@@ -570,7 +570,7 @@ with tempfile.TemporaryDirectory() as t:
     w.p.stdin.close()
 # A text without times, imported beside its recording: the waves come, the times are found, and no letter is changed.
 with tempfile.TemporaryDirectory() as t:
-    t = Path(t)
+    t = Path(t).resolve()  # a Mac has two names for this folder
     pretend_models(t / "models")
     engine, words = t / "engine", "Thank you for coming Ola shall we start with the winter".split()
     turn = {"speaker": 0, "text": " ".join(words), "words": [], "start": 1.0, "end": 1.0 + len(words) / 2 - 0.1, "lang": "en"}
