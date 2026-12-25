@@ -9,18 +9,18 @@ struct Row: Decodable { let name: String; let who: Int?; let time: String; let s
 struct Rows: Decodable { let from: Int; let removed: Int; let rows: [Row] }
 /// `does` is what the button asks for: "listen", "fit", or "recording".
 struct Banner: Decodable, Equatable { let text: String; let button: String?; let does: String? }
-/// Somebody who speaks: `who` is their number in the core.
-struct Person: Identifiable { let who: Int; let name: String; var id: Int { who } }
+/// Somebody who speaks: `who` is their number in the core.  Whether their voice is known; nil as long as they are only "Speaker 2".
+struct Person: Identifiable { let who: Int; let name: String; let known: Bool?; var id: Int { who } }
 /// The rest of the window, whole each time.
-struct Shown: Decodable {
-    let title: String; let path: String; let recording: String?; let duration: Double; let speakers: [String?]; let note: String
+struct Shown: Decodable, Equatable {
+    let title: String; let path: String; let recording: String?; let duration: Double; let speakers: [String?]; let known: [Bool?]; let note: String
     let progress: Double?; let banner: Banner?; let undo: Bool; let redo: Bool; let doubtful: Int; let unsaved: Bool
     /// Those there are, as they are listed and as ⌘1 to ⌘9 count them.  A null has become one with somebody else.
-    var people: [Person] { speakers.enumerated().compactMap { who, name in name.map { Person(who: who, name: $0) } } }
+    var people: [Person] { speakers.enumerated().compactMap { who, name in name.map { Person(who: who, name: $0, known: known.indices.contains(who) ? known[who] : nil) } } }
 }
 struct Chosen: Decodable { let computer_colours: Bool; let step_back: Double; let speed: Double }
 struct Recent: Decodable, Identifiable { let path: String; let name: String; let folder: String?; var id: String { path } }
-struct Export: Decodable, Identifiable { let to: String; let name: String; let about: String; let `extension`: String; var id: String { to } }
+struct Export: Decodable, Identifiable { let to: String; let name: String; let about: String; let `extension`: String; let needs_times: Bool; var id: String { to } }
 /// Where the core keeps what the user may want to look at, or delete.
 struct Folders: Decodable, Equatable { let models: String; let versions: String }
 struct Language: Decodable { let name: String; let codes: [String] }
@@ -45,7 +45,7 @@ struct Reply: Decodable {
     var change: Change?; var rows: Rows?; var state: Shown?; var toast: String?
     var words: [String: String]?; var language: String?; var settings: Chosen?; var recent: [Recent]?; var exports: [Export]?; var media: [String]?; var imports: [String]?; var folders: Folders?; var languages: [Language]?
     var ask: Ask?; var opened: Opened?; var download: Download?
-    var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var text: String?; var versions: [Version]?; var path: String?
+    var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var times: [Double]?; var voices: [String]?; var text: String?; var versions: [Version]?; var path: String?
     /// Of the waves: which letter these begin at, and whether it is all.
     var from: Int?; var heights: String?; var done: Bool?
 }

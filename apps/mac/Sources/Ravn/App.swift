@@ -111,10 +111,12 @@ import SwiftUI
             let service = Service()
             keeper = service
             service.hello { _ in }
-            settings = window("Settings", SettingsView { service.send("settings", $0) })
+            settings = window("Settings", SettingsView { cmd, args, then in _ = service.send(cmd, args, then: then) })
         }
         settings?.makeKeyAndOrderFront(nil)
     }
+    /// Somebody was forgotten in the settings: each window says so when it is asked who speaks.
+    func voicesChanged() { for s in sessions { s.ask("voices", quiet: true) } }
     func windowWillClose(_ notification: Notification) {
         let w = notification.object as? NSWindow
         if w === settings { settings = nil; keeper?.end(); keeper = nil }

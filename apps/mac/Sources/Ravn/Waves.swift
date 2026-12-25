@@ -53,6 +53,8 @@ final class Strip: NSView {
     func run(_ on: Bool) {
         if on, link == nil {
             let new = displayLink(target: self, selector: #selector(next(_:)))
+            // The sound goes by at some points a second: more pictures than this cost an old machine a lot and show nothing.
+            new.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
             new.add(to: .main, forMode: .common)
             link = new
         } else if !on { link?.invalidate(); link = nil }

@@ -56,9 +56,8 @@ enum Sheet: Identifiable {
     private(set) var waves = Waves()
     @Published private(set) var hasWaves = false
     private(set) var word: (from: Double, to: Double)?
-    /// The word that was asked about last.
-    private var wordPlace: NSRange?
-    private var wordTurn = 0
+    /// The text or its times have changed since the word was asked about.
+    private var wordOld = false
     private(set) lazy var strip = Strip(session: self)
     private(set) lazy var whole = Whole(session: self)
     /// How long the recording is.
@@ -70,7 +69,9 @@ enum Sheet: Identifiable {
     var afterSheet: () -> Void = {}
     private var startAt = 0.0
     private var asksSaid = false
-    private var toastTurn = 0, lookTurn = 0
+    private var toastTurn = 0, lookTurn = 0, pauseTurn = 0
+    /// Another word is looked for, and has not been asked about yet.
+    private var unsought = false
     private var beat: Timer?, slow: Timer?
     private var keptPlace: (Int, Double) = (-1, -1)
     private var popover: NSPopover?
@@ -130,25 +131,28 @@ enum Sheet: Identifiable {
             drawWaves()
         }
         // The times may be others now.
-        if r.rows != nil, r.event != nil { wordPlace = nil; showSaid() }
+        if r.rows != nil, r.event != nil { wordOld = true; showSaid() }
+        if r.change != nil { wordOld = true }
         if let o = r.opened { showStart(o.cursor) }
         if let s = r.state { take(s) }
         if let text = r.toast { say(text) }
         if let d = r.download { askDownload(d.size) }
-        if r.change != nil, finding { look(go: false) }
+        if r.change != nil, finding { lookSoon() }
     }
 
     private func take(_ s: Shown) {
         let was = state
+        // It comes with every key, and mostly says what it said before: then nothing is drawn, nor the disk asked.
+        if s == was { return }
         state = s
         window?.title = s.title
-        window?.representedURL = FileManager.default.fileExists(atPath: s.path) ? URL(fileURLWithPath: s.path) : nil
+        if s.path != was?.path || s.unsaved != was?.unsaved { window?.representedURL = FileManager.default.fileExists(atPath: s.path) ? URL(fileURLWithPath: s.path) : nil }
         window?.isDocumentEdited = s.unsaved
         if let path = s.recording, path != was?.recording {
             player.open(path, at: was == nil ? startAt : player.now)
             waves = Waves()
             hasWaves = false
-            wordPlace = nil
+            wordOld = true
             ask("waves", quiet: true)
             showSaid()
         }
@@ -339,22 +343,6 @@ enum Sheet: Identifiable {
         strip.needsDisplay = true
         whole.needsDisplay = true
     }
-    /// When the word being said begins, and when the next one does.
-    private func askWord(_ place: NSRange?) {
-        guard hasWaves, place != wordPlace else { return }
-        wordTurn += 1
-        wordPlace = place
-        word = nil
-        guard let place else { return }
-        let turn = wordTurn
-        ask("time", ["at": place.location], quiet: true) { [weak self] first in
-            self?.ask("time", ["at": NSMaxRange(place)], quiet: true) { next in
-                guard let self, self.wordTurn == turn, let from = first.time, let to = next.time, to > from else { return }
-                self.word = (from, to)
-                self.strip.needsDisplay = true
-            }
-        }
-    }
 
     /// The clock runs only while something plays.
     private func showPlaying() {
@@ -375,12 +363,17 @@ enum Sheet: Identifiable {
     private func showSaid(go: Bool = false) {
         // One question at a time: the next tick asks again.  What the user asked for is always asked.
         guard isOpen, go || !asksSaid else { return }
+        // Nor is there anything to ask while the same word is being said.
+        let now = player.now
+        if !go, !wordOld, paper.said != nil, let word, now >= word.from, now < word.to { showAway(); return }
         asksSaid = true
-        ask("said", ["time": player.now]) { [weak self] r in
+        wordOld = false
+        ask("said", ["time": now]) { [weak self] r in
             guard let self else { return }
             self.asksSaid = false
+            if let times = r.times, times.count == 2 { self.word = (from: times[0], to: times[1]) } else { self.word = nil }
+            self.strip.needsDisplay = true
             let place = r.place.flatMap { self.paper.now($0) }
-            self.askWord(place)
             if place == self.paper.said && !go { self.showAway(); return }
             self.paper.said = place
             self.showAway()
@@ -480,11 +473,37 @@ enum Sheet: Identifiable {
         let content = NSHostingController(rootView: WhoView(people: state.people, now: who,
             give: { give("speaker", ["from": start, "to": start, "who": $0]) },
             somebody: { give("somebody", ["from": start, "to": start, "text": $0]) },
-            rename: { if let who { give("rename", ["who": who, "text": $0]) } }))
+            rename: { [weak self, weak pop] name in
+                guard let who else { return }
+                pop?.close()
+                let first = state.people.first { $0.who == who }?.known == nil
+                self?.paper.calm { self?.ask("rename", ["who": who, "text": name]) { r in if first, r.ok == true { self?.offerToKnow(name) } } }
+            },
+            know: { [weak self, weak pop] on in
+                guard let who else { return }
+                pop?.close()
+                self?.know(who, on)
+            }))
         content.sizingOptions = .preferredContentSize
         pop.contentViewController = content
         pop.show(relativeTo: NSRect(x: point.x, y: point.y - 1, width: 2, height: 2), of: paper.page, preferredEdge: .maxY)
         popover = pop
+    }
+
+    /// The times of the words are not known: they are never shown, and Ravn does not know where to listen.
+    var untimed: Bool { paper.rows.first?.time.isEmpty ?? false }
+    /// Somebody who was only a number has been given a name.
+    private func offerToKnow(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let state, state.recording != nil, !untimed, let person = state.people.first(where: { $0.name.lowercased() == name }), person.known == false else { return }
+        say(fill("Know the voice of {name} in later recordings?", ["name": person.name]), button: t("Know it")) { [weak self] in self?.know(person.who, true) }
+    }
+    /// Learn somebody's voice from what they say here, or forget it.  The core says itself how the learning went.
+    private func know(_ who: Int, _ on: Bool) {
+        let name = self.name(of: who)
+        ask("know", ["who": who, "on": on]) { [weak self] r in
+            if !on, r.ok == true { self?.say(fill("The voice of {name} is forgotten.", ["name": name])) }
+        }
     }
 
     // ---- find and replace ----
@@ -506,11 +525,27 @@ enum Sheet: Identifiable {
     func endFind() {
         guard finding else { return }
         finding = false
+        unsought = false
         paper.matches = []
         window?.makeFirstResponder(paper.page)
     }
     /// Another word is looked for: what was chosen beside the old one is of no use.
-    func sought() { chosenToo = []; look(go: true) }
+    func sought() {
+        chosenToo = []
+        // An answer about the old one is of no use either.
+        lookTurn += 1
+        unsought = true
+        lookSoon()
+    }
+    /// Look when the typing has paused, here or in the text: going through ten hours for every key would be felt.
+    private func lookSoon() {
+        pauseTurn += 1
+        let turn = pauseTurn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            guard let self, turn == self.pauseTurn else { return }
+            self.look(go: self.unsought)
+        }
+    }
     /// Take another way the text spells it along, or leave it.
     func take(along word: String, _ on: Bool) {
         chosenToo.removeAll { $0 == word }
@@ -521,6 +556,9 @@ enum Sheet: Identifiable {
     func look(go: Bool, then: (() -> Void)? = nil) {
         guard finding else { return }
         lookTurn += 1
+        // What was to be looked for soon is looked for now.
+        pauseTurn += 1
+        unsought = false
         let turn = lookTurn
         ask("find", ["text": what, "whole": whole, "also": chosenToo]) { [weak self] r in
             guard let self, turn == self.lookTurn, self.finding else { return }
@@ -538,22 +576,28 @@ enum Sheet: Identifiable {
         }
     }
     private func showCount() {
-        let all = paper.matches
-        if let moment { count = clock(moment) }
-        else if what.isEmpty { count = "" }
-        else if all.isEmpty { count = t("None") }
-        else if let i = all.firstIndex(of: paper.cursor) { count = fill("{n} of {all}", ["n": String(i + 1), "all": String(all.count)]) }
-        else { count = String(all.count) }
+        let all = paper.matches.count, new: String
+        if let moment { new = clock(moment) }
+        else if what.isEmpty { new = "" }
+        else if all == 0 { new = t("None") }
+        else if let i = paper.match(at: paper.cursor) { new = fill("{n} of {all}", ["n": String(i + 1), "all": String(all)]) }
+        else { new = String(all) }
+        // The window is drawn again when it is set, also to what it was.
+        if new != count { count = new }
     }
     @objc func findNext(_ sender: Any?) { goMatch(true) }
     @objc func findBefore(_ sender: Any?) { goMatch(false) }
     private func goMatch(_ on: Bool, orHere: Bool = false) {
-        if moment != nil, !orHere { look(go: true); return }
+        // Return, pressed before the typing had paused.
+        if unsought || (moment != nil && !orHere) { look(go: true); return }
         let all = paper.matches, at = paper.cursor.location
-        let next = all.first(where: { orHere ? $0.location >= at : $0.location > at }) ?? all.first
-        let before = all.last(where: { $0.location < at }) ?? all.last
-        let to = on ? next : before
-        if let to { jump(to.location, to.length) }
+        guard !all.isEmpty else { showCount(); return }
+        // The first one that begins here or later; round to the other end when there is none.
+        var i = paper.match(after: at)
+        if i < all.count, all[i].location < at { i += 1 }
+        if !on { i -= 1 } else if !orHere, i < all.count, all[i].location == at { i += 1 }
+        let to = all[(i + all.count) % all.count]
+        jump(to.location, to.length)
         showCount()
     }
     func replace(all: Bool) {
@@ -571,7 +615,7 @@ enum Sheet: Identifiable {
                 return
             }
             // The one that is chosen; if none is, go to the next.
-            guard self.paper.matches.contains(self.paper.cursor) else { self.goMatch(true, orHere: true); return }
+            guard !self.unsought, self.paper.match(at: self.paper.cursor) != nil else { self.goMatch(true, orHere: true); return }
             args["only"] = self.paper.cursor.location
             self.paper.change("replace", args) { [weak self] _ in self?.look(go: false) { self?.goMatch(true, orHere: true) } }
         }

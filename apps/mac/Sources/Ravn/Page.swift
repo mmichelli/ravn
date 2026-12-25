@@ -127,16 +127,29 @@ final class Page: NSTextView {
 
     // ---- drawing ----
 
+    /// What stands in a part of the view.  Only that is laid out for it.
+    private func inSight(_ part: NSRect, _ layout: NSLayoutManager, _ container: NSTextContainer) -> NSRange {
+        let glyphs = layout.glyphRange(forBoundingRect: NSRect(x: 0, y: part.minY - textContainerOrigin.y, width: container.size.width, height: part.height), in: container)
+        return layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+    }
+    /// Draw a place again, if it is in sight.
+    func redraw(_ place: NSRange?) {
+        guard let place, sees(place) else { return }
+        for box in boxes(place) { setNeedsDisplay(box.insetBy(dx: -3, dy: -2)) }
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         let seen = rect.intersection(bounds)
         guard let paper, let layout = layoutManager, let container = textContainer, !seen.isEmpty else { return }
         let origin = textContainerOrigin, starts = paper.lines.starts, length = paper.storage.length
-        let glyphs = layout.glyphRange(forBoundingRect: NSRect(x: 0, y: seen.minY - origin.y, width: container.size.width, height: seen.height), in: container)
-        let shown = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let shown = inSight(seen, layout, container)
         let first = paper.lines.line(at: shown.location), last = paper.lines.line(at: NSMaxRange(shown))
 
-        for place in paper.matches where place.location < NSMaxRange(shown) && NSMaxRange(place) > shown.location { fill(place, isAtMatch && place == selectedRange() ? Theme.matchNow : Theme.match) }
+        for place in paper.matches[paper.match(after: shown.location)...] {
+            if place.location >= NSMaxRange(shown) { break }
+            fill(place, isAtMatch && place == selectedRange() ? Theme.matchNow : Theme.match)
+        }
         if let said = paper.said, said.location <= NSMaxRange(shown), NSMaxRange(said) >= shown.location { fill(said, Theme.said) }
 
         for i in first...max(first, last) where i < paper.rows.count && i < starts.count {
@@ -152,7 +165,7 @@ final class Page: NSTextView {
                 foot = top.minY + Page.reading.ascender
                 bottom = top.maxY
             }
-            // On the line the words stand on.
+            // On the line the words stand on.  A time that is not known is empty, and nothing stands there.
             write(row.time, Page.small, Theme.nsMuted, x: aside + 14, foot: origin.y + foot, width: 58)
             if !row.name.isEmpty { write(row.name, Page.named, Theme.person(row.who ?? 0), x: aside + 72, foot: origin.y + foot, width: Page.margin - 82) }
             // A quiet line beside what has been checked.
@@ -165,6 +178,7 @@ final class Page: NSTextView {
     }
 
     private func write(_ text: String, _ font: NSFont, _ colour: NSColor, x: CGFloat, foot: CGFloat, width: CGFloat) {
+        if text.isEmpty { return }
         let cut = NSMutableParagraphStyle()
         cut.lineBreakMode = .byTruncatingTail
         (text as NSString).draw(in: NSRect(x: x, y: foot - font.ascender, width: width, height: font.ascender - font.descender + 4), withAttributes: [.font: font, .foregroundColor: colour, .paragraphStyle: cut])
@@ -221,7 +235,12 @@ final class Page: NSTextView {
     }
 
     /// Whether any of a place can be seen.
-    func sees(_ place: NSRange) -> Bool { box(at: place).intersects(visibleRect) }
+    func sees(_ place: NSRange) -> Bool {
+        guard let layout = layoutManager, let container = textContainer else { return false }
+        // From what is in sight, so that a place far away need not be laid out to know that it is not.
+        let shown = inSight(visibleRect, layout, container)
+        return place.location < NSMaxRange(shown) && NSMaxRange(place) > shown.location
+    }
 
     /// Bring a place to the upper part of the window, unless it can be read where it is.
     func reveal(_ place: NSRange, always: Bool = false) {
@@ -251,7 +270,7 @@ final class Page: NSTextView {
         if inside == 0 { paper?.composed() }
     }
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        paper?.composes(at: replacementRange.location == NSNotFound ? self.selectedRange().location : replacementRange.location)
+        paper?.composes(replacementRange)
         within { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     }
     override func insertText(_ string: Any, replacementRange: NSRange) { within { super.insertText(string, replacementRange: replacementRange) } }

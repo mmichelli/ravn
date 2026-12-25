@@ -17,6 +17,13 @@
 //    answered is taken back, the core's change made, and the rest put on again (`rebase`).
 // 5. While an input method or a dead key is composing, the text has letters in it that may never be.
 //    Nothing is sent before they are settled; then what has changed since it began is one change.
+//    What the core says meanwhile waits too (`held`): text put in beside the letters could become part
+//    of them, and be taken away with them.
+// 6. A change the user did not make leaves both ends of the selection at the same letters.  What is put
+//    in at either end is not selected, or the next key would take it away.
+//
+// Ten hours are 126,000 words in 7,000 turns: nothing here goes through the text for a key, only once
+// each through where the lines start and where the matches are, which move with it.
 import AppKit
 
 @MainActor final class Paper: NSObject, NSTextViewDelegate {
@@ -30,7 +37,8 @@ import AppKit
     let page: Page, scroll = NSScrollView(), storage: NSTextStorage, lines = Lines()
     private(set) var rows: [Row] = []
     /// The word being said, and what is looked for.
-    var said: NSRange? { didSet { if said != oldValue { page.needsDisplay = true } } }
+    var said: NSRange? { didSet { if said != oldValue { page.redraw(oldValue); page.redraw(said) } } }
+    /// In the order they stand in, and none over another.
     var matches: [NSRange] = [] { didSet { page.needsDisplay = true; showMatch() } }
 
     private var sent: [Edit] = []
@@ -38,8 +46,10 @@ import AppKit
     private var awaited: Int?
     private var later: [() -> Void] = []
     var waits: Bool { awaited != nil }
-    /// The text as it was when composing began, and where that was.
-    private var before: (text: NSMutableString, at: Int)?
+    /// The lines composing began in as they were, where they start, and how long the whole text was.
+    private var before: (text: String, at: Int, length: Int)?
+    /// What the core has said since then.
+    private var held: [Reply] = []
     /// The text is being changed by us, not by the user.
     private var putting = false
 
@@ -96,7 +106,18 @@ import AppKit
         if !putting { session?.moved() }
     }
     /// The match one has gone to has a colour of its own, which the selection's would hide.
-    private func showMatch() { page.isAtMatch = !matches.isEmpty && matches.contains(cursor) }
+    private func showMatch() { page.isAtMatch = match(at: cursor) != nil }
+    /// The first match that ends after a place.
+    func match(after place: Int) -> Int {
+        var low = 0, high = matches.count
+        while low < high { let mid = (low + high) / 2; if NSMaxRange(matches[mid]) <= place { low = mid + 1 } else { high = mid } }
+        return low
+    }
+    /// The number of the match that is just here.
+    func match(at place: NSRange) -> Int? {
+        let i = match(after: place.location)
+        return i < matches.count && matches[i] == place ? i : nil
+    }
 
     /// A change that neither makes nor takes away a line.
     private func within(_ range: NSRange, _ text: String) -> Bool { !breaks(text) && lines.line(at: range.location) == lines.line(at: NSMaxRange(range)) }
@@ -121,12 +142,17 @@ import AppKit
     }
     /// The marks go along with the words they are on.
     private func slide(_ at: Int, _ removed: Int, _ added: Int) {
-        let moved = { (r: NSRange) -> NSRange? in
-            if NSMaxRange(r) <= at { return r }
-            return r.location >= at + removed ? NSRange(location: r.location + added - removed, length: r.length) : nil
-        }
-        said = said.flatMap(moved)
-        if !matches.isEmpty { matches = matches.compactMap(moved) }
+        if said != nil { page.needsDisplay = true }
+        if let r = said, NSMaxRange(r) > at { said = r.location >= at + removed ? NSRange(location: r.location + added - removed, length: r.length) : nil }
+        let first = match(after: at)
+        if first < matches.count { Paper.slide(&matches, from: first, past: at + removed, by: added - removed) }
+    }
+    /// All in one go, as `matches` tells of each change.
+    private static func slide(_ all: inout [NSRange], from first: Int, past end: Int, by: Int) {
+        var left = first
+        while left < all.count, all[left].location < end { left += 1 }
+        all.removeSubrange(first..<left)
+        if by != 0 { for i in first..<all.count { all[i].location += by } }
     }
     /// The core is to do this, and we what it answers.
     private func request(_ range: NSRange, _ text: String) {
@@ -158,17 +184,30 @@ import AppKit
 
     // ---- composing ----
 
-    func composes(at place: Int) {
+    /// The text view is to compose in place of this, or of what is selected.
+    func composes(_ place: NSRange) {
         guard before == nil else { return }
-        before = (NSMutableString(string: storage.string), min(place, storage.length))
+        let all = place.location == NSNotFound ? cursor : NSUnionRange(place, cursor)
+        let first = lines.starts[lines.line(at: min(all.location, storage.length))], next = lines.line(at: min(NSMaxRange(all), storage.length)) + 1
+        let end = next < lines.starts.count ? lines.starts[next] : storage.length
+        before = (storage.mutableString.substring(with: NSRange(location: first, length: end - first)), first, storage.length)
     }
     /// The text view has handled something: if that was the end of composing, what it came to is one change.
     func composed() {
         guard let was = before, !page.hasMarkedText() else { return }
         before = nil
-        let (range, text) = difference(was.text, storage.mutableString)
-        if range.length == 0 && text.isEmpty { return }
-        let gone = was.text.substring(with: range)
+        settle(was.text as NSString, was.at, was.length)
+        // In the order it was said in, as if it had only now come.
+        let left = held
+        held = []
+        for r in left { take(r) }
+    }
+    private func settle(_ old: NSString, _ at: Int, _ length: Int) {
+        let new = NSRange(location: at, length: max(0, old.length + storage.length - length))
+        guard NSMaxRange(new) <= storage.length else { return }
+        let (place, text) = difference(old, storage.mutableString.substring(with: new) as NSString)
+        if place.length == 0 && text.isEmpty { return }
+        let gone = old.substring(with: place), range = NSRange(location: at + place.location, length: place.length)
         if !waits, !breaks(text), !breaks(gone) { tell(range, text, was: gone); return }
         // The core sees to line breaks: back to what it has, and ask.
         put(range.location, text.utf16.count, gone)
@@ -194,7 +233,7 @@ import AppKit
     func now(_ place: Int) -> Int {
         let at = past(place)
         guard let was = before, was.at <= at else { return at }
-        return max(was.at, at + storage.length - was.text.length)
+        return max(was.at, at + storage.length - was.length)
     }
     private func past(_ place: Int) -> Int {
         var at = place
@@ -217,16 +256,13 @@ import AppKit
     }
 
     func take(_ r: Reply) {
+        if before != nil { held.append(r); return }
         if let edit = sent.first, edit.id == r.id {
             sent.removeFirst()
             if !agrees(edit, r.change) { rebase(edit, r.change) }
         } else if let c = r.change {
-            // Where on screen first: what it is reckoned from is changed next.
-            let at = past(c.at), here = now(c.at)
-            // What is being composed is compared with the text as it was, which gets this too.
-            if let was = before, at >= was.at, at + c.removed <= was.text.length { was.text.replaceCharacters(in: NSRange(location: at, length: c.removed), with: c.text) }
-            put(here, c.removed, c.text)
-            if let cursor = c.cursor, before == nil { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()) }
+            put(past(c.at), c.removed, c.text)
+            if let cursor = c.cursor { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()) }
         }
         if let r = r.rows, r.from + r.removed <= rows.count { rows.replaceSubrange(r.from..<(r.from + r.removed), with: r.rows); page.needsDisplay = true }
         if let id = r.id, id == awaited { go() }
@@ -236,12 +272,11 @@ import AppKit
         guard let c = change else { return edit.text == edit.was }
         guard c.text.utf16.count - c.removed == edit.added - edit.removed else { return false }
         // With more on its way only the length can be compared; the last answer has the text compared.
-        guard sent.isEmpty, before == nil else { return true }
+        guard sent.isEmpty else { return true }
         let place = NSRange(location: c.at, length: c.text.utf16.count)
         return NSMaxRange(place) <= storage.length && storage.mutableString.substring(with: place) == c.text
     }
     private func rebase(_ edit: Edit, _ change: Change?) {
-        if before != nil { page.inputContext?.discardMarkedText(); page.unmarkText() }
         let since = sent
         for e in since.reversed() { put(e.at, e.added, e.was) }
         put(edit.at, edit.added, edit.was)
@@ -249,23 +284,28 @@ import AppKit
         for e in since { put(e.at, e.removed, e.text) }
     }
 
-    /// Change what is on screen.  The cursor stays by its words, and the view where it is.
+    /// Change what is on screen.  Both ends of the selection stay at their letters, and the view where it is.
     private func put(_ at: Int, _ removed: Int, _ text: String) {
         let added = text.utf16.count
         guard removed > 0 || added > 0, at >= 0, removed >= 0, at + removed <= storage.length else { return }
         putting = true
         let cursor = page.selectedRange()
         storage.replaceCharacters(in: NSRange(location: at, length: removed), with: NSAttributedString(string: text, attributes: Page.style))
-        if !page.hasMarkedText() {
-            let moved = { (p: Int) -> Int in
-                if p <= at { return p }
-                return p >= at + removed ? p + added - removed : at + added
-            }
-            let a = moved(cursor.location), z = moved(NSMaxRange(cursor))
-            page.setSelectedRange(NSRange(location: a, length: max(0, z - a)))
-        }
+        let stays = kept(cursor, at, removed, added)
+        // Not without need: it would forget which end Shift and an arrow move.
+        if page.selectedRange() != stays { page.setSelectedRange(stays) }
         slide(at, removed, added)
         putting = false
+    }
+
+    /// Where a selection is after a change.  It begins at its first letter and ends after its last; a cursor stays before what is put in at it.
+    private func kept(_ r: NSRange, _ at: Int, _ removed: Int, _ added: Int) -> NSRange {
+        let end = NSMaxRange(r), after = at + removed
+        if r.length == 0 { return NSRange(location: end <= at ? end : end >= after ? end + added - removed : at + added, length: 0) }
+        let a = r.location < at ? r.location : r.location >= after ? r.location + added - removed : at + added
+        let z = end <= at ? end : end > after ? end + added - removed : at
+        // Nothing of it is left: a cursor, and never a selection of something else.
+        return NSRange(location: a, length: max(0, z - a))
     }
 
     /// The core is gone: nothing more can be saved, so nothing more is typed.

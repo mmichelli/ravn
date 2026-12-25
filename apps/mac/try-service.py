@@ -10,7 +10,9 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent.parent
 service, rounds = Path(sys.argv[1]).resolve(), int(sys.argv[2]) if len(sys.argv) > 2 else 12
 BREAKS = "\n\r\u2028\u2029"
-wide = lambda s: list(s.encode("utf-16-le")[i:i + 2] for i in range(0, 2 * len(s.encode("utf-16-le")) // 2, 2))
+def wide(s):
+    b = s.encode("utf-16-le")
+    return [b[i:i + 2] for i in range(0, len(b), 2)]
 plain = lambda units: b"".join(units).decode("utf-16-le")
 NL = wide("\n")[0]
 low = lambda u: 0xDC <= u[1] < 0xE0
@@ -21,6 +23,7 @@ class Window:
         self.p = subprocess.Popen([service], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.come, self.id, self.dice = queue.Queue(), 0, random.Random(seed)
         self.text, self.rows, self.state, self.sent, self.awaited, self.before = [], [], None, [], None, None
+        self.held, self.cursor, self.kept = [], (0, 0), 0
         self.merged = False
         self.rebased = self.crossed = self.events = 0
         threading.Thread(target=lambda: [self.come.put(json.loads(l)) for l in self.p.stdout], daemon=True).start()
@@ -46,14 +49,38 @@ class Window:
 
     def now(self, at):
         at = self.past(at)
-        if self.before and self.before[1] <= at: at = max(self.before[1], at + len(self.text) - len(self.before[0]))
+        if self.before and self.before[1] <= at: at = max(self.before[1], at + len(self.text) - self.before[2])
         return at
 
     def put(self, at, n, new):
         assert 0 <= at and at + n <= len(self.text), (at, n, len(self.text))
-        self.text[at:at + n] = new
+        old, chosen = self.text, self.cursor
+        self.text = old[:at] + new + old[at + n:]
+        self.cursor = self.stays(chosen, at, n, len(new))
+        self.right_cursor(old, chosen, at, n, len(new))
+
+    @staticmethod
+    def stays(chosen, at, n, added):
+        (a, z), after = chosen, at + n
+        if a == z: return (a if a <= at else a + added - n if a >= after else at + added,) * 2
+        a = a if a < at else a + added - n if a >= after else at + added
+        return a, max(a, z if z <= at else z + added - n if z > after else at)
+
+    def right_cursor(self, old, chosen, at, n, added):
+        """Told in another way than it is reckoned: letters that are numbered keep their numbers."""
+        a, z = self.cursor
+        assert 0 <= a <= z <= len(self.text)
+        left = [i for i in range(*chosen) if not at <= i < at + n]
+        numbers = lambda i: i if i < at else None if i < at + added else i - added + n
+        now = [numbers(i) for i in range(a, z)]
+        if chosen[0] == chosen[1]: assert a == z
+        # What is new is selected only where it stands between two letters that are.
+        if left: assert now[0] == left[0] and now[-1] == left[-1] and [i for i in now if i is not None] == left, (chosen, at, n, added, self.cursor)
+        else: assert a == z
+        self.kept += chosen[0] < chosen[1]
 
     def take(self, r):
+        if self.before: self.held.append(r); return
         if "opened" in r: self.text, self.rows = wide(r["opened"]["text"]), []
         self.events += "event" in r
         c = r.get("change")
@@ -67,11 +94,9 @@ class Window:
                 if c: self.put(c["at"], c["removed"], wide(c["text"]))
                 for e in since: self.put(e[0], e[1], e[2])
         elif c:
-            self.crossed += bool(self.sent or self.before)
-            at = self.past(c["at"])
-            if self.before and at >= self.before[1]: self.before[0][at:at + c["removed"]] = wide(c["text"])
-            # The place first: `before` has just been changed, the screen not yet, just as in Swift.
-            self.put(self.now(c["at"]) if not self.before else at + len(self.text) - (len(self.before[0]) - len(wide(c["text"])) + c["removed"]), c["removed"], wide(c["text"]))
+            self.crossed += bool(self.sent)
+            self.put(self.past(c["at"]), c["removed"], wide(c["text"]))
+            if c["cursor"] is not None: self.cursor = (min(c["cursor"], len(self.text)),) * 2
         # Paper.swift leaves rows that do not fit alone, so there may be none.
         if "rows" in r: assert r["rows"]["from"] + r["rows"]["removed"] <= len(self.rows), r["rows"]
         if "rows" in r: self.rows[r["rows"]["from"]:r["rows"]["from"] + r["rows"]["removed"]] = r["rows"]["rows"]
@@ -83,10 +108,31 @@ class Window:
         if c is None: return new == was
         t = wide(c["text"])
         if len(t) - c["removed"] != len(new) - len(was): return False
-        return bool(self.sent or self.before) or self.text[c["at"]:c["at"] + len(t)] == t
+        return bool(self.sent) or self.text[c["at"]:c["at"] + len(t)] == t
 
     def tell(self, at, n, new, was):
         self.sent.append((at, n, new, was, self.ask("edit", at=at, removed=n, text=plain(new))))
+
+    def line(self, at):
+        """Where the line of a place starts, and where the next one does."""
+        a = at
+        while a and self.text[a - 1] != NL: a -= 1
+        while at < len(self.text) and self.text[at] != NL: at += 1
+        return a, min(at + 1, len(self.text))
+
+    def settle(self, old, at, was):
+        now = self.text[at:at + len(old) + len(self.text) - was]
+        head = 0
+        while head < min(len(old), len(now)) and old[head] == now[head]: head += 1
+        if head and 0xD8 <= old[head - 1][1] < 0xDC: head -= 1
+        tail = 0
+        while tail < min(len(old), len(now)) - head and old[-1 - tail] == now[-1 - tail]: tail += 1
+        if tail and low(old[-tail]): tail -= 1
+        gone, new = old[head:len(old) - tail], now[head:len(now) - tail]
+        if not gone and not new: return
+        if NL in gone:
+            self.put(at + head, len(new), gone); self.awaited = self.ask("edit", at=at + head, removed=len(gone), text=plain(new))
+        else: self.tell(at + head, len(gone), new, gone)
 
     def user(self):
         d = self.dice
@@ -95,24 +141,16 @@ class Window:
             return p + (p < len(self.text) and low(self.text[p]))
         if self.before:
             if d.random() < 0.5:  # another letter being composed
-                at, n = self.before[1], self.mark
+                at, n = self.mark
                 new = wide(d.choice(["´", "か", "かな", "e"]))
-                self.put(at, n, new); self.mark = len(new); return
-            at, n = self.before[1], self.mark
+                self.put(at, n, new); self.mark = at, len(new); return
+            at, n = self.mark
             new = wide(d.choice(["é", "仮名", "", "ê🐦"]))
             self.put(at, n, new)
-            old, self.before = self.before[0], None
-            head = 0
-            while head < min(len(old), len(self.text)) and old[head] == self.text[head]: head += 1
-            if head and 0xD8 <= old[head - 1][1] < 0xDC: head -= 1
-            tail = 0
-            while tail < min(len(old), len(self.text)) - head and old[-1 - tail] == self.text[-1 - tail]: tail += 1
-            if tail and low(old[-tail]): tail -= 1
-            gone, new = old[head:len(old) - tail], self.text[head:len(self.text) - tail]
-            if not gone and not new: return
-            if NL in gone:
-                self.put(head, len(new), gone); self.awaited = self.ask("edit", at=head, removed=len(gone), text=plain(new))
-            else: self.tell(head, len(gone), new, gone)
+            (old, at, was), self.before = self.before, None
+            self.settle(old, at, was)
+            left, self.held = self.held, []
+            for r in left: self.take(r)
             return
         what = d.random()
         a, z = sorted((place(), place()))
@@ -123,9 +161,12 @@ class Window:
         if what < 0.13: self.ask("speaker", **{"from": a, "to": z, "who": d.randint(0, 2)}); return
         if what < 0.15: self.ask("rename", who=d.randint(0, 2), text=d.choice(["Kari", "Ola", "Speaker 1"])); return
         if what < 0.22:
-            self.before = [list(self.text), a]
+            first, end = self.line(a)[0], self.line(z)[1]
+            self.before = self.text[first:end], first, len(self.text)
             new = wide("´")
-            self.put(a, z - a, new); self.mark = len(new); return
+            self.put(a, z - a, new); self.mark = a, len(new); return
+        # Something is selected, to its end more often than not, and stays so while the engine writes.
+        if what < 0.40: self.cursor = a, len(self.text) if d.random() < 0.6 else z; return
         text = d.choice(["", "x", "x", "y", " ", "\n", "🐦", "to ord", "å\nø", " \n ", "a\r\nb", "\u2028"])
         new, was = wide(text), self.text[a:z]
         if a == z and not new: return
@@ -147,7 +188,7 @@ def pretend_models(folder):
         with f.open("wb") as x: x.truncate(int(size))
 
 
-total, merged = [0, 0, 0], 0
+total, merged, kept = [0, 0, 0], 0, 0
 for seed in range(rounds):
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
@@ -184,6 +225,7 @@ for seed in range(rounds):
         saved = "\n".join(x["text"] for x in json.loads((t / "talk.ravn").read_text())["turns"])
         assert saved == plain(w.text), f"round {seed}: the screen is not what was saved"
         merged += w.merged
+        kept += w.kept
         total = [a + b for a, b in zip(total, [w.rebased, w.crossed, w.events])]
 # The file the smoke test opens, looked through as the find bar does it: a name in two spellings, both replaced.
 with tempfile.TemporaryDirectory() as t:
@@ -215,6 +257,7 @@ import json, sys
 say = lambda **k: print(json.dumps(k), flush=True)
 if sys.argv[1] == "--waves":
     say(kind="waves", at=0, letters="0" * 50 + "@" * 100); say(kind="waves", at=150, letters="O" * 400); sys.exit()
+if sys.argv[1] == "--voice": say(kind="like", voices=[[0, [0.6, 0.8]]]); sys.exit()
 say(kind="opened", duration=9.0); say(kind="turn", heard=9.0, turn={turn!r}); say(kind="done")
 """)
     engine.chmod(0o755)
@@ -224,6 +267,9 @@ say(kind="opened", duration=9.0); say(kind="turn", heard=9.0, turn={turn!r}); sa
     w = Window(t / "data", engine, t / "models", 0)
     assert "txt" in w.hello["imports"] and set(w.hello["folders"]) == {"models", "versions"}
     assert w.wait(w.ask("open", path=str(t / "talk.txt")))["opened"]["text"] == text
+    # Times that are guesses are not told.
+    assert [r["time"] for r in w.rows] == ["", ""] and w.wait(w.ask("said", time=2.1))["times"] is None
+    assert {e["to"] for e in w.hello["exports"] if not e["needs_times"]} >= {"word", "text"}, w.hello["exports"]
     assert w.state["recording"] == str(t / "talk.wav") and w.state["banner"]["does"] == "fit", w.state
     steps, all_come = [], False
     w.ask("waves")
@@ -238,9 +284,27 @@ say(kind="opened", duration=9.0); say(kind="turn", heard=9.0, turn={turn!r}); sa
     assert w.wait(w.ask("fit", languages=["en"]))["ok"]
     while w.state["progress"] is not None or w.state["banner"]: w.take(w.come.get(timeout=20))
     assert plain(w.text) == text and [r["start"] for r in w.rows] == [1.0, 3.5], w.rows
-    # The word being said, and what the strip asks to know when it is said: its place, and the place after it.
-    a, n = w.wait(w.ask("said", time=2.1))["place"]
-    assert plain(w.text[a:a + n]) == "for" and [w.wait(w.ask("time", at=p))["time"] for p in (a, a + n)] == [2.0, 2.5]
+    # The word being said, and when.
+    now = w.wait(w.ask("said", time=2.1))
+    a, n = now["place"]
+    assert plain(w.text[a:a + n]) == "for" and now["times"] == [2.0, 2.4], now
+    assert w.rows[0]["time"] == "0:01" and w.rows[1]["time"] == "0:03"
+    # A voice: offered once somebody has a name, learned, seen in the settings of another core, and forgotten there.
+    w.wait(w.ask("somebody", **{"from": 0, "to": len(w.text), "text": "Speaker 1"}))
+    assert w.state["speakers"] == ["Speaker 1"] and w.state["known"] == [None], w.state
+    w.wait(w.ask("rename", who=0, text="Kari"))
+    assert w.state["speakers"] == ["Kari"] and w.state["known"] == [False]
+    assert w.wait(w.ask("know", who=0, on=True))["ok"]
+    while w.state["known"] != [True]: w.take(w.come.get(timeout=20))
+    keeper = Window(t / "data", engine, t / "models", 0)
+    assert keeper.wait(keeper.ask("voices"))["voices"] == ["Kari"]
+    assert keeper.wait(keeper.ask("voices", forget="Kari"))["voices"] == []
+    keeper.p.stdin.close()
+    assert w.wait(w.ask("voices"))["voices"] == [] and w.state["known"] == [False]
+    w.wait(w.ask("know", who=0, on=True))
+    while w.state["known"] != [True]: w.take(w.come.get(timeout=20))
+    w.wait(w.ask("know", who=0, on=False))
+    assert w.state["known"] == [False]
     assert w.wait(w.ask("close"))["ok"] and (t / "talk.txt").read_text() == text
     w.p.stdin.close()
-print(f"{rounds} rounds: the same on screen and on disk.  {total[2]} events, {total[1]} of them while something typed was not answered; {total[0]} guesses were wrong; speakers became one in {merged}")
+print(f"{rounds} rounds: the same on screen and on disk.  {total[2]} events, {total[1]} of them while something typed was not answered; {total[0]} guesses were wrong; speakers became one in {merged}; a selection stayed at its letters through {kept} changes")
