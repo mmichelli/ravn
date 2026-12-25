@@ -223,6 +223,16 @@ Speakers are told apart over the whole recording, not live as in Elg.
 hold there for ten hours: the engine under 1.5 GB if the models allow it, and the rest of the computer usable while it works; the window
 under 500 MB; a letter on the screen within 50 ms, with the find bar open too; opened in two seconds; saving never waited for.
 
+What has been measured so far, on a fast computer:
+
+| | Measured | Not known |
+|---|---|---|
+| The engine's memory, ten hours of English | 1,137 MB at most; 1,257 MB for the first hour after the fix below; 1,445 MB in any run | both languages in one part: about 1.7 GB, which is over the limit |
+| Ten hours of English, four threads | 67 minutes, the first words after 19 seconds | repeated after the fix; an old computer: estimated 3 to 4 hours, and 9 to 15 for Norwegian, from one short call |
+| Words | 8,882 of 8,937 in the first hour, once a faint hiss keeps the speech finder from taking an MP3's silence for the end of the talk; without it a fifth of the ten hours was missing | a real meeting; long Norwegian |
+| Who said it | 90 to 93 % of the time given to the right one, in made-up hours of 7 and 8 people | real voices in one room |
+| The window, ten hours of text | 160 MB; a letter in 8 to 38 ms held to two cores, Vim's cursor being 5 of them | an old computer |
+
 **Voices and people are two things.** The engine numbers the voices it hears; the user names, adds and
 merges people. A voice belongs to a person from the first time it is heard, and when the user says that two
 are the same, what is heard of either later is that person's.

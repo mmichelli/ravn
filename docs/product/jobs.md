@@ -262,6 +262,8 @@ Norwegian.
    with a media player. Ravn takes less time, with no more errors left. The target is under 2 hours for
    each hour of audio; the study's average was 2 hours 19 minutes.
 
+Where this stands is in the design (docs/superpowers/specs, "Ten hours"): what was measured, on what, and what was not.
+
 ### Job 2: names, terms and speakers
 
 1. **Once is enough.** Correct a name that occurs 40 times. All are offered with their context, and can

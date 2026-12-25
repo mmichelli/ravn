@@ -384,11 +384,13 @@ def guide(lang):
 {part("commands", t("Every command in one list", "Alle kommandoer i én liste"), [
     (t("Type a word of it", "Skriv et ord av den"), t(f"{k('Ctrl', 'Shift', 'P')} finds everything Ravn can do, and shows the key.", f"{k('Ctrl', 'Shift', 'P')} finner alt Ravn kan gjøre, og viser tasten.")),
     (t("Choose your own keys", "Velg dine egne taster"), t("<b>Edit shortcuts</b> opens the file with your keys. It is written as in VS Code.", "<b>Rediger snarveier</b> åpner filen med tastene dine. Den skrives som i VS Code.")),
+    (t("Used to Vim or Emacs?", "Vant til Vim eller Emacs?"), t("Choose their keys in <b>Settings</b>. The arrows still go by the lines you see.", "Velg tastene derfra i <b>Innstillinger</b>. Pilene følger fortsatt linjene du ser.")),
+    (t("Back to where you were", "Tilbake dit du var"), t(f"After a jump, {k('Ctrl', 'Alt', '−')} takes you back and {k('Ctrl', 'Shift', '−')} forward again.", f"Etter et hopp tar {k('Ctrl', 'Alt', '−')} deg tilbake og {k('Ctrl', 'Shift', '−')} fram igjen.")),
 ], shot(lang, "palette", alt["palette"]))}
 <section class="step wordy" id="keys">
   <h2>{t("The keys", "Tastene")}</h2>
   <div><dl class="keys">{"".join(f"<div><dt>{a}</dt><dd>{b}</dd></div>" for a, b in keys)}</dl>
-  <p class="fine">{t(f"These are the keys on Linux. {k('F1')} shows them in the app.", f"Dette er tastene på Linux. {k('F1')} viser dem i appen.")}</p></div>
+  <p class="fine">{t(f"These are the usual keys on Linux. {k('F1')} shows them in the app.", f"Dette er de vanlige tastene på Linux. {k('F1')} viser dem i appen.")}</p></div>
 </section>""" + closing(lang)
 
 
