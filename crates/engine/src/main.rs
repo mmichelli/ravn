@@ -69,7 +69,7 @@ fn say(e: &Event) {
 const STEP: f32 = 0.25;
 /// The same two for a recording in parts.  In ten minutes two people who sound alike are easily taken for one, and
 /// that cannot be mended; one who was taken for two is put together again by [`People`].  On two made-up hours of 7
-/// and 8 people, 92 and 90 % of the time was given to the right one, as with all of the hour at once; with the
+/// and 8 people, 93 and 90 % of the time was given to the right one, as with all of the hour at once; with the
 /// limits above it was 87 and 71 %.  The longer step is as good here, for half the work.
 const APART_IN_PARTS: f32 = 0.65;
 const STEP_IN_PARTS: f32 = 0.5;
