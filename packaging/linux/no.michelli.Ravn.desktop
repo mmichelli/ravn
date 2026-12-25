@@ -2,9 +2,9 @@
 Type=Application
 Name=Ravn
 Comment=Transcribe recordings and correct the text while you listen
-Comment[nb]=Skriv ut opptak og rett teksten mens du lytter
+Comment[nb]=Transkriber opptak og rett teksten mens du lytter
 Keywords=transcript;transcription;interview;subtitles;speech;
-Keywords[nb]=transkribering;utskrift;intervju;undertekster;tale;
+Keywords[nb]=transkribering;transkripsjon;intervju;undertekster;tale;
 Exec=ravn %F
 Icon=no.michelli.Ravn
 Categories=AudioVideo;Audio;Office;

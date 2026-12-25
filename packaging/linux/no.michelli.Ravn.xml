@@ -2,7 +2,7 @@
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
   <mime-type type="application/x-ravn">
     <comment>Ravn transcript</comment>
-    <comment xml:lang="nb">Ravn-utskrift</comment>
+    <comment xml:lang="nb">Ravn-transkripsjon</comment>
     <sub-class-of type="application/json"/>
     <icon name="no.michelli.Ravn"/>
     <glob pattern="*.ravn"/>
