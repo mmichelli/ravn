@@ -163,10 +163,10 @@ came into Vim by accident). `keymap.json` is on top of whichever is chosen.
 | Where | VS Code, Emacs, and Vim while typing | Vim's normal mode |
 |---|---|---|
 | Up and Down | to the row above or below **on the screen**: from a turn's first row to the last row of the turn before, and the other way | the same with the arrows; `j` and `k` go by turns |
-| A shorter row on the way | is stopped at its end; the row after has the column again | the same; after `$`, the end of each |
+| A shorter row on the way | is stopped at its end; the row after has the column again | the same; `j` and `k` after `$` go to the end of each turn |
 | Up on the first row, Down on the last | to the start of the text, or the end | stays |
 | Left at a turn's start, Right at its end | to the end of the turn before, or the start of the next | stays |
-| Home and End | the row's, on the screen; in Emacs `Ctrl+A` and `Ctrl+E` the turn's | the arrows' keys the row's; `0` and `$` the turn's |
+| Home and End | the row's, on the screen; in Emacs `Ctrl+A` and `Ctrl+E` the turn's | the turn's, as `0` and `$` |
 | A word back at a turn's start, a word on at its end | into the turn before, or the next | the same |
 | Backspace at a turn's start, Delete at its end | the two turns are one, with a space between | `X` and `x` stay within the turn; `J` makes them one |
 | Backspace at the start of the text, Delete at its end | nothing, and no step to undo | the same |
@@ -227,9 +227,10 @@ What has been measured so far, on a fast computer:
 
 | | Measured | Not known |
 |---|---|---|
-| The engine's memory, ten hours of English | 1,137 MB at most; 1,257 MB for the first hour after the fix below; 1,445 MB in any run | both languages in one part: about 1.7 GB, which is over the limit |
+| The engine's memory, ten hours of English | 1,137 MB at most; after the fix below 1,257 MB for the first hour and 1,284 MB for another 16 minutes, all with four threads, as on a computer with up to eight cores. With six threads, as on a bigger one, 1,717 MB | both languages in one part: about 1.7 GB, which is over the limit |
 | Ten hours of English, four threads | 67 minutes, the first words after 19 seconds | repeated after the fix; an old computer: estimated 3 to 4 hours, and 9 to 15 for Norwegian, from one short call |
 | Words | 8,882 of 8,937 in the first hour, once a faint hiss keeps the speech finder from taking an MP3's silence for the end of the talk; without it a fifth of the ten hours was missing | a real meeting; long Norwegian |
+| Killed halfway and gone on with | 16 minutes: the same seven people under the same numbers, 2,481 words against 2,489, no stretch missing | killed by the system for want of memory, rather than by hand |
 | Who said it | 90 to 93 % of the time given to the right one, in made-up hours of 7 and 8 people | real voices in one room |
 | The window, ten hours of text | 160 MB; a letter in 8 to 38 ms held to two cores, Vim's cursor being 5 of them | an old computer |
 
