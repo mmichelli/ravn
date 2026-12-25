@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Ravn</string>
+<key>CFBundleIdentifier</key><string>no.michelli.Ravn</string>
+<key>CFBundleExecutable</key><string>Ravn</string>
+<key>CFBundleIconFile</key><string>Ravn</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>VERSION</string>
+<key>CFBundleVersion</key><string>VERSION</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>nb</string></array>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>UTExportedTypeDeclarations</key><array><dict>
+  <key>UTTypeIdentifier</key><string>no.michelli.ravn.transcript</string>
+  <key>UTTypeDescription</key><string>Ravn transcript</string>
+  <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
+  <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>ravn</string></array></dict>
+</dict></array>
+<key>CFBundleDocumentTypes</key><array>
+  <dict>
+    <key>CFBundleTypeName</key><string>Ravn transcript</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>no.michelli.ravn.transcript</string></array>
+  </dict>
+  <dict>
+    <key>CFBundleTypeName</key><string>Recording</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.audio</string><string>public.movie</string></array>
+  </dict>
+  <dict>
+    <key>CFBundleTypeName</key><string>Subtitles or recording</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>CFBundleTypeExtensions</key><array><string>srt</string><string>vtt</string><string>ogg</string><string>oga</string><string>opus</string><string>webm</string><string>mkv</string><string>mka</string></array>
+  </dict>
+</array>
+</dict></plist>

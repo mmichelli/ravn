@@ -1,0 +1,303 @@
+// The page: the text, and beside it, in the same view, a margin with who is speaking and when.
+//
+// Text Kit 1, with layout only where it is needed: ten hours of transcript open at once.  What is
+// not text (the margin, the underlines, the word being said) is drawn for the lines on screen from
+// what the core has said, and is never put on the text, so it can neither lag behind nor be typed into.
+import AppKit
+
+/// Where each line starts, in UTF-16 units, kept up with every change of the text whoever makes it.
+final class Lines: NSObject, NSTextStorageDelegate {
+    private(set) var starts = [0]
+
+    func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions, range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        let from = editedRange.location, was = editedRange.length - delta
+        var new: [Int] = []
+        for (i, unit) in units(textStorage.mutableString, editedRange).enumerated() where unit == 10 { new.append(from + i + 1) }
+        // The breaks that stood in what is gone began the lines after them.
+        let first = after(from), last = max(first, after(from + was))
+        if last > first || !new.isEmpty { starts.replaceSubrange(first..<last, with: new) }
+        if delta != 0 { for i in (first + new.count)..<starts.count { starts[i] += delta } }
+    }
+
+    /// The first line that starts after a place.
+    private func after(_ at: Int) -> Int {
+        var low = 0, high = starts.count
+        while low < high { let mid = (low + high) / 2; if starts[mid] <= at { low = mid + 1 } else { high = mid } }
+        return low
+    }
+    /// The line a place is in.
+    func line(at place: Int) -> Int { max(0, after(place) - 1) }
+}
+
+/// The UTF-16 units of a part of a text.
+func units(_ text: NSString, _ range: NSRange) -> [unichar] {
+    guard range.length > 0 else { return [] }
+    var all = [unichar](repeating: 0, count: range.length)
+    text.getCharacters(&all, range: range)
+    return all
+}
+
+final class Page: NSTextView {
+    weak var paper: Paper?
+    /// The margin and the column, as wide as on Linux.
+    static let margin: CGFloat = 176, right: CGFloat = 28, widest: CGFloat = 920
+    static let reading = NSFont.systemFont(ofSize: 17)
+    static let small = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular)
+    static let named = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    private static let spaced: NSParagraphStyle = {
+        let s = NSMutableParagraphStyle()
+        s.lineSpacing = 5
+        s.paragraphSpacing = 14
+        return s
+    }()
+    static var style: [NSAttributedString.Key: Any] { [.font: reading, .foregroundColor: Theme.nsInk, .paragraphStyle: spaced] }
+
+    static func make() -> Page {
+        let storage = NSTextStorage(), layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.allowsNonContiguousLayout = true
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let page = Page(frame: .zero, textContainer: container)
+        page.kept = storage
+        page.minSize = .zero
+        page.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        page.isVerticallyResizable = true
+        page.isHorizontallyResizable = false
+        page.autoresizingMask = [.width]
+        page.isRichText = false
+        page.importsGraphics = false
+        // Undo is the core's.
+        page.allowsUndo = false
+        page.usesFontPanel = false
+        // What was said is not for the Mac to put right.
+        page.isAutomaticQuoteSubstitutionEnabled = false
+        page.isAutomaticDashSubstitutionEnabled = false
+        page.isAutomaticTextReplacementEnabled = false
+        page.isAutomaticSpellingCorrectionEnabled = false
+        page.isAutomaticTextCompletionEnabled = false
+        page.smartInsertDeleteEnabled = false
+        // Asked for by name, as an older Mac or Xcode does not know them: no guesses at the next word, which
+        // stand in the text as if they were typed, and no writing tools, which may send the text away.
+        for (key, setter, off) in [("inlinePredictionType", "setInlinePredictionType:", 1), ("writingToolsBehavior", "setWritingToolsBehavior:", -1)]
+            where page.responds(to: NSSelectorFromString(setter)) { page.setValue(off, forKey: key) }
+        page.wear()
+        page.setAccessibilityLabel(t("Transcript"))
+        return page
+    }
+    /// The view does not keep its own text.
+    private var kept: NSTextStorage?
+
+    /// Put on the colours, at the start and when others are chosen.
+    func wear() {
+        backgroundColor = Theme.nsPage
+        insertionPointColor = Theme.nsAccent
+        typingAttributes = Page.style
+        if let storage = textStorage, storage.length > 0 { storage.addAttribute(.foregroundColor, value: Theme.nsInk, range: NSRange(location: 0, length: storage.length)) }
+        needsDisplay = true
+    }
+
+    // ---- the column ----
+
+    /// What is left on each side of the column in a wide window.
+    private var aside: CGFloat = 0
+    private var sizing = false
+    override var textContainerOrigin: NSPoint { NSPoint(x: aside + Page.margin, y: super.textContainerOrigin.y) }
+    override func setFrameSize(_ size: NSSize) {
+        // The inset is as wide on both sides, so it is half of margin and edge together; the origin above puts the text right.
+        if !sizing {
+            sizing = true
+            let spare = max(0, size.width - Page.widest), inset = (spare + Page.margin + Page.right) / 2
+            aside = spare / 2
+            if abs(textContainerInset.width - inset) > 0.5 { textContainerInset = NSSize(width: inset, height: 22) }
+            sizing = false
+        }
+        super.setFrameSize(size)
+    }
+
+    // ---- drawing ----
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        let seen = rect.intersection(bounds)
+        guard let paper, let layout = layoutManager, let container = textContainer, !seen.isEmpty else { return }
+        let origin = textContainerOrigin, starts = paper.lines.starts, length = paper.storage.length
+        let glyphs = layout.glyphRange(forBoundingRect: NSRect(x: 0, y: seen.minY - origin.y, width: container.size.width, height: seen.height), in: container)
+        let shown = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        let first = paper.lines.line(at: shown.location), last = paper.lines.line(at: NSMaxRange(shown))
+
+        for place in paper.matches where place.location < NSMaxRange(shown) && NSMaxRange(place) > shown.location { fill(place, Theme.match) }
+        if let said = paper.said, said.location <= NSMaxRange(shown), NSMaxRange(said) >= shown.location { fill(said, Theme.said) }
+
+        for i in first...max(first, last) where i < paper.rows.count && i < starts.count {
+            let row = paper.rows[i], start = starts[i], end = i + 1 < starts.count ? starts[i + 1] - 1 : length
+            let top: NSRect, foot: CGFloat, bottom: CGFloat
+            if start < length {
+                let glyph = layout.glyphIndexForCharacter(at: start)
+                top = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                foot = top.minY + layout.location(forGlyphAt: glyph).y
+                bottom = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: min(end, length - 1)), effectiveRange: nil).maxY
+            } else {
+                top = layout.extraLineFragmentRect
+                foot = top.minY + Page.reading.ascender
+                bottom = top.maxY
+            }
+            // On the line the words stand on.
+            write(row.time, Page.small, Theme.nsMuted, x: aside + 14, foot: origin.y + foot, width: 58)
+            if !row.name.isEmpty { write(row.name, Page.named, Theme.person(row.who ?? 0), x: aside + 72, foot: origin.y + foot, width: Page.margin - 82) }
+            // A quiet line beside what has been checked.
+            if row.checked {
+                Theme.nsMuted.withAlphaComponent(0.4).setFill()
+                NSRect(x: aside + 3, y: origin.y + top.minY, width: 3, height: bottom - top.minY).fill()
+            }
+            for d in row.doubts where d.count == 2 && start + d[0] + d[1] <= end { underline(NSRange(location: start + d[0], length: d[1])) }
+        }
+    }
+
+    private func write(_ text: String, _ font: NSFont, _ colour: NSColor, x: CGFloat, foot: CGFloat, width: CGFloat) {
+        let cut = NSMutableParagraphStyle()
+        cut.lineBreakMode = .byTruncatingTail
+        (text as NSString).draw(in: NSRect(x: x, y: foot - font.ascender, width: width, height: font.ascender - font.descender + 4), withAttributes: [.font: font, .foregroundColor: colour, .paragraphStyle: cut])
+    }
+
+    /// Where some of the text stands in the view: for each line of it on screen, a box as high as the letters.
+    private func boxes(_ range: NSRange) -> [NSRect] {
+        guard let layout = layoutManager, let length = textStorage?.length, range.length > 0, NSMaxRange(range) <= length else { return [] }
+        let origin = textContainerOrigin, glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        var found: [NSRect] = []
+        layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, container, line, _ in
+            let part = NSIntersectionRange(line, glyphs)
+            guard part.length > 0 else { return }
+            let across = layout.boundingRect(forGlyphRange: part, in: container)
+            let foot = rect.minY + layout.location(forGlyphAt: part.location).y
+            found.append(NSRect(x: origin.x + across.minX, y: origin.y + foot - 17, width: across.width, height: 22))
+        }
+        return found
+    }
+    private func fill(_ range: NSRange, _ colour: NSColor) {
+        colour.setFill()
+        for box in boxes(range) { NSBezierPath(roundedRect: box.insetBy(dx: -1.5, dy: 0), xRadius: 4, yRadius: 4).fill() }
+    }
+    private func underline(_ range: NSRange) {
+        Theme.doubt.setStroke()
+        for box in boxes(range) {
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: box.minX, y: box.maxY - 1))
+            line.line(to: NSPoint(x: box.maxX, y: box.maxY - 1))
+            line.lineWidth = 1.5
+            line.setLineDash([3, 2], count: 2, phase: 0)
+            line.stroke()
+        }
+    }
+
+    // ---- showing a place ----
+
+    /// Where a place is, also when nothing stands there.
+    func box(at place: NSRange) -> NSRect {
+        if let box = boxes(place).first { return box }
+        guard let layout = layoutManager, let length = textStorage?.length else { return .zero }
+        // After the last letter: on its line, or on the empty line below it.
+        var rect = layout.extraLineFragmentRect
+        if place.location < length || (length > 0 && layout.extraLineFragmentTextContainer == nil) {
+            let glyph = layout.glyphIndexForCharacter(at: min(place.location, length - 1))
+            rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        }
+        return rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
+    /// Bring a place to the upper part of the window, unless it can be read where it is.
+    func reveal(_ place: NSRange, always: Bool = false) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let there = box(at: place), seen = clip.bounds
+        if !always, there.minY > seen.minY + 10, there.maxY < seen.minY + seen.height * 0.75 { return }
+        let to = NSPoint(x: 0, y: max(0, min(there.minY - seen.height / 4, frame.height - seen.height)))
+        // At the end of the text there may be nowhere to go.
+        if abs(to.y - seen.minY) < 1 { return }
+        if Motion.moves, abs(to.y - seen.minY) < seen.height * 2 {
+            NSAnimationContext.runAnimationGroup { c in
+                c.duration = Motion.change
+                clip.animator().setBoundsOrigin(to)
+            }
+        } else { clip.setBoundsOrigin(to) }
+        enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    // ---- typing ----
+
+    /// How deep we are in the text view's own handling of what was typed.
+    private var inside = 0
+    private func within(_ handle: () -> Void) {
+        inside += 1
+        handle()
+        inside -= 1
+        if inside == 0 { paper?.composed() }
+    }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        paper?.composes(at: replacementRange.location == NSNotFound ? self.selectedRange().location : replacementRange.location)
+        within { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
+    }
+    override func insertText(_ string: Any, replacementRange: NSRange) { within { super.insertText(string, replacementRange: replacementRange) } }
+    override func unmarkText() { within { super.unmarkText() } }
+
+    override func keyDown(with event: NSEvent) {
+        guard let paper else { return super.keyDown(with: event) }
+        // Pressed while an answer is on its way: in its turn.
+        if paper.waits { paper.calm { [weak self] in self?.keyDown(with: event) }; return }
+        // Tab plays and stops.
+        if event.keyCode == 48, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty, !hasMarkedText() { paper.session?.playStop(nil); return }
+        paper.session?.stopFollowing()
+        super.keyDown(with: event)
+    }
+    /// Escape would offer to finish the word.
+    override func complete(_ sender: Any?) { paper?.session?.endFind() }
+    override func cancelOperation(_ sender: Any?) { paper?.session?.endFind() }
+
+    // ---- the mouse ----
+
+    private func besideText(_ event: NSEvent) -> NSPoint? {
+        let p = convert(event.locationInWindow, from: nil)
+        return p.x < textContainerOrigin.x ? p : nil
+    }
+    /// The character under a point of the view.
+    private func character(at p: NSPoint) -> Int {
+        guard let layout = layoutManager, let container = textContainer else { return 0 }
+        return layout.characterIndex(for: NSPoint(x: p.x - textContainerOrigin.x, y: p.y - textContainerOrigin.y), in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard let paper, let session = paper.session else { return super.mouseDown(with: event) }
+        if let p = besideText(event) {
+            if p.x >= aside { session.who(at: character(at: NSPoint(x: textContainerOrigin.x + 1, y: p.y)), beside: p) }
+            return
+        }
+        session.stopFollowing()
+        guard event.modifierFlags.contains(.command) else { return super.mouseDown(with: event) }
+        let at = character(at: convert(event.locationInWindow, from: nil))
+        paper.calm { [weak self] in
+            self?.setSelectedRange(NSRange(location: min(at, paper.storage.length), length: 0))
+            session.playHere(nil)
+        }
+    }
+    override func mouseMoved(with event: NSEvent) {
+        if besideText(event) == nil { super.mouseMoved(with: event) } else { NSCursor.pointingHand.set() }
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        let ours: [(String, Selector)] = [("Play from the cursor", #selector(Session.playHere(_:))), ("Copy as a quote", #selector(Session.quote(_:))), ("Who says this?", #selector(Session.whoHere(_:)))]
+        for (i, (title, action)) in ours.enumerated() {
+            let item = NSMenuItem(title: t(title), action: action, keyEquivalent: "")
+            item.target = paper?.session
+            menu.insertItem(item, at: i)
+        }
+        menu.insertItem(.separator(), at: ours.count)
+        return menu
+    }
+    /// A file dropped on the text is opened, not written into it.
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard !files.isEmpty else { return super.performDragOperation(sender) }
+        for file in files { Delegate.shared.open(file.path) }
+        return true
+    }
+}
