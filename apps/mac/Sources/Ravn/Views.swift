@@ -364,7 +364,7 @@ struct PlayerView: View {
         }
         .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 8)
         // The line lies on the edge, between the round corners; what can be taken hold of is higher than what is seen.
-        .overlay(alignment: .top) { if there { Drawn(view: session.whole).frame(height: Whole.handle).padding(.horizontal, 12).offset(y: (Whole.line - Whole.handle) / 2) } }
+        .overlay(alignment: .top) { if there { Drawn(view: session.slider).frame(height: Whole.handle).padding(.horizontal, 12).offset(y: (Whole.line - Whole.handle) / 2) } }
     }
 
     @ViewBuilder @MainActor private var sound: some View {

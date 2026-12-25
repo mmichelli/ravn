@@ -269,7 +269,7 @@ final class Page: NSTextView {
             guard part.length > 0 else { return }
             let across = layout.boundingRect(forGlyphRange: part, in: container)
             let foot = rect.minY + layout.location(forGlyphAt: part.location).y
-            found.append(NSRect(x: origin.x + across.minX, y: origin.y + foot - reading.pointSize, width: across.width, height: reading.pointSize * 1.3))
+            found.append(NSRect(x: origin.x + across.minX, y: origin.y + foot - self.reading.pointSize, width: across.width, height: self.reading.pointSize * 1.3))
         }
         return found
     }

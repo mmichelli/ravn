@@ -74,7 +74,7 @@ enum Card { case timing, dress, picked }
     /// The text or its times have changed since the word was asked about.
     private var wordOld = false
     private(set) lazy var strip = Strip(session: self)
-    private(set) lazy var whole = Whole(session: self)
+    private(set) lazy var slider = Whole(session: self)
     /// How long the recording is.
     var length: Double { player.length > 0 ? player.length : state?.duration ?? 0 }
     /// The word being said is out of sight, so the way back to it is offered.
@@ -395,7 +395,7 @@ enum Card { case timing, dress, picked }
     /// The strip and the slider again.
     private func drawWaves() {
         strip.needsDisplay = true
-        whole.needsDisplay = true
+        slider.needsDisplay = true
     }
 
     /// The clock runs only while something plays.
@@ -404,12 +404,12 @@ enum Card { case timing, dress, picked }
         if player.playing, beat == nil { beat = every(0.04, #selector(tick)) }
         if !player.playing { beat?.invalidate(); beat = nil }
         strip.run(player.playing)
-        whole.needsDisplay = true
+        slider.needsDisplay = true
         showSaid()
     }
     @objc private func tick() {
         player.tick()
-        whole.moved()
+        slider.moved()
         showSaid()
     }
 
