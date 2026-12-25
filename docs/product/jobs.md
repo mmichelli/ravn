@@ -326,7 +326,7 @@ Two conditions come with it: **no lost work** (job 4, tests 1 and 5) and **nothi
 (job 3, tests 1 and 2). They are not reasons to choose Ravn over the others, but one failure is enough
 to drop it. Fixing a name everywhere (job 2, test 1) should also be there, since it is part of correcting.
 
-What can wait: voice profiles, pseudonyms, a pedal of its own, shot changes, and sharing between people.
+What can wait: pseudonyms, a pedal of its own, shot changes, and sharing between people.
 
 ## Still to find out
 

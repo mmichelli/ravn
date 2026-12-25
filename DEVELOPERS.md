@@ -16,6 +16,13 @@ Read the [design](docs/superpowers/specs/2026-12-25-ravn-design.md) first, and t
 [jobs](docs/product/jobs.md) it is there for. A change to a rule about saving or about what the engine
 may do starts in `spec/Ravn.tla`.
 
+## Build it
+
+On Debian or Ubuntu, with Rust in place:
+
+    sudo apt-get install cmake clang libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+    cargo build --release -p ravn -p ravn-engine
+
 ## Check it
 
     cargo test --workspace

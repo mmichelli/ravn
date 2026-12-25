@@ -138,6 +138,9 @@ Enter does it. It shows only what can be done now, and the people in this transc
 The keys can be changed in `keymap.json`, written as in VS Code (`{ "key": "ctrl+k ctrl+t", "command": "timing" }`, `-` before a command lets go of
 its key). It is read again when it is saved. A wrong line is skipped and told about; the rest works. A letter alone is for typing and cannot be a key.
 
+Ctrl is Cmd on a Mac. Where a Mac has another use for the key, Ravn takes another one: Cmd+Space and Cmd+H are the system's, and Option with the
+arrows moves by word in every text, so playing, finding and replacing, five seconds back or on, and moving a subtitle are on Option+Cmd there.
+
 ### Sound waves
 
 One small strip in the player, between the time and the length: some 20 seconds with the playhead in the middle, moving under
