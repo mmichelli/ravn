@@ -12,7 +12,7 @@
 //!   "state":  STATE                               the rest of the window, whole
 //!   "toast":  "…"                                 to show for a moment
 //!
-//!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…],"looks":[[at,len,"bold"|"italic"|"underline"|"yellow"|"green"|"blue"]…]}   "name" is "" when the line above is
+//!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…],"looks":[[at,len,"bold"|"italic"|"underline"|"yellow"|"green"|"blue"]…],"spot"}   "name" is "" when the line above is
 //!         by the same; "time" is "" as long as it is not known; "who" is the speaker's number from 0, or null; "doubts" are places in the line
 //!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"known":[true|false|null],"note","progress"|null,
 //!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved","pins":[seconds…],"dress":{"font":"plain"|"serif"|"typewriter","size":17,"apart":145},"not_timed": why the times cannot be moved | null}
@@ -38,7 +38,9 @@
 //!   said     time                                             → "place": [at,len] | null: the word being said; "times": [start,end] | null: when
 //!   time     at, sentence?                                    → "time": when the word there is said, or with sentence when its sentence begins: where a
 //!              click goes (unless something was selected, the timing bar is open, or "click_goes" is off); null while there are no times
-//!   style    from, to, text ("bold"… as in "looks"; "": none)    → the same style again takes it away; from and to the same: the whole turn.  Looks come in the rows
+//!   style    from, to, text ("bold"… as in "looks"; "": none)    → the same style again takes it away; from and to the same: the word there.  Looks come in the rows
+//!   subtitle time    → "subtitle": {"lines" (with <b>, <i>, <u>, &lt; &gt; &amp;), "spot", "until"}|null: what is on the picture then
+//!   put      from, to, spot    → where the subtitles of these turns stand on the picture, as numbers on a keypad: 7 above to the left, 0 or 2 the usual place
 //!   dress    dress: {"font","size","apart"}                    → how the whole text is set; "size" in pixels, "apart" in hundredths of it (125, 145, 175)
 //!   actions  text, mac?, names? {id: "…"|null}                → "actions": [{"id","name","key"}…] for what was typed, best first; names: what an action
 //!              is called now ("speaker-1": "Give this to Kari"), or null when it cannot be done now (give null for the speakers there are not)
@@ -63,10 +65,10 @@
 //!   recording path                                            → this is where the recording is
 //!   versions                                                  → "versions": [{"when" (seconds since 1970),"path"}]
 //!   restore  path                                             → "path": a copy beside the transcript, to open in another window
-//!   settings speed?, computer_colours?, step_back?, click_goes?, video?            → kept
+//!   settings speed?, computer_colours?, step_back?, click_goes?, video?, subtitles?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
-use ravn_core::{keys::{self, Keymap}, look::{Dress, Look, Style}, clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
+use ravn_core::{keys::{self, Keymap}, look::{Dress, Look, Style}, clock, engine::{Event, Why}, export::{self, cue_at, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
@@ -76,14 +78,14 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, names: std::collections::HashMap<String, Option<String>>, mac: bool,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, spot: u8, subtitles: Option<bool>, names: std::collections::HashMap<String, Option<String>>, mac: bool,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
 fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).cloned().collect() }
 
 #[derive(Clone, PartialEq, Serialize)]
-struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)>, looks: Vec<Look> }
+struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)>, looks: Vec<Look>, spot: u8 }
 
 enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Learned(String, Option<Event>), Saved(Done), There(bool), Tick, Eof }
 
@@ -181,7 +183,7 @@ impl App {
                 name: turn.speaker.filter(|_| !same).and_then(|s| p.doc.speakers.get(s)).map(|s| s.name.clone()).unwrap_or_default(),
                 who: turn.speaker, time: if p.untimed { String::new() } else { clock(turn.starts()) }, start: turn.starts(), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01,
                 doubts: turn.words.iter().filter(|w| (0.0..DOUBT).contains(&w.sure)).map(|w| { let a = wide(&turn.text, w.at); (a, wide(&turn.text, w.at + w.len) - a) }).collect(),
-                looks: turn.looks.iter().map(|l| { let a = wide(&turn.text, l.at); Look { at: a, len: wide(&turn.text, l.at + l.len) - a, style: l.style } }).collect(),
+                looks: turn.looks.iter().map(|l| { let a = wide(&turn.text, l.at); Look { at: a, len: wide(&turn.text, l.at + l.len) - a, style: l.style } }).collect(), spot: turn.spot,
             }
         }).collect()
     }
@@ -193,15 +195,15 @@ impl App {
         let listening = self.engine.is_some();
         let mut note = Vec::new();
         if listening && !self.note.is_empty() { note.push(self.note.clone()) }
-        else if listening && p.duration > 0.0 { note.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
+        else if listening && p.duration > 0.0 { note.push(fill("Transcribing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
         if p.checked > 0.0 && !p.untimed { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
         if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
         let there = self.there;
         let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null, "does": null }) }
             else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…"), "does": "recording" }) }
-            else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…"), "does": "recording" }) }
-            else if p.untimed && !listening { json!({ "text": t("This text has no times yet. Ravn can find them in the recording."), "button": t("Find them"), "does": "fit" }) }
-            else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on"), "does": "listen" }) }
+            else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Locate…"), "does": "recording" }) }
+            else if p.untimed && !listening { json!({ "text": t("This text has no times yet. Ravn can find them in the recording."), "button": t("Auto-sync"), "does": "fit" }) }
+            else if !listening && !p.finished { json!({ "text": fill("Transcribed to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on"), "does": "listen" }) }
             else { Value::Null };
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path.to_string_lossy(), "recording": there.then(|| o.recording.to_string_lossy()), "duration": p.duration,
@@ -324,7 +326,7 @@ impl App {
                 out.insert("path".into(), json!(path));
                 out.insert("keys".into(), map.all().map(|(key, id)| json!([key, id])).collect());
                 out.insert("shown".into(), json!(keys::ACTIONS.iter().map(|a| (a.id, map.shown(a.id))).collect::<std::collections::BTreeMap<_, _>>()));
-                if let Some(first) = wrong.first() { out.insert("toast".into(), json!(fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", first)]))); }
+                if let Some(first) = wrong.first() { out.insert("toast".into(), json!(first)); }
                 return Ok(());
             }
             "settings" => {
@@ -333,6 +335,7 @@ impl App {
                     if let Some(v) = r.computer_colours { s.computer_colours = v }
                     if let Some(v) = r.click_goes { s.click_goes = v }
                     if let Some(v) = r.video { s.video = v }
+                    if let Some(v) = r.subtitles { s.subtitles = v }
                     if let Some(v) = r.step_back { s.step_back = v.clamp(0.0, 10.0) }
                 });
                 return Ok(());
@@ -359,6 +362,11 @@ impl App {
             }
             "undo" => { self.change(out, Project::undo, true); }
             "redo" => { self.change(out, Project::redo, true); }
+            "put" => {
+                let (turns, cursor) = (self.turns(r), self.inn(r.from));
+                self.change(out, |p| Some(p.doc.put(turns, r.spot, cursor)).filter(|c| c.looks.is_some()), false);
+            }
+            "subtitle" => { out.insert("subtitle".into(), json!(Some(r.time).filter(|_| !o.project.untimed).and_then(|t| cue_at(&o.project.doc, t + ravn_core::doc::NEARLY)).map(|c| json!({ "lines": c.markup(), "spot": c.spot, "until": c.end })))); }
             "speaker" => {
                 if r.who >= o.project.doc.speakers.len() { out.insert("toast".into(), json!(fill("There is no speaker {n}. Click in the margin to add one.", &[("n", &(r.who + 1))]))); return Ok(()) }
                 let (turns, cursor) = (self.turns(r), self.inn(r.from));
@@ -418,8 +426,8 @@ impl App {
                 let o = self.open.as_mut().expect("looked at above");
                 let done = if r.cmd == "tie" { o.project.said_now(at, r.time) } else { o.project.shift(turns, r.time, cursor) != 0.0 };
                 if done { o.saver.changed(); self.show(out) }
-                else if r.cmd == "tie" { out.insert("toast".into(), json!(t("That does not fit with where the text is tied already. Is it the right word?"))); }
-                else if some.is_some() { out.insert("toast".into(), json!(t("There is no more room between the turns beside it."))); }
+                else if r.cmd == "tie" { out.insert("toast".into(), json!(t("That does not fit the other sync points"))); }
+                else if some.is_some() { out.insert("toast".into(), json!(t("No more room between the turns"))); }
             }
             "place" => {
                 let o = self.open.as_mut().expect("looked at above");
@@ -574,7 +582,7 @@ impl App {
                 self.done = true;
                 if !self.getting {
                     let some = self.open.as_mut().is_some_and(|o| { (o.project.finished, o.project.heard) = (true, o.project.duration); o.saver.changed(); !o.project.doc.turns.is_empty() });
-                    out.insert("toast".into(), json!(t(if some { "All of it is written down." } else { "No speech was found in this recording." })));
+                    out.insert("toast".into(), json!(t(if some { "Transcription finished" } else { "No speech was found in this recording." })));
                 }
             }
             Event::Failed { why } => {
@@ -601,13 +609,13 @@ impl App {
             Event::Turn { turn, heard } => {
                 if let Some(all) = &mut self.fitting { all.extend(turn.words.iter().map(|w| (turn.word(w).to_string(), w.start, w.end))) }
                 self.progress = Some(heard / o.project.duration.max(1.0));
-                self.note = fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(o.project.duration))]);
+                self.note = fill("Syncing: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(o.project.duration))]);
             }
             Event::Done => {
                 self.done = true;
                 let fits = o.project.fit(&self.fitting.take().unwrap_or_default());
                 if fits { o.saver.changed() }
-                out.insert("toast".into(), json!(t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." })));
+                out.insert("toast".into(), json!(t(if fits { "Text and recording are in sync" } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." })));
             }
             Event::Failed { why } => { self.fitting = None; return self.heard(Event::Failed { why }) }
             _ => return Value::Object(out),
@@ -836,7 +844,10 @@ mod tests {
             let (a, z) = (a.min(z), a.max(z).min(a.min(z) + 9));
             let z = if z < end && (0xDC00..0xE000).contains(&w.text[z]) { z + 1 } else { z };
             let new = ["", "x", " ", "\n", "🐦", "to ord", "å\nø"][dice(7)];
-            match dice(9) {
+            match dice(12) {
+                11 => { let spot = dice(10); w.ask(json!({ "cmd": "put", "from": a, "to": z, "spot": spot })); }
+                9 => { let style = ["bold", "italic", "yellow", "blue", ""][dice(5)]; w.ask(json!({ "cmd": "style", "from": a, "to": z, "text": style })); }
+                10 => { w.ask(json!({ "cmd": "shift", "from": a, "to": z, "time": 0.1 })); }
                 0 => { w.ask(json!({ "cmd": "undo" })); }
                 1 => { w.ask(json!({ "cmd": "redo" })); }
                 2 => { w.ask(json!({ "cmd": "speaker", "from": a, "to": z, "who": dice(3) })); }
@@ -872,6 +883,34 @@ mod tests {
         let both = w.ask(json!({ "cmd": "find", "text": "på", "also": ["da"] }));
         assert_eq!(both["places"], json!([[7, 2], [22, 2]]));
         assert_eq!(w.ask(json!({ "cmd": "replace", "text": "på", "also": ["da"], "with": "x" }))["count"], json!(2));
+    }
+
+    #[test]
+    fn styles_and_keys_are_there_for_every_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Window::new(dir.path());
+        let ids = |v: &Value| v["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert!(!ids(&w.ask(json!({ "cmd": "actions" }))).contains(&"bold".into()), "nothing is open to be bold");
+        w.ask(json!({ "cmd": "open", "path": some(dir.path()) }));
+        // "på" comes after the bird, which is two.
+        w.ask(json!({ "cmd": "style", "from": 7, "to": 9, "text": "bold" }));
+        assert_eq!(w.rows[0]["looks"], json!([[7, 2, "bold"]]));
+        w.ask(json!({ "cmd": "style", "from": 7, "to": 9, "text": "bold" }));
+        assert_eq!(w.rows[0]["looks"], json!([]));
+        assert_eq!(w.ask(json!({ "cmd": "style", "from": 7, "to": 9, "text": "loud" }))["ok"], json!(false));
+        w.ask(json!({ "cmd": "put", "from": 7, "to": 7, "spot": 8 }));
+        assert_eq!((&w.rows[0]["spot"], &w.rows[1]["spot"]), (&json!(8), &json!(0)));
+        let on = w.ask(json!({ "cmd": "subtitle", "time": 1.5 }))["subtitle"].clone();
+        assert_eq!((&on["lines"], &on["spot"]), (&json!("Hei 🐦 på deg"), &json!(8)));
+        assert_eq!(w.ask(json!({ "cmd": "subtitle", "time": 7.0 }))["subtitle"], Value::Null);
+        w.ask(json!({ "cmd": "dress", "dress": { "font": "serif", "size": 90, "apart": 175 } }));
+        assert_eq!(w.state["dress"], json!({ "font": "serif", "size": 32, "apart": 175 }));
+        let found = w.ask(json!({ "cmd": "actions", "text": "kari", "names": { "speaker-1": "Give this to KARI", "speaker-2": null } }));
+        assert_eq!(found["actions"][0], json!({ "id": "speaker-1", "name": "Give this to KARI", "key": "Ctrl 1" }));
+        std::fs::write(dir.path().join("data").join(keys::FILE), r#"[{ "key": "ctrl+k b", "command": "bold" }, { "key": "ctrl+q", "command": "no-such-thing" }]"#).unwrap();
+        let map = w.ask(json!({ "cmd": "keymap" }));
+        assert!(map["keys"].as_array().unwrap().contains(&json!(["ctrl+k b", "bold"])), "{map}");
+        assert!(map["toast"].as_str().unwrap().contains("no-such-thing"), "{map}");
     }
 
     #[test]

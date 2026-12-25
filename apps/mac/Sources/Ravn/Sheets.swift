@@ -23,19 +23,19 @@ struct AskView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(t("What is spoken here?")).font(Theme.title).accessibilityAddTraits(.isHeader)
+                Text(t("New transcript")).font(Theme.title).accessibilityAddTraits(.isHeader)
                 Text(ask.name).foregroundStyle(Theme.muted).lineLimit(2).truncationMode(.middle)
             }
             Form {
                 Picker(t("Language"), selection: $language) { ForEach(session.languages.indices, id: \.self) { Text(session.languages[$0].name).tag($0) } }
                 if path != nil {
-                    Picker(t("People speaking"), selection: $people) { ForEach(0..<7, id: \.self) { Text($0 == 0 ? t("Find out") : String($0)).tag($0) } }
+                    Picker(t("Speakers"), selection: $people) { ForEach(0..<7, id: \.self) { Text($0 == 0 ? t("Find out") : String($0)).tag($0) } }
                 }
             }
             HStack {
                 Spacer()
                 Button(t("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(t(path == nil ? "Find the times" : "Write it down")) {
+                Button(t(path == nil ? "Find the times" : "Transcribe")) {
                     let codes = session.languages.indices.contains(language) ? session.languages[language].codes : []
                     dismiss()
                     if let path { session.begin(path, codes, people) } else { session.fit(codes) }
@@ -73,7 +73,7 @@ struct ExportView: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(t("Where is the text going?")).font(Theme.title).accessibilityAddTraits(.isHeader)
+            Text(t("Export")).font(Theme.title).accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
                 ForEach(session.exports) { to in
                     let cannot = to.needs_times && session.untimed
@@ -96,7 +96,7 @@ struct VersionsView: View {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(all) { v in
-                        Choice(name: Date(timeIntervalSince1970: v.when).formatted(date: .abbreviated, time: .shortened), about: t("Opens as a file of its own")) { session.restore(v) }
+                        Choice(name: Date(timeIntervalSince1970: v.when).formatted(date: .abbreviated, time: .shortened), about: t("Opens as a copy")) { session.restore(v) }
                     }
                 }
             }.frame(maxHeight: 380).background(RoundedRectangle(cornerRadius: 12).fill(Theme.raised))
@@ -132,7 +132,7 @@ struct WhoView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(t("Who says this?")).fontWeight(.semibold)
+            Text(t("Speaker")).fontWeight(.semibold)
             ForEach(Array(people.enumerated()), id: \.element.id) { n, person in
                 Button { give(person.who) } label: {
                     HStack(spacing: 8) {
@@ -143,14 +143,14 @@ struct WhoView: View {
                     }.padding(.vertical, 4).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(person.who == now ? .isSelected : [])
             }
-            TextField(t("Somebody else"), text: $other).onSubmit { if !blank(other) { somebody(other) } }
+            TextField(t("New speaker"), text: $other).onSubmit { if !blank(other) { somebody(other) } }
             if now != nil {
                 Divider().padding(.vertical, 4)
-                Text(t("Name, everywhere")).fontWeight(.semibold)
-                TextField(t("Name, everywhere"), text: $name).focused($naming).onSubmit { if !blank(name) { rename(name) } }
+                Text(t("Name")).fontWeight(.semibold)
+                TextField(t("Name"), text: $name).focused($naming).onSubmit { if !blank(name) { rename(name) } }
                 // Only for somebody with a name, and off until the user wants it: a voice points out a person.
                 if let known {
-                    Toggle(isOn: Binding(get: { known }, set: { know($0) })) { Text(t("Know this voice next time")).frame(maxWidth: .infinity, alignment: .leading) }
+                    Toggle(isOn: Binding(get: { known }, set: { know($0) })) { Text(t("Remember this voice")).frame(maxWidth: .infinity, alignment: .leading) }
                         .toggleStyle(.switch).controlSize(.small).padding(.top, 4)
                         .help(t("Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first."))
                 }
@@ -166,8 +166,8 @@ struct WhoView: View {
 struct KeysView: View {
     private static let all: [(String, String)] = [
         ("Play and stop", "Tab, ⌥⌘P"), ("Play from the cursor", "⌘J"), ("Play from a word", "⌘-click"), ("Five seconds back, or on", "⌥⌘← →"), ("Slower, or faster", "⌃⌘− +"),
-        ("The turn before, or after", "⌘↑ ↓"), ("Give this to speaker 1 to 9", "⌘1 … 9"), ("Who says this?", "⌘K"), ("Split a turn, or join two", "Return, Backspace"),
-        ("The next doubtful word", "F8, ⌘D"), ("Checked to here", "⌘Return"), ("The first turn that is not checked", "F7"),
+        ("Previous or next turn", "⌘↑ ↓"), ("Give this to speaker 1 to 9", "⌘1 … 9"), ("Speaker", "⌘K"), ("Split a turn, or join two", "Return, Backspace"),
+        ("Next doubtful word", "F8, ⌘D"), ("Checked to here", "⌘Return"), ("First unchecked turn", "F7"),
         ("Find", "⌘F"), ("The next match, or the one before", "⌘G, ⇧⌘G"), ("Find and replace", "⌥⌘F"), ("Undo, or redo", "⌘Z, ⇧⌘Z"), ("Copy with name and time", "⇧⌘C"), ("Export", "⌘E"), ("Import a transcript", "⇧⌘O"),
     ]
     var body: some View {
@@ -206,12 +206,12 @@ struct SettingsView: View {
             Section(t("Playing")) {
                 Stepper(value: Binding(get: { look.stepBack }, set: { look.stepBack = $0; keep(["step_back": $0]) }), in: 0...10, step: 0.5) {
                     VStack(alignment: .leading) {
-                        HStack { Text(t("Step back when stopped")); Spacer(); Text(look.stepBack.formatted()).monospacedDigit() }
+                        HStack { Text(t("Rewind on pause")); Spacer(); Text(look.stepBack.formatted()).monospacedDigit() }
                         Text(t("In seconds. It starts again a little before where you stopped.")).foregroundStyle(Theme.muted)
                     }
                 }
             }
-            Section(t("Voices Ravn knows")) {
+            Section(t("Saved voices")) {
                 Text(t(voices.isEmpty ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer.")).foregroundStyle(Theme.muted)
                 // The window is as high as what is in it, but not higher than the screen.
                 if voices.count > 6 { ScrollView { VStack(spacing: 8) { known } }.frame(height: 200) } else { known }
@@ -219,11 +219,11 @@ struct SettingsView: View {
             }
             Section(t("Colours")) {
                 Toggle(isOn: Binding(get: { look.computer }, set: { look.computer = $0; keep(["computer_colours": $0]) })) {
-                    Text(t("The computer's colours"))
+                    Text(t("Use system colours"))
                     Text(t("In place of Ravn's own.")).foregroundStyle(Theme.muted)
                 }
             }
-            Section(t("Where things are")) {
+            Section(t("Files")) {
                 Text(t("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.")).foregroundStyle(Theme.muted)
                 if let folders = look.folders {
                     folder("Earlier versions", folders.versions)

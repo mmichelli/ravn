@@ -42,11 +42,14 @@ pub struct Win {
     /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
     fitting: RefCell<Option<Vec<(String, f64, f64)>>>,
     /// The picture, in a frame of its shape, beside the text or above it.
-    film: gtk::Picture, frame: gtk::AspectFrame, beside: gtk::Paned,
+    film: gtk::Picture,
+    /// The subtitle on the picture: whose turn it is, where it is being dragged to, the times it is for, and how high the picture was.
+    subtitle: gtk::Label, shown: Cell<Option<usize>>, dragged: Cell<Option<u8>>, until: Cell<(f64, f64)>, tall: Cell<i32>,
+    frame: gtk::AspectFrame, beside: gtk::Paned,
     /// Moving the times, and what it says to do next.
     timing: gtk::Revealer, tie: gtk::Label,
-    /// Styling, and what shows how the whole text is set.  All that stands low in the window is in `below`.
-    style: gtk::Revealer, sized: gtk::Label, fonts: [gtk::ToggleButton; 3], aparts: [gtk::ToggleButton; 3], dress: gtk::CssProvider, below: gtk::Box,
+    /// `picked` styles what is selected, and is there while something is; `style` is for the whole text.  All that stands low in the window is in `below`.
+    picked: gtk::Revealer, style: gtk::Revealer, sized: gtk::Label, fonts: [gtk::ToggleButton; 3], aparts: [gtk::ToggleButton; 3], dress: gtk::CssProvider, below: gtk::Box,
     /// Where the pointer was pressed in the text, until it is let go.
     pressed: Cell<Option<(f64, f64)>>,
 }
@@ -110,11 +113,12 @@ impl Win {
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
                 sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
+                subtitle: gtk::Label::builder().css_classes(["subtitle"]).justify(gtk::Justification::Center).halign(gtk::Align::Center).valign(gtk::Align::End).visible(false).build(), shown: Cell::default(), dragged: Cell::default(), until: Cell::default(), tall: Cell::default(),
                 film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
                 frame: gtk::AspectFrame::builder().obey_child(false).ratio(16.0 / 9.0).yalign(0.0).visible(false).build(), beside: gtk::Paned::new(gtk::Orientation::Horizontal),
-                timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build(),
-                style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
-                fonts: ["Plain", "Serif", "Typewriter"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Usual", "Open"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
+                timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(1.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build(),
+                picked: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).build(), style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
+                fonts: ["Sans", "Serif", "Mono"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Normal", "Loose"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
                 dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
@@ -130,7 +134,7 @@ impl Win {
         let start = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(22).valign(gtk::Align::Center).margin_top(24).margin_bottom(36).margin_start(24).margin_end(24).build();
         let drop = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["drop-here"]).build();
         drop.append(&gtk::Label::builder().label(t("Drop a recording or a transcript")).css_classes(["start-title"]).wrap(true).justify(gtk::Justification::Center).build());
-        drop.append(&gtk::Label::builder().label(t("Ravn writes down what is said, on this computer. Then you correct it while you listen.")).css_classes(["start-text", "quiet"]).wrap(true).max_width_chars(46).justify(gtk::Justification::Center).build());
+        drop.append(&gtk::Label::builder().label(t("Your recordings stay on this computer")).css_classes(["start-text", "quiet"]).wrap(true).max_width_chars(46).justify(gtk::Justification::Center).build());
         // Beside each other, or in a narrow window one above the other.
         let both = gtk::FlowBox::builder().column_spacing(12).row_spacing(10).min_children_per_line(1).max_children_per_line(2).selection_mode(gtk::SelectionMode::None).halign(gtk::Align::Center).margin_top(8).build();
         both.append(&gtk::Button::builder().label(t("Open a recording…")).css_classes(["pill", "suggested-action"]).action_name("win.open").build());
@@ -168,7 +172,7 @@ impl Win {
 
         // The bar: one card low in the window, and above it whatever is asked for.
         let bar = gtk::Box::builder().spacing(6).css_classes(["bar-row"]).build();
-        let skips = (button("media-seek-backward-symbolic", "Five seconds back", "back"), button("media-seek-forward-symbolic", "Five seconds on", "on"));
+        let skips = (button("media-seek-backward-symbolic", "Back 5 seconds", "back"), button("media-seek-forward-symbolic", "Forward 5 seconds", "on"));
         self.play.add_css_class("circular");
         self.play.add_css_class("suggested-action");
         for x in [skips.0.upcast_ref::<gtk::Widget>(), self.play.upcast_ref(), skips.1.upcast_ref(), self.time.upcast_ref()] { bar.append(x) }
@@ -176,13 +180,12 @@ impl Win {
         self.place.update_property(&[gtk::accessible::Property::Label(&t("Place in the recording"))]);
         self.place.add_css_class("whole");
         let strip = Strip::new(&self.sound, self.with(|w, to: f64| w.go(to)));
-        strip.set_tooltip_text(Some(&t("Click to go there, drag to pull, scroll to see more or less")));
         strip.set_hexpand(true);
         strip.set_valign(gtk::Align::Center);
         let _ = self.strip.set(strip.clone());
         let (slower, faster) = (button("list-remove-symbolic", "Slower", "slower"), button("list-add-symbolic", "Faster", "faster"));
         let checked = button("object-select-symbolic", "Checked to here", "checked");
-        let style = gtk::Button::builder().label("Aa").tooltip_text(t("Style the text")).action_name("win.style").build();
+        let style = gtk::Button::builder().label("Aa").tooltip_text(t("Text style")).action_name("win.style").build();
         for x in [strip.upcast_ref::<gtk::Widget>(), self.length.upcast_ref(), slower.upcast_ref(), self.speed.upcast_ref(), faster.upcast_ref(), checked.upcast_ref(), style.upcast_ref()] { bar.append(x) }
         for b in [&skips.0, &skips.1, &slower, &faster, &checked, &style] { b.add_css_class("flat") }
         for b in [&skips.0, &skips.1, &slower, &faster, &checked, &style, &self.play] { b.set_focus_on_click(false) }
@@ -192,13 +195,36 @@ impl Win {
         self.build_timing();
         self.build_style();
         self.below.set_valign(gtk::Align::End);
-        for x in [self.follow_btn.upcast_ref::<gtk::Widget>(), self.timing.upcast_ref(), self.style.upcast_ref(), card.upcast_ref()] { self.below.append(x) }
-        commands::show_key(&self.doubt, "doubt", t("Go to the next word the model was unsure of"));
+        for x in [self.follow_btn.upcast_ref::<gtk::Widget>(), self.timing.upcast_ref(), self.style.upcast_ref(), self.picked.upcast_ref(), card.upcast_ref()] { self.below.append(x) }
+        commands::show_key(&self.doubt, "doubt", t("Next doubtful word"));
         self.doubt.set_action_name(Some("win.doubt"));
         self.film.update_property(&[gtk::accessible::Property::Label(&t("The video"))]);
-        self.film.set_tooltip_text(Some(&t("Click to play or stop. F9 hides it")));
         self.film.set_cursor_from_name(Some("pointer"));
-        self.frame.set_child(Some(&self.film));
+        let screen = gtk::Overlay::builder().child(&self.film).build();
+        // Never wider than the picture, whatever it says.
+        screen.add_overlay(&self.subtitle);
+        screen.set_measure_overlay(&self.subtitle, false);
+        screen.set_clip_overlay(&self.subtitle, true);
+        self.subtitle.set_cursor_from_name(Some("grab"));
+        let drag = gtk::GestureDrag::new();
+        let (w, picture) = (self.weak(), screen.downgrade());
+        drag.connect_drag_update(move |g, dx, dy| {
+            let (Some(w), Some(picture), Some((x, y))) = (w.upgrade(), picture.upgrade(), g.start_point()) else { return };
+            if dx.hypot(dy) < 8.0 && w.dragged.get().is_none() { return }
+            let Some(at) = w.subtitle.compute_point(&picture, &gtk::graphene::Point::new((x + dx) as f32, (y + dy) as f32)) else { return };
+            // The subtitle moves under the pointer when it goes to a new place, so the pointer is counted from the picture.
+            let third = |at: f32, all: i32| ((at * 3.0 / all.max(1) as f32) as i32).clamp(0, 2) as u8;
+            let spot = (2 - third(at.y(), picture.height())) * 3 + third(at.x(), picture.width()) + 1;
+            w.dragged.set(Some(spot));
+            w.stand(spot);
+        });
+        let f = self.with(|w, ()| match (w.dragged.take(), w.shown.get()) {
+            (Some(spot), Some(turn)) => w.put_subtitle(turn, spot),
+            _ => w.toggle(),
+        });
+        drag.connect_drag_end(move |_, _, _| f(()));
+        self.subtitle.add_controller(drag);
+        self.frame.set_child(Some(&screen));
         over.set_hexpand(true);
         self.beside.set_shrink_start_child(false);
         self.beside.set_shrink_end_child(false);
@@ -217,9 +243,9 @@ impl Win {
         head.pack_start(&button("edit-undo-symbolic", "Undo", "undo"));
         head.pack_start(&button("edit-redo-symbolic", "Redo", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Show all commands", "win.palette"), ("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Style the text", "win.style"), ("Timing", "win.timing"), ("Find the time of each word", "win.fit"), ("Use another recording…", "win.another"), ("Show the video", "win.video"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Show all commands", "win.palette"), ("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Text style", "win.style"), ("Timing", "win.timing"), ("Find the time of each word", "win.fit"), ("Change recording…", "win.another"), ("Show the video", "win.video"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keyboard shortcuts", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
-        head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program")).action_name("win.export").build());
+        head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Export")).action_name("win.export").build());
         head.pack_end(&button("edit-find-symbolic", "Find", "find"));
         head.pack_end(&self.doubt);
         let all = adw::ToolbarView::builder().content(&self.stack).build();
@@ -254,20 +280,18 @@ impl Win {
     }
 
     fn build_timing(&self) {
-        let now = gtk::Button::builder().label(t("It is said now")).css_classes(["suggested-action"]).valign(gtk::Align::Center).action_name("win.said-now").build();
+        let now = gtk::Button::builder().label(t("Sync")).css_classes(["suggested-action"]).valign(gtk::Align::Center).action_name("win.said-now").build();
         let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(t("Close (Esc)")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).action_name("win.timing").build();
-        let first = gtk::Box::builder().spacing(10).build();
-        for x in [self.tie.upcast_ref::<gtk::Widget>(), now.upcast_ref(), shut.upcast_ref()] { first.append(x) }
-        let second = gtk::Box::builder().spacing(10).build();
-        second.append(&gtk::Label::builder().label(t("Move the times")).tooltip_text(t("All of them, or of the turns that are selected")).build());
         let by = gtk::Box::builder().css_classes(["linked"]).build();
-        for (label, by_ms, tip) in [("−1 s", -1000, "The text comes earlier"), ("−0.1 s", -100, "The text comes earlier"), ("+0.1 s", 100, "The text comes later"), ("+1 s", 1000, "The text comes later")] {
+        for (label, by_ms, tip) in [("−1 s", -1000, "Earlier"), ("−0.1 s", -100, "Earlier"), ("+0.1 s", 100, "Later"), ("+1 s", 1000, "Later")] {
             by.append(&gtk::Button::builder().label(t(label)).tooltip_text(t(tip)).action_name("win.move-times").action_target(&by_ms.to_variant()).build());
         }
-        second.append(&by);
-        second.append(&gtk::Box::builder().hexpand(true).build());
-        second.append(&gtk::Button::builder().child(&gtk::Label::builder().label(t("Find them")).ellipsize(pango::EllipsizeMode::End).build()).tooltip_text(t("Ravn listens, and gives each word the time it is said")).css_classes(["flat"]).action_name("win.fit").build());
-        self.timing.set_child(Some(&card(&[first.upcast_ref(), second.upcast_ref()])));
+        let all = gtk::Button::builder().label(t("Auto-sync")).tooltip_text(t("Find the time of each word")).css_classes(["flat"]).valign(gtk::Align::Center).action_name("win.fit").build();
+        now.set_tooltip_text(Some(&t("The word at the cursor is said here")));
+        self.tie.add_css_class("quiet");
+        let row = gtk::Box::builder().spacing(10).build();
+        for x in [now.upcast_ref::<gtk::Widget>(), by.upcast_ref(), all.upcast_ref(), self.tie.upcast_ref(), shut.upcast_ref()] { row.append(x) }
+        self.timing.set_child(Some(&card(&[row.upcast_ref()])));
         let keys = gtk::EventControllerKey::new();
         let f = self.with(|w, ()| if w.timing.reveals_child() { w.show_timing(false) });
         keys.connect_key_pressed(move |_, key, _, _| if key == gdk::Key::Escape { f(()); glib::Propagation::Stop } else { glib::Propagation::Proceed });
@@ -277,23 +301,19 @@ impl Win {
     fn build_style(&self) {
         let act = |icon: &str, tip: &str, action: &'static str| { let b = button(icon, tip, action); b.set_focus_on_click(false); b.add_css_class("flat"); b };
         let first = gtk::Box::builder().spacing(4).build();
-        first.append(&gtk::Label::builder().label(t("This turn, or what is selected")).ellipsize(pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build());
         for (icon, tip, action) in [("format-text-bold-symbolic", "Bold", "bold"), ("format-text-italic-symbolic", "Italic", "italic"), ("format-text-underline-symbolic", "Underline", "underline")] { first.append(&act(icon, tip, action)) }
-        for (tip, action) in [("Mark in yellow", "mark-yellow"), ("Mark in green", "mark-green"), ("Mark in blue", "mark-blue")] {
+        for (tip, action) in [("Highlight yellow", "mark-yellow"), ("Highlight green", "mark-green"), ("Highlight blue", "mark-blue")] {
             let b = act("", tip, action);
             b.set_child(Some(&gtk::Box::builder().css_classes(["swatch", action]).valign(gtk::Align::Center).halign(gtk::Align::Center).build()));
             first.append(&b);
         }
-        first.append(&act("edit-clear-symbolic", "Take the styling away", "plain"));
-        let shut = act("window-close-symbolic", "Close (Esc)", "style");
-        shut.set_tooltip_text(Some(&t("Close (Esc)")));
-        shut.add_css_class("circular");
-        first.append(&shut);
+        first.append(&act("edit-clear-symbolic", "Clear formatting", "plain"));
+        self.picked.set_child(Some(&card(&[first.upcast_ref()])));
         let second = gtk::FlowBox::builder().column_spacing(14).row_spacing(6).max_children_per_line(3).selection_mode(gtk::SelectionMode::None).build();
         let linked = || gtk::Box::builder().css_classes(["linked"]).build();
         let (fonts, aparts, size) = (linked(), linked(), linked());
         for (i, b) in self.fonts.iter().enumerate() {
-            b.add_css_class(["", "serif", "typewriter"][i]);
+            b.add_css_class(["sans", "serif", "typewriter"][i]);
             if i > 0 { b.set_group(Some(&self.fonts[0])) }
             let f = self.with(move |w, ()| w.dress(|d| d.font = [Font::Plain, Font::Serif, Font::Typewriter][i]));
             b.connect_clicked(move |_| f(()));
@@ -301,7 +321,7 @@ impl Win {
         }
         for (i, b) in self.aparts.iter().enumerate() {
             if i > 0 { b.set_group(Some(&self.aparts[0])) }
-            b.set_tooltip_text(Some(&t("How far apart the lines are")));
+            b.set_tooltip_text(Some(&t("Line spacing")));
             let f = self.with(move |w, ()| w.dress(|d| d.apart = Dress::APART[i]));
             b.connect_clicked(move |_| f(()));
             aparts.append(b);
@@ -310,7 +330,7 @@ impl Win {
         for x in [&fonts, &size, &aparts] { second.append(x) }
         let mut each = second.first_child();
         while let Some(c) = each { c.set_focusable(false); c.set_halign(gtk::Align::Center); c.add_css_class("bare"); each = c.next_sibling() }
-        self.style.set_child(Some(&card(&[first.upcast_ref::<gtk::Widget>(), &gtk::Label::builder().label(t("All of the text")).css_classes(["quiet"]).xalign(0.0).build().upcast_ref(), second.upcast_ref()])));
+        self.style.set_child(Some(&card(&[second.upcast_ref()])));
         // Only this window's text.
         let name = format!("transcript-{:x}", Rc::as_ptr(&self.sound) as usize);
         self.view.set_widget_name(&name);
@@ -399,10 +419,18 @@ impl Win {
         let f = self.with(|w, ms: i32| w.move_times(ms as f64 / 1000.0));
         by.connect_activate(move |_, n| if let Some(n) = n.and_then(|n| n.get::<i32>()) { f(n) });
         self.win.add_action(&by);
-        let video = gio::SimpleAction::new_stateful("video", None, &Settings::load().video.to_variant());
-        let f = self.with(|w, on: bool| w.show_video(on));
-        video.connect_activate(move |a, _| { let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(true); a.set_state(&on.to_variant()); f(on) });
-        self.win.add_action(&video);
+        let switch = |name: &str, on: bool, f: Box<dyn Fn(bool)>| {
+            let action = gio::SimpleAction::new_stateful(name, None, &on.to_variant());
+            action.connect_activate(move |a, _| { let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(true); a.set_state(&on.to_variant()); f(on) });
+            self.win.add_action(&action);
+        };
+        let now = Settings::load();
+        switch("video", now.video, Box::new(self.with(|w, on: bool| w.show_video(on))));
+        switch("subtitles", now.subtitles, Box::new(self.with(|w, on: bool| { Settings::change(|s| s.subtitles = on); w.show_subtitle(true) })));
+        act("subtitle-up", |w| w.move_subtitle(0, 1));
+        act("subtitle-down", |w| w.move_subtitle(0, -1));
+        act("subtitle-left", |w| w.move_subtitle(-1, 0));
+        act("subtitle-right", |w| w.move_subtitle(1, 0));
         act("keys", |w| commands::list(w));
         act("keymap", |w| commands::edit(w));
         act("palette", commands::palette);
@@ -471,6 +499,16 @@ impl Win {
             let held = g.current_event_state();
             if !held.contains(gdk::ModifierType::CONTROL_MASK) {
                 w.stop_following();
+                // Three clicks take the turn, and not only the line on the screen.
+                if n == 3 {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    let b = w.view.buffer();
+                    let (mut a, mut z) = (b.iter_at_mark(&b.get_insert()), b.iter_at_mark(&b.get_insert()));
+                    a.set_line_offset(0);
+                    if !z.ends_line() { z.forward_to_line_end(); }
+                    b.select_range(&z, &a);
+                    return
+                }
                 w.pressed.set(g.current_event().and_then(|e| e.position()).filter(|_| n == 1 && !held.contains(gdk::ModifierType::SHIFT_MASK)));
                 return
             }
@@ -504,7 +542,8 @@ impl Win {
                     let Some(now) = w.player.as_ref().and_then(Player::picture) else { continue };
                     w.frame.set_ratio(now.width() as f32 / now.height().max(1) as f32);
                     w.film.set_paintable(Some(&now));
-                    w.frame.set_visible(true);
+                    if w.tall.replace(w.film.height()) != w.film.height() { w.show_subtitle(true) }
+                    if !w.frame.is_visible() { w.frame.set_visible(true); w.allow(); w.show_subtitle(true) }
                 }
             });
         }
@@ -559,6 +598,13 @@ impl Win {
             b.remove_tag_by_name("now", &b.start_iter(), &b.end_iter());
         });
         self.view.buffer().connect_mark_set(move |b, _, mark| if *mark == b.get_insert() || *mark == b.selection_bound() { f(()) });
+
+        // Once the pointer rests, so that nothing comes and goes while text is being selected.
+        let (f, waits) = (Rc::new(self.with(|w, ()| w.pick())), Rc::new(Cell::new(false)));
+        self.view.buffer().connect_mark_set(move |b, _, mark| if (*mark == b.get_insert() || *mark == b.selection_bound()) && !waits.replace(true) {
+            let (f, waits) = (f.clone(), waits.clone());
+            glib::timeout_add_local_once(Duration::from_millis(250), move || { waits.set(false); f(()) });
+        });
 
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         let w = self.weak();
@@ -669,6 +715,7 @@ impl Win {
     fn touched(&self) {
         if let Some(o) = self.open.borrow_mut().as_mut() { o.saver.changed() }
         self.margin.queue_draw();
+        self.show_subtitle(true);
         self.allow();
     }
 
@@ -699,12 +746,13 @@ impl Win {
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
         for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "timing", "said-now", "move-times", "another", "fit", "style", "larger", "smaller", "usual-size", "plain", "video"] { on(name, p.is_some()) }
+        for name in ["subtitles", "subtitle-up", "subtitle-down", "subtitle-left", "subtitle-right"] { on(name, p.is_some_and(|p| !p.untimed) && self.frame.is_visible()) }
         for a in ravn_core::keys::ACTIONS.iter().filter(|a| Style::of(a.id).is_some() || ravn_core::keys::speaker(a.id).is_some()) { on(a.id, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
             self.doubt.set_visible(doubts > 0);
             let mut say = Vec::new();
-            if p.heard + 0.5 < p.duration && self.engine.borrow().is_some() { say.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
+            if p.heard + 0.5 < p.duration && self.engine.borrow().is_some() { say.push(fill("Transcribing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
             if p.checked > 0.0 && !p.untimed { say.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
             self.doubt.set_label(&fill("{n} doubtful", &[("n", &doubts)]));
             self.title.set_subtitle(&say.join("  ·  "));
@@ -785,7 +833,7 @@ impl Win {
         pop.set_parent(&self.margin);
         pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         pop.connect_closed(|p| { let p = p.clone(); glib::idle_add_local_once(move || p.unparent()); });
-        list.append(&gtk::Label::builder().label(t("Who says this?")).css_classes(["heading"]).xalign(0.0).margin_start(8).margin_bottom(4).build());
+        list.append(&gtk::Label::builder().label(t("Speaker")).css_classes(["heading"]).xalign(0.0).margin_start(8).margin_bottom(4).build());
         for (i, name) in names.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             row.append(&gtk::Image::builder().icon_name("object-select-symbolic").opacity(f64::from(now == Some(i))).build());
@@ -796,7 +844,7 @@ impl Win {
             b.connect_clicked(move |_| { p.popdown(); f(i) });
             list.append(&b);
         }
-        let new = gtk::Entry::builder().placeholder_text(t("Somebody else")).build();
+        let new = gtk::Entry::builder().placeholder_text(t("New speaker")).build();
         let (f, p) = (self.with(move |w, name: String| {
             let c = w.doc(|p| { let s = p.doc.speaker_named(&name); p.doc.set_speaker(turn..=turn, Some(s), p.doc.offset(turn)) });
             w.changed(c);
@@ -805,7 +853,7 @@ impl Win {
         list.append(&new);
         if let Some(who) = now {
             list.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
-            list.append(&gtk::Label::builder().label(t("Name, everywhere")).css_classes(["heading"]).xalign(0.0).margin_start(8).build());
+            list.append(&gtk::Label::builder().label(t("Name")).css_classes(["heading"]).xalign(0.0).margin_start(8).build());
             let name = gtk::Entry::builder().text(&names[who]).build();
             let first = !voices::named(&names[who]);
             let (f, p) = (self.with(move |w, name: String| {
@@ -819,7 +867,7 @@ impl Win {
             // Only for somebody with a name, and off until the user wants it: a voice points out a person.
             if !first {
                 let knows = gtk::Switch::builder().active(Voices::load(&data()).knows(&names[who])).valign(gtk::Align::Center).build();
-                let label = gtk::Label::builder().label(t("Know this voice next time")).mnemonic_widget(&knows).xalign(0.0).hexpand(true).build();
+                let label = gtk::Label::builder().label(t("Remember this voice")).mnemonic_widget(&knows).xalign(0.0).hexpand(true).build();
                 let row = gtk::Box::builder().spacing(16).margin_start(8).margin_end(8).margin_top(6).margin_bottom(2).tooltip_text(t("Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first.")).build();
                 row.append(&label);
                 row.append(&knows);
@@ -948,7 +996,7 @@ impl Win {
         let Some(p) = &self.player else { return self.toast(&t("GStreamer is missing on this computer, so Ravn cannot play sound.")) };
         if p.is_playing() {
             p.pause();
-            // "It is said now" must be now.
+            // "Sync" must be now.
             let back = if self.timing.reveals_child() { 0.0 } else { Settings::load().step_back * p.speed() };
             if back > 0.0 { p.seek((p.time() - back).max(0.0)) }
         } else {
@@ -992,18 +1040,25 @@ impl Win {
     }
     /// One card at a time.
     fn show_card(&self, card: Option<&gtk::Revealer>) {
-        for c in [&self.timing, &self.style] { c.set_reveal_child(card == Some(c)) }
+        for c in [&self.timing, &self.style, &self.picked] { c.set_reveal_child(card == Some(c)) }
         if card.is_some() { self.toasts.add_css_class("over-card") } else { self.toasts.remove_css_class("over-card") }
         self.view.grab_focus();
         if card.is_some() { let f = self.with(|w, ()| w.clear_of_bar()); glib::timeout_add_local_once(Duration::from_millis(280), move || f(())); }
+    }
+    /// Something is selected, or no longer: the buttons that style it come and go.  Not while finding or timing, which select too.
+    fn pick(&self) {
+        let on = self.view.buffer().has_selection() && self.view.is_focus() && !self.find_bar.is_search_mode() && !self.timing.reveals_child();
+        if on == self.picked.reveals_child() { return }
+        self.picked.set_reveal_child(on);
+        if on { self.style.set_reveal_child(false); self.toasts.add_css_class("over-card") } else if !self.style.reveals_child() && !self.timing.reveals_child() { self.toasts.remove_css_class("over-card") }
     }
     /// The times are others: say so everywhere they are shown.
     fn timed(&self) {
         let pins = self.doc(|p| p.doc.pins.clone()).unwrap_or_default();
         self.tie.set_label(&match pins[..] {
-            [] => t("Play, and stop at a word you hear. Click that word, and say:"),
-            [a] => fill("Tied at {time}. If it slips later on, do the same near the end.", &[("time", &clock(a))]),
-            [a, b, ..] => fill("Tied at {a} and {b}, and stretched between them.", &[("a", &clock(a.min(b))), ("b", &clock(a.max(b)))]),
+            [] => String::new(),
+            [a] => fill("Synced at {time}", &[("time", &clock(a))]),
+            [a, b, ..] => fill("Synced at {a} and {b}", &[("a", &clock(a.min(b))), ("b", &clock(a.max(b)))]),
         });
         self.margin.queue_draw();
         self.said.set(None);
@@ -1013,13 +1068,13 @@ impl Win {
         let (at, picked) = (self.cursor(), self.view.buffer().has_selection().then(|| self.turns()).flatten());
         let some = picked.is_some();
         let went = self.doc(|p| p.shift(picked, by, at)).unwrap_or(0.0);
-        if went == 0.0 { return if some { self.toast(&t("There is no more room between the turns beside it.")) } }
+        if went == 0.0 { return if some { self.toast(&t("No more room between the turns")) } }
         self.touched();
         self.timed();
     }
     fn said_now(&self) {
         let (at, now) = (self.cursor(), self.player.as_ref().map_or(0.0, Player::time));
-        if self.doc(|p| p.said_now(at, now)) != Some(true) { return self.toast(&t("That does not fit with where the text is tied already. Is it the right word?")) }
+        if self.doc(|p| p.said_now(at, now)) != Some(true) { return self.toast(&t("That does not fit the other sync points")) }
         self.touched();
         self.timed();
     }
@@ -1063,8 +1118,49 @@ impl Win {
     }
 
     /// Mark the word that is being said, and keep it in sight while the view follows.
+    /// What is being said, on the picture.  `anew`: also when it is the same one, for it may have been changed.
+    fn show_subtitle(&self, anew: bool) {
+        if self.dragged.get().is_some() { return }
+        let on = self.frame.is_visible() && self.win.lookup_action("subtitles").and_then(|a| a.state()).and_then(|s| s.get::<bool>()).unwrap_or(true);
+        let now = self.player.as_ref().map_or(0.0, Player::time) + ravn_core::doc::NEARLY;
+        let (from, to) = self.until.get();
+        if on && !anew && (from..to).contains(&now) { return }
+        let cue = self.doc(|p| (on && !p.untimed).then(|| Some((p.doc.word_at_time(now)?.0, ravn_core::export::cue_at(&p.doc, now)?))).flatten()).flatten();
+        self.shown.set(cue.as_ref().map(|c| c.0));
+        self.until.set(cue.as_ref().map_or((0.0, 0.0), |(_, c)| (c.start, c.end)));
+        self.subtitle.set_visible(cue.is_some());
+        let Some((_, c)) = cue else { return };
+        // As large as subtitles usually are for the picture: a twentieth of its height.
+        let size = (self.film.height() as f64 / 18.0).max(9.0) * 0.75 * 1024.0;
+        self.subtitle.set_markup(&format!("<span size=\"{}\">{}</span>", size as i32, c.markup()));
+        self.stand(c.spot);
+    }
+    fn stand(&self, spot: u8) {
+        let n = if spot == 0 { 1 } else { spot - 1 };
+        let of = |n: u8| [gtk::Align::Start, gtk::Align::Center, gtk::Align::End][n as usize];
+        self.subtitle.set_halign(of(n % 3));
+        self.subtitle.set_valign(of(2 - n / 3));
+        self.subtitle.set_justify([gtk::Justification::Left, gtk::Justification::Center, gtk::Justification::Right][(n % 3) as usize]);
+        // A label that only moves is not drawn anew by itself.
+        if let Some(p) = self.subtitle.parent() { p.queue_allocate(); p.queue_draw() }
+    }
+    /// The subtitles of this turn stand here; those of all that are selected when it is one of them.
+    fn put_subtitle(&self, turn: usize, spot: u8) {
+        let some = self.view.buffer().has_selection().then(|| self.turns()).flatten().filter(|t| t.contains(&turn)).unwrap_or(turn..=turn);
+        let at = self.cursor();
+        let c = self.doc(|p| p.doc.put(some, spot, at)).filter(|c| c.looks.is_some());
+        if c.is_some() { self.touched() }
+    }
+    /// One step across or up, for the turn the cursor is in or those that are selected.
+    fn move_subtitle(&self, across: i32, up: i32) {
+        let Some(turn) = self.turns().map(|t| *t.start()) else { return };
+        let Some(n) = self.doc(|p| p.doc.turns.get(turn).map(|t| if t.spot == 0 { 1 } else { i32::from(t.spot) - 1 })).flatten() else { return };
+        self.put_subtitle(turn, (((n / 3 + up).clamp(0, 2)) * 3 + (n % 3 + across).clamp(0, 2) + 1) as u8);
+    }
+
     fn show_said(&self, go: bool) {
         let now = self.player.as_ref().map_or(0.0, Player::time);
+        self.show_subtitle(false);
         let (span, word) = self.doc(|p| p.doc.word_at_time(now + ravn_core::doc::NEARLY).filter(|_| !p.untimed).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
         if self.sound.word.replace(word) != word { self.draw_waves() }
         if span == self.said.get() && !go { return self.show_follow() }
@@ -1148,7 +1244,7 @@ impl Win {
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
         for (when, kept) in all {
             let when = glib::DateTime::from_unix_local(when as i64).and_then(|d| d.format("%x  %H:%M")).unwrap_or_default();
-            let row = adw::ActionRow::builder().title(when.as_str()).subtitle(t("Opens as a file of its own")).activatable(true).build();
+            let row = adw::ActionRow::builder().title(when.as_str()).subtitle(t("Opens as a copy")).activatable(true).build();
             row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
             let (f, shut, file) = (self.with(|w, p: PathBuf| w.open(&p)), d.clone(), file.clone());
             row.connect_activated(move |_| {
@@ -1186,7 +1282,7 @@ impl Win {
 
     fn ask_new(&self, recording: PathBuf, file: PathBuf) {
         let media = recording.clone();
-        self.ask(&media, "Write it down", true, self.with(move |w, (languages, people)| {
+        self.ask(&media, "Transcribe", true, self.with(move |w, (languages, people)| {
             let mut project = Project::new(&recording, 0.0);
             project.dress = Settings::load().dress;
             (project.languages, project.people) = (languages, people);
@@ -1202,7 +1298,7 @@ impl Win {
     /// What must be known before Ravn listens: the language, and for a new recording how many people there are.
     fn ask(&self, recording: &Path, button: &str, new: bool, go: impl Fn((Vec<String>, usize)) + 'static) {
         let name = recording.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let d = adw::AlertDialog::builder().heading(t("What is spoken here?")).body(name).close_response("no").default_response("go").build();
+        let d = adw::AlertDialog::builder().heading(t("New transcript")).body(name).close_response("no").default_response("go").build();
         d.add_responses(&[("no", &t("Cancel")), ("go", &t(button))]);
         d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
         let choices: [(&str, &[&str]); 4] = [("Norwegian", &["no"]), ("English", &["en"]), ("Norwegian and English", &["no", "en"]), ("Another European language", &[])];
@@ -1210,7 +1306,7 @@ impl Win {
         let language = adw::ComboRow::builder().title(t("Language")).model(&gtk::StringList::new(&choices.iter().map(|c| t(c.0)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>())).build();
         let guess = if ravn_core::words::system().starts_with(['n']) { 0 } else { 1 };
         language.set_selected(if before.is_empty() { guess } else { choices.iter().position(|c| c.1 == before).unwrap_or(3) as u32 });
-        let people = adw::ComboRow::builder().title(t("People speaking")).model(&gtk::StringList::new(&[t("Find out").as_str(), "1", "2", "3", "4", "5", "6"])).build();
+        let people = adw::ComboRow::builder().title(t("Speakers")).model(&gtk::StringList::new(&[t("Find out").as_str(), "1", "2", "3", "4", "5", "6"])).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
         // Room for the choices to be read whole.
         list.set_width_request(360);
@@ -1337,9 +1433,9 @@ impl Win {
         let Some(o) = open.as_ref() else { return };
         let (text, button) = if let Some(why) = &o.saver.failed { (fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), None) }
             else if o.project.media.as_os_str().is_empty() { (t("This text has no recording yet."), Some(t("Choose one…"))) }
-            else if !o.recording.is_file() { (t("The recording is not where it was. The text is here."), Some(t("Find it…"))) }
-            else if o.project.untimed && self.engine.borrow().is_none() { (t("This text has no times yet. Ravn can find them in the recording."), Some(t("Find them"))) }
-            else if self.engine.borrow().is_none() && (o.project.duration == 0.0 || o.project.heard + 1.0 < o.project.duration) && !o.project.finished { (fill("Written down to {time}.", &[("time", &clock(o.project.heard))]), Some(t("Go on"))) }
+            else if !o.recording.is_file() { (t("The recording is not where it was. The text is here."), Some(t("Locate…"))) }
+            else if o.project.untimed && self.engine.borrow().is_none() { (t("This text has no times yet. Ravn can find them in the recording."), Some(t("Auto-sync"))) }
+            else if self.engine.borrow().is_none() && (o.project.duration == 0.0 || o.project.heard + 1.0 < o.project.duration) && !o.project.finished { (fill("Transcribed to {time}.", &[("time", &clock(o.project.heard))]), Some(t("Go on"))) }
             else { (String::new(), None) };
         self.banner.set_title(&text);
         self.banner.set_button_label(button.as_deref());
@@ -1354,7 +1450,7 @@ impl Win {
     fn find_recording(&self) {
         if self.engine.borrow().is_some() { return self.toast(&t("Ravn is still writing. Choose another recording when it is done.")) }
         let f = self.with(|w, path: PathBuf| w.use_recording(&path));
-        gtk::FileDialog::builder().title(t("Where is the recording?")).build().open(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });
+        gtk::FileDialog::builder().title(t("Choose recording")).build().open(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });
     }
 
     fn use_recording(&self, path: &Path) {
@@ -1419,7 +1515,7 @@ impl Win {
     fn offer_to_learn(&self, name: &str) {
         let there = self.open.borrow().as_ref().is_some_and(|o| o.recording.is_file() && !o.project.untimed);
         if !there || Voices::load(&data()).knows(name) { return }
-        let toast = adw::Toast::builder().title(glib::markup_escape_text(&fill("Know the voice of {name} in later recordings?", &[("name", &name)]))).button_label(t("Know it")).timeout(8).build();
+        let toast = adw::Toast::builder().title(glib::markup_escape_text(&fill("Remember the voice of {name}?", &[("name", &name)]))).button_label(t("Remember")).timeout(8).build();
         let (f, name) = (self.with(|w, name: String| w.know(&name, true)), name.to_string());
         toast.connect_button_clicked(move |_| f(name.clone()));
         self.toasts.add_toast(toast);
@@ -1458,13 +1554,13 @@ impl Win {
                 if let Some(all) = self.fitting.borrow_mut().as_mut() { all.extend(turn.words.iter().map(|w| (turn.word(w).to_string(), w.start, w.end))) }
                 let duration = self.doc(|p| p.duration).unwrap_or(0.0).max(1.0);
                 self.progress.set_fraction(heard / duration);
-                self.title.set_subtitle(&fill("Finding the times: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(duration))]));
+                self.title.set_subtitle(&fill("Syncing: {now} of {all}", &[("now", &clock(heard)), ("all", &clock(duration))]));
             }
             Event::Done => {
                 let all = self.fitting.take().unwrap_or_default();
                 let fits = self.doc(|p| p.fit(&all)) == Some(true);
                 if fits { self.touched(); self.timed(); self.show_said(true) }
-                self.toast(&t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." }));
+                self.toast(&t(if fits { "Text and recording are in sync" } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." }));
             }
             _ => {}
         }
@@ -1560,7 +1656,7 @@ impl Win {
                 self.progress.set_fraction(0.15 + 0.85 * heard / duration.max(1.0));
                 self.touched();
             }
-            Event::Done => { let some = self.doc(|p| { p.finished = true; p.heard = p.duration; !p.doc.turns.is_empty() }); self.touched(); self.toast(&t(if some == Some(true) { "All of it is written down." } else { "No speech was found in this recording." })) }
+            Event::Done => { let some = self.doc(|p| { p.finished = true; p.heard = p.duration; !p.doc.turns.is_empty() }); self.touched(); self.toast(&t(if some == Some(true) { "Transcription finished" } else { "No speech was found in this recording." })) }
             Event::Failed { why } => self.toast(&t(match why {
                 Why::Unreadable => "The recording cannot be read.",
                 Why::UnknownFormat => "Ravn does not know this kind of file. Save it as MP3, M4A or WAV and try again.",
@@ -1588,7 +1684,7 @@ impl Win {
             list.append(&row);
         }
         let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
-        page.append(&gtk::Label::builder().label(t("Where is the text going?")).css_classes(["title-3"]).xalign(0.0).build());
+        page.append(&gtk::Label::builder().label(t("Export")).css_classes(["title-3"]).xalign(0.0).build());
         page.append(&list);
         let bar = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(&page).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
         bar.add_top_bar(&adw::HeaderBar::new());
@@ -1604,7 +1700,7 @@ impl Win {
             let bytes = match w.doc(|p| export::export(p, to, &title)) { Some(Ok(b)) => b, Some(Err(why)) => return w.toast(&why), None => return };
             match ravn_core::write_atomic(&path, &bytes) {
                 Ok(()) => {
-                    let toast = adw::Toast::builder().title(fill("Saved {name}", &[("name", &path.file_name().unwrap_or_default().to_string_lossy())])).button_label(t("Show it")).build();
+                    let toast = adw::Toast::builder().title(fill("Saved {name}", &[("name", &path.file_name().unwrap_or_default().to_string_lossy())])).button_label(t("Show")).build();
                     let win = w.win.clone();
                     toast.connect_button_clicked(move |_| gtk::FileLauncher::new(Some(&gio::File::for_path(&path))).open_containing_folder(Some(&win), gio::Cancellable::NONE, |_| {}));
                     w.toasts.add_toast(toast);
@@ -1621,19 +1717,19 @@ impl Win {
         let page = adw::PreferencesPage::new();
         let playing = adw::PreferencesGroup::builder().title(t("Playing")).build();
         let back = adw::SpinRow::with_range(0.0, 10.0, 0.5);
-        back.set_title(&t("Step back when stopped"));
-        back.set_subtitle(&t("In seconds. It starts again a little before where you stopped."));
+        back.set_title(&t("Rewind on pause"));
+        back.set_subtitle(&t("Seconds"));
         back.set_value(now.step_back);
         back.connect_value_notify(|r| { let v = r.value(); Settings::change(|s| s.step_back = v) });
         playing.add(&back);
-        let goes = adw::SwitchRow::builder().title(t("A click in the text goes there")).subtitle(t("In the recording, to where the sentence begins.")).active(now.click_goes).build();
+        let goes = adw::SwitchRow::builder().title(t("Click text to jump in the recording")).active(now.click_goes).build();
         goes.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.click_goes = v) });
         playing.add(&goes);
         let look = adw::PreferencesGroup::builder().title(t("Colours")).build();
-        let own = adw::SwitchRow::builder().title(t("The computer's colours")).subtitle(t("In place of Ravn's own. On Omarchy they follow the theme.")).active(now.computer_colours).build();
+        let own = adw::SwitchRow::builder().title(t("Use system colours")).active(now.computer_colours).build();
         own.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.computer_colours = v); crate::colours::wear() });
         look.add(&own);
-        let files = adw::PreferencesGroup::builder().title(t("Where things are")).description(t("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.")).build();
+        let files = adw::PreferencesGroup::builder().title(t("Files")).description(t("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.")).build();
         for (name, dir) in [("Earlier versions", data().join("versions")), ("Speech models", models_dir())] {
             let row = adw::ActionRow::builder().title(t(name)).subtitle(glib::markup_escape_text(&dir.display().to_string())).build();
             let b = gtk::Button::builder().icon_name("folder-open-symbolic").tooltip_text(t("Show in the file manager")).valign(gtk::Align::Center).css_classes(["flat"]).build();
@@ -1642,7 +1738,7 @@ impl Win {
             row.add_suffix(&b);
             files.add(&row);
         }
-        let known = adw::PreferencesGroup::builder().title(t("Voices Ravn knows")).build();
+        let known = adw::PreferencesGroup::builder().title(t("Saved voices")).build();
         let names = Voices::load(&data()).names();
         known.set_description(Some(&t(if names.is_empty() { "Nobody. To know somebody again in later recordings, click their name in a transcript." } else { "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer." })));
         for name in names {

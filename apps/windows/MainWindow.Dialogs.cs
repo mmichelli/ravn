@@ -69,9 +69,9 @@ public sealed partial class MainWindow
         else if (likely < 0) likely = choices.Count - 1;
         var language = new ComboBox { Header = T("Language"), HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = choices.Select(c => c.Name).ToList(),
             SelectedIndex = likely };
-        var people = new ComboBox { Header = T("People speaking"), HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new List<string> { T("Find out"), "1", "2", "3", "4", "5", "6" }, SelectedIndex = 0 };
+        var people = new ComboBox { Header = T("Speakers"), HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new List<string> { T("Find out"), "1", "2", "3", "4", "5", "6" }, SelectedIndex = 0 };
         var name = new TextBlock { Text = ask["name"]!.GetValue<string>(), TextWrapping = TextWrapping.Wrap, MaxWidth = 440, HorizontalAlignment = HorizontalAlignment.Left };
-        var dialog = new ContentDialog { Title = T("What is spoken here?"), Content = many ? Page(16, name, language, people) : Page(16, name, language), PrimaryButtonText = T(button), CloseButtonText = T("Cancel"), DefaultButton = ContentDialogButton.Primary };
+        var dialog = new ContentDialog { Title = T("New transcript"), Content = many ? Page(16, name, language, people) : Page(16, name, language), PrimaryButtonText = T(button), CloseButtonText = T("Cancel"), DefaultButton = ContentDialogButton.Primary };
         if (await Ask(dialog) != ContentDialogResult.Primary) return null;
         var codes = new JsonArray();
         foreach (var code in choices[language.SelectedIndex].Codes) codes.Add(code);
@@ -81,7 +81,7 @@ public sealed partial class MainWindow
     }
     private async Task AskRecording(string path, JsonNode ask)
     {
-        if (await AskSpoken(ask, "Write it down", many: true) is not { } with) return;
+        if (await AskSpoken(ask, "Transcribe", many: true) is not { } with) return;
         with["path"] = path;
         Ask("begin", with, said => { if (said["opened"] is { } opened) _ = Opened(opened); });
     }
@@ -120,7 +120,7 @@ public sealed partial class MainWindow
     private async Task Import() { if (await PickFile(Imports) is { } path) Open(path); }
     private async Task ChooseSound() { if (await PickFile(Media) is { } path) Ask("recording", new JsonObject { ["path"] = path }); }
 
-    private Task Export() => !IsOpen ? Task.CompletedTask : Pick("Where is the text going?", (hello?["exports"]?.AsArray() ?? new JsonArray()).Select(e =>
+    private Task Export() => !IsOpen ? Task.CompletedTask : Pick("Export", (hello?["exports"]?.AsArray() ?? new JsonArray()).Select(e =>
     {
         var (to, name, end) = (e!["to"]!.GetValue<string>(), e["name"]!.GetValue<string>(), e["extension"]!.GetValue<string>());
         return (name, e["about"]!.GetValue<string>(), "." + end, (Action)(() => _ = ExportTo(to, name, end)));
@@ -134,7 +134,7 @@ public sealed partial class MainWindow
         if ((await picker.PickSaveFileAsync())?.Path is not { } path) return;
         At("export", () => new JsonObject { ["to"] = to, ["path"] = path }, said =>
         {
-            if (said["ok"]!.GetValue<bool>()) Toast(T("Saved {name}", ("name", Path.GetFileName(path))), T("Show it"), () => Explorer($"/select,\"{path}\""));
+            if (said["ok"]!.GetValue<bool>()) Toast(T("Saved {name}", ("name", Path.GetFileName(path))), T("Show"), () => Explorer($"/select,\"{path}\""));
         });
     }
 
@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         _ = Pick("Earlier versions", all.Select(v =>
         {
             var (when, path) = (DateTimeOffset.FromUnixTimeSeconds(v!["when"]!.GetValue<long>()).LocalDateTime, v["path"]!.GetValue<string>());
-            return (when.ToString("g"), T("Opens as a file of its own"), "", (Action)(() => Ask("restore", new JsonObject { ["path"] = path }, made => { if (made["path"]?.GetValue<string>() is { } copy) App.Another(copy); })));
+            return (when.ToString("g"), T("Opens as a copy"), "", (Action)(() => Ask("restore", new JsonObject { ["path"] = path }, made => { if (made["path"]?.GetValue<string>() is { } copy) App.Another(copy); })));
         }).ToList());
     });
 
@@ -168,17 +168,17 @@ public sealed partial class MainWindow
 
     private async Task Settings()
     {
-        var back = new NumberBox { Header = T("Step back when stopped"), Description = T("In seconds. It starts again a little before where you stopped."), Minimum = 0, Maximum = 10, SmallChange = 0.5, Value = stepBack, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var back = new NumberBox { Header = T("Rewind on pause"), Description = T("In seconds. It starts again a little before where you stopped."), Minimum = 0, Maximum = 10, SmallChange = 0.5, Value = stepBack, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
         // An empty field is not a number.
         back.ValueChanged += (_, e) => { if (double.IsNaN(e.NewValue)) { back.Value = stepBack; return; } stepBack = e.NewValue; Ask("settings", new JsonObject { ["step_back"] = stepBack }); };
-        var own = new ToggleSwitch { Header = T("The computer's colours"), IsOn = !Theme.Own };
+        var own = new ToggleSwitch { Header = T("Use system colours"), IsOn = !Theme.Own };
         own.Toggled += (_, _) => Ask("settings", new JsonObject { ["computer_colours"] = own.IsOn });
         var voices = new StackPanel { Spacing = 8 };
         void ShowVoices(JsonNode said)
         {
             var names = said["voices"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
             voices.Children.Clear();
-            voices.Children.Add(new TextBlock { Text = T("Voices Ravn knows") });
+            voices.Children.Add(new TextBlock { Text = T("Saved voices") });
             var about = Quiet(T(names.Count == 0 ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer."), 14);
             (about.TextWrapping, about.MaxWidth, about.HorizontalAlignment) = (TextWrapping.Wrap, 440, HorizontalAlignment.Left);
             voices.Children.Add(about);
@@ -204,10 +204,10 @@ public sealed partial class MainWindow
     private async Task Keys()
     {
         var rows = new[] { ("Play and stop", "Tab"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
-            ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"), ("Checked to here", "Ctrl+Enter"),
-            ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E"), ("From the text to what plays it", "F6") }
+            ("Previous or next turn", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("Next doubtful word", "F8"), ("Checked to here", "Ctrl+Enter"),
+            ("First unchecked turn", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E"), ("From the text to what plays it", "F6") }
             .Select(k => (UIElement)Beside(new Grid { ColumnSpacing = 24 }, 0, new TextBlock { Text = T(k.Item1), TextWrapping = TextWrapping.Wrap }, Quiet(T(k.Item2), 14)));
-        await Ask(new ContentDialog { Title = T("Keys"), Content = Page(12, rows.ToArray()), CloseButtonText = T("Close") });
+        await Ask(new ContentDialog { Title = T("Keyboard shortcuts"), Content = Page(12, rows.ToArray()), CloseButtonText = T("Close") });
     }
 
     private async Task About()

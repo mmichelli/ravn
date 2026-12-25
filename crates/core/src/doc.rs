@@ -54,6 +54,9 @@ pub struct Turn {
     /// Letters the user has styled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub looks: Vec<Look>,
+    /// Where its subtitles stand on the picture, as the numbers lie on a keypad: 7 is above to the left.  0 is the usual place, below in the middle.
+    #[serde(default, skip_serializing_if = "usual")]
+    pub spot: u8,
     /// The engine's voice it was heard in, until the user says who it is.
     #[serde(skip)]
     pub(crate) voice: Option<usize>,
@@ -146,6 +149,13 @@ fn split(text: &str) -> Vec<(usize, usize)> {
 }
 
 impl Turn {
+    /// The letters of the word a place is in or beside, without the signs around it.
+    pub fn word_around(&self, at: usize) -> (usize, usize) {
+        let all: Vec<char> = self.text.chars().collect();
+        let of = |c: &char| c.is_alphanumeric() || matches!(c, '\'' | '’' | '-');
+        let a = all[..at].iter().rposition(|c| !of(c)).map_or(0, |i| i + 1);
+        (a, all[at..].iter().position(|c| !of(c)).map_or(all.len(), |i| at + i))
+    }
     pub fn len(&self) -> usize { chars(&self.text) }
     pub fn is_empty(&self) -> bool { self.text.is_empty() }
     pub fn starts(&self) -> f64 { self.words.first().map_or(self.start, |w| w.start) }
@@ -239,7 +249,7 @@ impl Turn {
         let len = self.len();
         crate::look::tidy(&mut self.looks, len);
         let mid = words.first().map(|w| w.start).or(self.words.last().map(|w| w.end)).unwrap_or(ends);
-        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone(), looks, voice: self.voice };
+        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone(), looks, spot: self.spot, voice: self.voice };
         (self.start, self.end) = (starts, mid);
         new
     }
@@ -442,13 +452,22 @@ impl Doc {
         self.step(first, last - first + 1, cursor, |_, all| for t in all { if t.speaker != speaker { (t.speaker, t.voice) = (speaker, None) } })
     }
 
-    /// Style the letters from one place to another, or the whole turn when they are the same.  When all of it looks so already,
+    /// Have the subtitles of these turns stand here on the picture ([`Turn::spot`]).
+    pub fn put(&mut self, turns: std::ops::RangeInclusive<usize>, spot: u8, cursor: usize) -> Change {
+        let (first, last) = (*turns.start(), (*turns.end()).min(self.turns.len().saturating_sub(1)));
+        if first > last || self.turns.is_empty() || spot > 9 { return Change { at: cursor, cursor, ..Change::default() } }
+        let spot = if spot == 2 { 0 } else { spot };
+        self.step(first, last - first + 1, cursor, |_, all| for t in all { t.spot = spot })
+    }
+
+    /// Style the letters from one place to another, or the word there when they are the same.  When all of it looks so already,
     /// that is taken away.  No style: all are taken away.
     pub fn style(&mut self, from: usize, to: usize, style: Option<Style>, cursor: usize) -> Change {
         if self.turns.is_empty() { return Change { at: cursor, cursor, ..Change::default() } }
         let ((first, a), (last, z)) = (self.place(from.min(to)), self.place(from.max(to)));
-        let whole = from == to;
-        let part = |i: usize, t: &Turn| (if whole || i > 0 { 0 } else { a }, if whole || first + i < last { t.len() } else { z });
+        let (a, z) = if from == to { self.turns[first].word_around(a) } else { (a, z) };
+        if first == last && a == z { return Change { at: cursor, cursor, ..Change::default() } }
+        let part = |i: usize, t: &Turn| (if i > 0 { 0 } else { a }, if first + i < last { t.len() } else { z });
         let off = style.is_some_and(|s| self.turns[first..=last].iter().enumerate().all(|(i, t)| { let (a, z) = part(i, t); a >= z || crate::look::has(&t.looks, a, z, s) }));
         self.step(first, last - first + 1, cursor, |_, turns| for (i, t) in turns.iter_mut().enumerate() {
             let (a, z) = part(i, t);
@@ -592,10 +611,12 @@ impl Doc {
 
 fn joined(turns: &[Turn]) -> String { turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n") }
 
+fn usual(spot: &u8) -> bool { *spot == 0 }
+
 /// The turns that look otherwise than they did.
 fn relooked(first: usize, old: &[Turn], new: &[Turn]) -> Option<(usize, usize)> {
     if old.len() != new.len() { return (!new.is_empty()).then(|| (first, first + new.len() - 1)) }
-    let other = |i: &usize| old[*i].looks != new[*i].looks || old[*i].text != new[*i].text;
+    let other = |i: &usize| old[*i].looks != new[*i].looks || old[*i].spot != new[*i].spot || old[*i].text != new[*i].text;
     Some((first + (0..new.len()).find(other)?, first + (0..new.len()).rev().find(other)?))
 }
 
@@ -875,7 +896,22 @@ mod tests {
     }
 
     #[test]
-    fn the_same_style_again_takes_it_away_and_a_turn_is_styled_whole() {
+    fn a_place_on_the_picture_follows_its_turn() {
+        let mut d = Doc::new(vec![], ["En", "to", "tre"].map(|t| Turn::heard(None, "", &[(t.into(), 0.0, 1.0, 1.0)])).to_vec());
+        let spots = |d: &Doc| d.turns.iter().map(|t| t.spot).collect::<Vec<_>>();
+        assert_eq!(d.put(1..=2, 8, 3).looks, Some((1, 2)));
+        d.edit(4, 0, "\n");
+        assert_eq!(spots(&d), [0, 8, 8, 8]);
+        d.put(0..=0, 2, 0);
+        assert!(!serde_json::to_string(&d.turns[0]).unwrap().contains("spot"));
+        d.undo();
+        d.undo();
+        assert_eq!(spots(&d), [0, 0, 0]);
+        assert_eq!(Doc::default().put(0..=0, 8, 0).looks, None);
+    }
+
+    #[test]
+    fn the_same_style_again_takes_it_away_and_nothing_selected_is_the_word_there() {
         let mut d = Doc::new(vec![], ["En to", "tre", "fire"].map(|t| Turn::heard(None, "", &[(t.split(' ').next().unwrap().into(), 0.0, 1.0, 1.0)])).to_vec());
         let looks = |d: &Doc| d.turns.iter().map(|t| t.looks.iter().map(|l| (l.at, l.len, l.style.id())).collect::<Vec<_>>()).collect::<Vec<_>>();
         let c = d.style(4, 4, Some(Style::Yellow), 4);
@@ -888,6 +924,13 @@ mod tests {
         assert_eq!(d.undo().unwrap().looks, Some((0, 1)));
         d.style(0, 11, None, 0);
         assert_eq!(looks(&d), [vec![], vec![], vec![]] as [Vec<(usize, usize, &str)>; 3]);
+        // Between two signs there is no word.
+        let mut d = Doc::new(vec![], vec![Turn::heard(None, "", &[("Hei, ".into(), 0.0, 1.0, 1.0), ("Ola-Per! !".into(), 1.0, 2.0, 1.0)])]);
+        d.style(3, 3, Some(Style::Bold), 3);
+        d.style(8, 8, Some(Style::Italic), 8);
+        let had = looks(&d);
+        let last = d.turns[0].len() - 1;
+        assert_eq!((had[0].iter().map(|l| l.1).collect::<Vec<_>>(), d.style(last, last, Some(Style::Bold), 0).looks), (vec![3, 7], None), "{had:?} {}", d.text());
         assert_eq!(Doc::default().style(0, 5, None, 0).looks, None);
     }
 

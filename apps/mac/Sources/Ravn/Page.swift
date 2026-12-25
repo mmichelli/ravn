@@ -320,7 +320,7 @@ final class Page: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         paper?.session?.stopFollowing()
         let menu = super.menu(for: event) ?? NSMenu()
-        let ours: [(String, Selector)] = [("Play from the cursor", #selector(Session.playHere(_:))), ("Copy as a quote", #selector(Session.quote(_:))), ("Who says this?", #selector(Session.whoHere(_:)))]
+        let ours: [(String, Selector)] = [("Play from the cursor", #selector(Session.playHere(_:))), ("Copy as a quote", #selector(Session.quote(_:))), ("Speaker", #selector(Session.whoHere(_:)))]
         for (i, (title, action)) in ours.enumerated() {
             let item = NSMenuItem(title: t(title), action: action, keyEquivalent: "")
             item.target = paper?.session

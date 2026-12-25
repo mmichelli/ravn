@@ -32,3 +32,6 @@ Down
 Left
 Right
 Up
+Sans
+Mono
+Normal

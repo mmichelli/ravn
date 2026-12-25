@@ -14,7 +14,7 @@ const LONG: f64 = 45.0;
 pub fn subtitles(bytes: &[u8]) -> Option<Doc> {
     let text = decode(bytes);
     let mut doc = Doc::default();
-    let mut open: Option<(Option<usize>, Vec<(String, f64, f64, f32)>)> = None;
+    let mut open: Option<(Option<usize>, u8, Vec<(String, f64, f64, f32)>)> = None;
     let mut lines = text.lines().map(str::trim).peekable();
     while let Some(line) = lines.next() {
         let Some((start, end)) = times(line) else { continue };
@@ -22,16 +22,17 @@ pub fn subtitles(bytes: &[u8]) -> Option<Doc> {
         // The next cue may come without the empty line before it that it should have.
         while let Some(l) = lines.next_if(|l| !l.is_empty() && times(l).is_none()) { said.push(l) }
         if lines.peek().is_some_and(|l| times(l).is_some()) && said.last().is_some_and(|l| l.chars().all(|c| c.is_ascii_digit())) { said.pop(); }
-        let (who, said) = voice(&said.join(" "));
+        let (said, an) = spot(said.join(" "), line);
+        let (who, said) = voice(&said);
         let speaker = who.map(|w| doc.speaker_named(&w));
         let words = spread(&said, start, end.max(start));
         if words.is_empty() { continue }
         match &mut open {
-            Some((s, all)) if *s == speaker && goes_on(all, start) => all.extend(words),
-            _ => { if let Some((s, all)) = open.replace((speaker, words)) { doc.turns.push(Turn::heard(s, "", &all)) } }
+            Some((s, a, all)) if *s == speaker && *a == an && goes_on(all, start) => all.extend(words),
+            _ => { if let Some((s, a, all)) = open.replace((speaker, an, words)) { doc.turns.push(Turn { spot: a, ..Turn::heard(s, "", &all) }) } }
         }
     }
-    if let Some((s, all)) = open { doc.turns.push(Turn::heard(s, "", &all)) }
+    if let Some((s, a, all)) = open { doc.turns.push(Turn { spot: a, ..Turn::heard(s, "", &all) }) }
     (!doc.turns.is_empty()).then_some(doc)
 }
 
@@ -95,6 +96,38 @@ fn time(s: &str) -> Option<f64> {
     parts.iter().try_fold(0.0, |all, p| Some(all * 60.0 + p.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0)?))
 }
 
+/// Where a subtitle stands ([`Turn::spot`]), from `{\an8}` in it or from what comes after its times; and what is said, without `{\…}`.
+fn spot(mut said: String, times: &str) -> (String, u8) {
+    let mut an = 0;
+    while let Some((at, end)) = said.find("{\\").and_then(|a| Some((a, a + said[a..].find('}')?))) {
+        let n = said[at..end].split("\\an").nth(1).and_then(|n| n.chars().next()?.to_digit(10)).unwrap_or(0);
+        if an == 0 { an = n as u8 }
+        said.replace_range(at..=end, "");
+    }
+    if an == 0 {
+        let (mut across, mut up) = (1, 0);
+        for set in times.split_whitespace() {
+            match set.split_once(':') {
+                Some(("align", "start" | "left")) => across = 0,
+                Some(("align", "end" | "right")) => across = 2,
+                Some(("line", at)) => {
+                    let at = at.split(',').next().unwrap_or_default();
+                    // Lines counted from above, or from below when they are less than nothing; or a part of the height.
+                    up = match (at.strip_suffix('%').and_then(|p| p.parse::<f64>().ok()), at.parse::<f64>()) {
+                        (Some(part), _) if part < 33.0 => 2,
+                        (Some(part), _) if part < 67.0 => 1,
+                        (None, Ok(line)) if (0.0..5.0).contains(&line) => 2,
+                        _ => 0,
+                    };
+                }
+                _ => {}
+            }
+        }
+        an = up * 3 + across + 1;
+    }
+    (said, if an == 2 { 0 } else { an })
+}
+
 /// Who speaks, when it says so (`<v Kari>`, or "KARI:" as subtitlers write it), and the text without its tags.
 fn voice(said: &str) -> (Option<String>, String) {
     let (mut plain, mut who, mut rest) = (String::new(), None, said);
@@ -151,6 +184,19 @@ mod tests {
         assert_eq!(back.text(), d.text());
         assert_eq!(back.speakers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Kari & co", "Ola"]);
         assert_eq!(back.turns[1].starts(), 61.0);
+    }
+
+    #[test]
+    fn places_on_the_picture_go_out_and_come_back() {
+        let mut d = Doc::default();
+        for an in 0..=9 { d.turns.push(Turn { spot: if an == 2 { 0 } else { an }, ..Turn::heard(None, "", &[("Ja.".into(), an as f64 * 20.0 + 1.0, an as f64 * 20.0 + 3.0, 1.0)]) }) }
+        for to in [To::Srt, To::Vtt] {
+            let file = write(&d, to, "", true, Default::default());
+            let back = subtitles(&file).unwrap();
+            assert_eq!(back.turns.iter().map(|t| (t.spot, t.text.as_str())).collect::<Vec<_>>(), d.turns.iter().map(|t| (t.spot, "Ja.")).collect::<Vec<_>>(), "{}", String::from_utf8_lossy(&file));
+        }
+        let both = subtitles("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}Oppe\n\n2\n00:00:02,000 --> 00:00:03,000\nog nede {ja}\n".as_bytes()).unwrap();
+        assert_eq!(both.turns.iter().map(|t| (t.spot, t.text.as_str())).collect::<Vec<_>>(), [(8, "Oppe"), (0, "og nede {ja}")]);
     }
 
     #[test]

@@ -40,7 +40,7 @@ fn load() -> Option<String> {
 /// Read them now, and again whenever the file is saved.
 pub fn follow(app: &adw::Application) {
     let tell = |app: &adw::Application, wrong: Option<String>| if let Some(first) = wrong {
-        if let Some(w) = app.active_window() { let _ = w.activate_action("win.tell", Some(&fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", &first)]).to_variant())); }
+        if let Some(w) = app.active_window() { let _ = w.activate_action("win.tell", Some(&first.to_variant())); }
     };
     let (wrong, a) = (load(), app.downgrade());
     if wrong.is_some() { let a = a.clone(); glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || if let Some(a) = a.upgrade() { tell(&a, wrong) }); }
@@ -100,7 +100,7 @@ pub fn edit(w: &Win) {
 
 /// Everything that can be done now, found by typing.
 pub fn palette(w: &Rc<Win>) {
-    let entry = gtk::SearchEntry::builder().placeholder_text(t("What do you want to do?")).hexpand(true).search_delay(0).margin_top(12).margin_start(12).margin_end(12).build();
+    let entry = gtk::SearchEntry::builder().placeholder_text(t("Search commands")).hexpand(true).search_delay(0).margin_top(12).margin_start(12).margin_end(12).build();
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).build();
     let scroll = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).margin_bottom(8).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -113,10 +113,10 @@ pub fn palette(w: &Rc<Win>) {
         move |typed: &str| {
             let now = keys::find(typed, &|a| {
                 if !win.lookup_action(a.id).is_some_and(|x| x.is_enabled()) { return None }
-                match keys::speaker(a.id) { Some(n) => names.get(n).map(|name| fill("Give this to {name}", &[("name", name)])), None => Some(t(a.title)) }
+                match keys::speaker(a.id) { Some(n) => names.get(n).map(|name| fill("Change speaker to {name}", &[("name", name)])), None => Some(t(a.title)) }
             });
             list.remove_all();
-            list.set_placeholder(Some(&gtk::Label::builder().label(t("Nothing by that name. Try another word.")).css_classes(["quiet"]).margin_top(24).build()));
+            list.set_placeholder(Some(&gtk::Label::builder().label(t("No matches")).css_classes(["quiet"]).margin_top(24).build()));
             for (a, name) in &now {
                 let row = gtk::Box::builder().spacing(12).margin_top(9).margin_bottom(9).margin_start(8).margin_end(8).build();
                 row.append(&gtk::Label::builder().label(name).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build());
@@ -161,7 +161,7 @@ fn scroll_to_top(list: &gtk::ListBox) { if let Some(s) = list.ancestor(gtk::Scro
 
 /// All the keys there are, and the ones that cannot be changed.
 pub fn list(w: &Win) {
-    let d = adw::Dialog::builder().title(t("Keys")).content_width(460).build();
+    let d = adw::Dialog::builder().title(t("Keyboard shortcuts")).content_width(460).build();
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
     let add = |what: &str, key: &str| {
         let row = adw::ActionRow::builder().title(glib::markup_escape_text(what)).build();
@@ -170,9 +170,9 @@ pub fn list(w: &Win) {
     };
     // Tab is the text's own key for it.
     add(&t("Play and stop"), &[t("Tab"), key_of("play")].iter().filter(|k| !k.is_empty()).cloned().collect::<Vec<_>>().join(", "));
-    for (what, key) in [("Go to a sentence", "Click"), ("Play from a word", "Ctrl+click"), ("The turn before, or after", "Ctrl+↑ ↓"), ("Split a turn, or join two", "Enter, Backspace")] { add(&t(what), &t(key)) }
+    for (what, key) in [("Go to a sentence", "Click"), ("Play from a word", "Ctrl+click"), ("Previous or next turn", "Ctrl+↑ ↓"), ("Split a turn, or join two", "Enter, Backspace")] { add(&t(what), &t(key)) }
     for a in keys::ACTIONS.iter().filter(|a| a.id != "play") { let key = key_of(a.id); if !key.is_empty() { add(&t(a.title), &key) } }
-    let change = gtk::Button::builder().label(t("Change the keys")).css_classes(["pill"]).halign(gtk::Align::Center).build();
+    let change = gtk::Button::builder().label(t("Edit shortcuts")).css_classes(["pill"]).halign(gtk::Align::Center).build();
     let (f, shut) = (w.with(|w, ()| edit(w)), d.clone());
     change.connect_clicked(move |_| { shut.close(); f(()) });
     let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();

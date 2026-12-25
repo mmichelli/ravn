@@ -25,6 +25,11 @@ Norwegian for raven.
 - **Typing never waits**, in a transcript of ten minutes or ten hours.
 - **A name that is wrong in three ways** is put right in one go.
 - **Enter, then Ctrl+2** splits a turn and gives the rest to the second speaker.
+- **Click a sentence** and the recording, or the film beside the text, goes there. Times that are off can be moved, or tied
+  to what you hear.
+- **Ctrl+Shift+P** finds everything Ravn can do, by typing. The keys can be changed.
+- **Subtitles on the picture**, as the file will have them. Drag one to where it should be.
+- **Bold, italic, underline and three colours** for what stands out, and they come along to Word.
 - **It knows how far you have checked**, and takes you back there tomorrow.
 - **A transcript made elsewhere** (Word, text, Markdown, subtitles, Whisper's JSON) can be brought in, and
   Ravn finds the time of each word in the recording without changing a letter.

@@ -79,14 +79,13 @@ pub(crate) fn write(doc: &Doc, to: To, title: &str, timed: bool, dress: Dress) -
     let turns = || doc.turns.iter().filter(|t| !t.text.trim().is_empty());
     let head = |t: &Turn| [name(doc, t), &if timed { format!("[{}]", clock(t.starts())) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     let named = |t: &Turn| match name(doc, t) { "" => t.text.clone(), n => format!("{n}: {}", t.text) };
-    let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let voice = |who: &str| if who.is_empty() { String::new() } else { format!("<v {}>", safe(who)) };
     match to {
         To::Text => turns().map(|t| format!("{}\n{}\n\n", head(t), t.text)).collect::<String>().into_bytes(),
         To::NvivoMac => turns().map(|t| format!("{}\n", named(t))).collect::<String>().into_bytes(),
         To::Markdown => format!("# {title}\n\n{}", turns().map(|t| format!("**{}**  \n{}\n\n", head(t), marked(&runs(t), &MARKDOWN, str::to_string))).collect::<String>()).into_bytes(),
-        To::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.marked(str::to_string))).collect::<String>().into_bytes(),
-        To::Vtt => format!("WEBVTT\n\n{}", cues(doc).iter().map(|c| format!("{} --> {}\n{}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), voice(&c.who), c.marked(safe))).collect::<String>()).into_bytes(),
+        To::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.an(), c.marked(str::to_string))).collect::<String>().into_bytes(),
+        To::Vtt => format!("WEBVTT\n\n{}", cues(doc).iter().map(|c| format!("{} --> {}{}\n{}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), c.vtt(), voice(&c.who), c.marked(safe))).collect::<String>()).into_bytes(),
         To::Atlas => format!("WEBVTT\n\n{}", turns().map(|t| format!("{} --> {}\n{}{}\n\n", stamp(t.starts(), '.'), stamp(t.ends().max(t.starts() + 0.001), '.'), voice(name(doc, t)), marked(&runs(t), &TAGS, safe))).collect::<String>()).into_bytes(),
         To::Word => docx(title, &turns().map(|t| para("Speaker", &head(t)) + &styled(&runs(t))).collect::<String>(), dress),
         To::Maxqda => docx("", &turns().map(|t| styled(&[vec![(match name(doc, t) { "" => String::new(), n => format!("{n}: ") }, 0)], runs(t), vec![(format!(" #{}#", stamp(t.ends(), '-').trim_end_matches(char::is_numeric).to_string() + &((t.ends() * 10.0) as u64 % 10).to_string()), 0)]].concat())).collect::<String>(), Dress::default()),
@@ -121,10 +120,20 @@ fn stamp(seconds: f64, point: char) -> String {
 
 /// One subtitle.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Cue { pub start: f64, pub end: f64, pub lines: Vec<String>, pub who: String,
+pub struct Cue { pub start: f64, pub end: f64, pub lines: Vec<String>, pub who: String, pub spot: u8,
     /// The same lines with their looks; none when nothing in them is styled.
     runs: Vec<Vec<Run>> }
 impl Cue {
+    /// As Pango and the other apps' text views read it: `<b>`, `<i>` and `<u>`, and the rest made safe.
+    pub fn markup(&self) -> String { self.marked(safe) }
+    /// Its place as a VTT file says it; nothing for the usual one.
+    fn vtt(&self) -> String {
+        if self.spot == 0 { return String::new() }
+        let (across, up) = ((self.spot - 1) % 3, (self.spot - 1) / 3);
+        ["", " line:45%", " line:5%"][up as usize].to_string() + [" position:5% align:start", "", " position:95% align:end"][across as usize]
+    }
+    /// The same for an SRT file.
+    fn an(&self) -> String { if self.spot == 0 { String::new() } else { format!("{{\\an{}}}", self.spot) } }
     fn marked(&self, safe: impl Fn(&str) -> String) -> String {
         if self.runs.is_empty() { return safe(&self.lines.join("\n")) }
         self.runs.iter().map(|r| marked(r, &TAGS, &safe)).collect::<Vec<_>>().join("\n")
@@ -138,6 +147,8 @@ const SHORTEST: f64 = 1.0;
 /// A silence this long ends a subtitle.
 const PAUSE: f64 = 1.0;
 
+fn safe(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") }
+
 /// `words` over at most two lines, as even as they can be; None when they do not fit.
 fn lines(words: &[&str]) -> Option<Vec<String>> {
     let whole = words.join(" ");
@@ -150,52 +161,64 @@ fn lines(words: &[&str]) -> Option<Vec<String>> {
 }
 
 pub fn cues(doc: &Doc) -> Vec<Cue> {
-    let mut out: Vec<Cue> = Vec::new();
-    for turn in &doc.turns {
-        let who = name(doc, turn).to_string();
-        // What was said before the recording begins cannot be shown in it.
-        let look = if turn.looks.is_empty() { Vec::new() } else { bits(turn) };
-        let places: Vec<usize> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| w.at).collect();
-        let words: Vec<(&str, f64, f64)> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| (turn.word(w), w.start, w.end)).collect();
-        let mut i = 0;
-        while i < words.len() {
-            // As many words as fit, then back to the best place to break among them.
-            let mut n = 1;
-            while i + n < words.len() {
-                let text: Vec<&str> = words[i..=i + n].iter().map(|w| w.0).collect();
-                let (last, next) = (words[i + n - 1], words[i + n]);
-                if lines(&text).is_none() || next.2 - words[i].1 > LONGEST || next.1 - last.2 > PAUSE { break }
-                n += 1;
-            }
-            if i + n < words.len() && words[i + n].1 - words[i + n - 1].2 <= PAUSE {
-                let ends = |w: &str, marks: &[char]| w.trim_end_matches(['"', '”', '»', ')']).ends_with(marks);
-                let after = |marks: &[char], least: usize| (least.max(1)..=n).rev().find(|&k| ends(words[i + k - 1].0, marks));
-                n = after(&['.', '?', '!', '…'], n / 3).or_else(|| after(&[',', ';', ':'], n / 2)).unwrap_or(n);
-            }
-            let part = &words[i..i + n];
-            let text: Vec<&str> = part.iter().map(|w| w.0).collect();
-            let lines = lines(&text).unwrap_or_else(|| vec![text.join(" ")]);
-            let mut nth = i;
-            let runs = if look.is_empty() { Vec::new() } else { lines.iter().map(|l| {
-                let mut all = Vec::new();
-                for (k, w) in l.split(' ').enumerate() {
-                    let at = places[nth];
-                    // A space between two words looks as both of them do.
-                    if k > 0 { add(&mut all, ' ', look[at] & look[at - 1]) }
-                    for (j, c) in w.chars().enumerate() { add(&mut all, c, look[at + j]) }
-                    nth += 1;
-                }
-                all
-            }).collect() };
-            out.push(Cue { start: part[0].1, end: part[n - 1].2, lines, who: who.clone(), runs });
-            i += n;
-        }
-    }
+    let mut out: Vec<Cue> = doc.turns.iter().flat_map(|t| of(doc, t)).collect();
     // Time enough to read, without running into the next one.
     for i in 0..out.len() {
         let next = out.get(i + 1).map_or(f64::MAX, |c| c.start);
         let c = &mut out[i];
         c.end = c.end.max(c.start + SHORTEST).min(next.max(c.start + 0.001));
+    }
+    out
+}
+
+/// The subtitle on the picture at a time.
+pub fn cue_at(doc: &Doc, time: f64) -> Option<Cue> {
+    let mut now = of(doc, &doc.turns[doc.word_at_time(time)?.0]);
+    let i = now.iter().rposition(|c| c.start <= time)?;
+    let c = now.swap_remove(i);
+    (time < c.end.max(c.start + SHORTEST)).then_some(c)
+}
+
+/// The subtitles of one turn.
+fn of(doc: &Doc, turn: &Turn) -> Vec<Cue> {
+    let mut out = Vec::new();
+    let who = name(doc, turn).to_string();
+    // What was said before the recording begins cannot be shown in it.
+    let look = if turn.looks.is_empty() { Vec::new() } else { bits(turn) };
+    let places: Vec<usize> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| w.at).collect();
+    let words: Vec<(&str, f64, f64)> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| (turn.word(w), w.start, w.end)).collect();
+    let mut i = 0;
+    while i < words.len() {
+        // As many words as fit, then back to the best place to break among them.
+        let mut n = 1;
+        while i + n < words.len() {
+            let text: Vec<&str> = words[i..=i + n].iter().map(|w| w.0).collect();
+            let (last, next) = (words[i + n - 1], words[i + n]);
+            if lines(&text).is_none() || next.2 - words[i].1 > LONGEST || next.1 - last.2 > PAUSE { break }
+            n += 1;
+        }
+        if i + n < words.len() && words[i + n].1 - words[i + n - 1].2 <= PAUSE {
+            let ends = |w: &str, marks: &[char]| w.trim_end_matches(['"', '”', '»', ')']).ends_with(marks);
+            let after = |marks: &[char], least: usize| (least.max(1)..=n).rev().find(|&k| ends(words[i + k - 1].0, marks));
+            n = after(&['.', '?', '!', '…'], n / 3).or_else(|| after(&[',', ';', ':'], n / 2)).unwrap_or(n);
+        }
+        let part = &words[i..i + n];
+        let text: Vec<&str> = part.iter().map(|w| w.0).collect();
+        let lines = lines(&text).unwrap_or_else(|| vec![text.join(" ")]);
+        let mut nth = i;
+        let runs = if look.is_empty() { Vec::new() } else { lines.iter().map(|l| {
+            let mut all = Vec::new();
+            for (k, w) in l.split(' ').enumerate() {
+                let at = places[nth];
+                // A space between two words looks as both of them do.
+                if k > 0 { add(&mut all, ' ', look[at] & look[at - 1]) }
+                for (j, c) in w.chars().enumerate() { add(&mut all, c, look[at + j]) }
+                nth += 1;
+            }
+            all
+        }).collect() };
+        out.push(Cue { start: part[0].1, end: part[n - 1].2, lines, who: who.clone(), spot: turn.spot, runs });
+        i += n;
     }
     out
 }
@@ -281,6 +304,13 @@ mod tests {
         }
         assert!(c.windows(2).all(|p| p[0].end <= p[1].start), "{c:?}");
         assert!(c[0].lines.last().unwrap().ends_with("subtitle."), "{c:?}");
+    }
+
+    #[test]
+    fn a_subtitle_on_the_picture_is_the_one_in_the_file() {
+        let d = doc("This is the first sentence, and it is rather long for a subtitle. Here is the next one. And then it goes on for quite some time", 0.3);
+        for c in cues(&d) { for time in [c.start, (c.start + c.end) / 2.0] { assert_eq!(cue_at(&d, time).map(|x| x.lines), Some(c.lines.clone())) } }
+        assert_eq!((cue_at(&d, -1.0), cue_at(&d, 1000.0)), (None, None));
     }
 
     #[test]

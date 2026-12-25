@@ -31,48 +31,53 @@ pub const ACTIONS: &[Action] = &[
     // Tab plays too, in the text: that key is the text's own and cannot be changed.
     text("play", "Play and stop", &["mod+space"]),
     text("play-here", "Play from the cursor", &["mod+j"]),
-    text("back", "Five seconds back", &["alt+left"]),
-    text("on", "Five seconds on", &["alt+right"]),
+    text("back", "Back 5 seconds", &["alt+left"]),
+    text("on", "Forward 5 seconds", &["alt+right"]),
     text("slower", "Slower", &["alt+-"]),
     text("faster", "Faster", &["alt++", "alt+="]),
     text("undo", "Undo", &["mod+z"]),
     text("redo", "Redo", &["mod+shift+z", "mod+y"]),
     text("find", "Find", &["mod+f"]),
     text("replace", "Find and replace", &["mod+h"]),
-    text("doubt", "The next doubtful word", &["f8"]),
-    text("doubt-back", "The doubtful word before", &["shift+f8"]),
+    text("doubt", "Next doubtful word", &["f8"]),
+    text("doubt-back", "Previous doubtful word", &["shift+f8"]),
     text("checked", "Checked to here", &["mod+enter"]),
-    text("unchecked", "Not checked from here on", &["mod+shift+enter"]),
-    text("go-on", "The first turn that is not checked", &["f7"]),
+    text("unchecked", "Uncheck from here", &["mod+shift+enter"]),
+    text("go-on", "First unchecked turn", &["f7"]),
     text("quote", "Copy as a quote", &["mod+shift+c"]),
     text("bold", "Bold", &["mod+b"]),
     text("italic", "Italic", &["mod+i"]),
     text("underline", "Underline", &["mod+u"]),
-    text("mark-yellow", "Mark in yellow", &["mod+shift+h"]),
-    text("mark-green", "Mark in green", &[]),
-    text("mark-blue", "Mark in blue", &[]),
-    text("plain", "Take the styling away", &["mod+\\"]),
-    text("style", "Style the text", &[]),
+    text("mark-yellow", "Highlight yellow", &["mod+shift+h"]),
+    text("mark-green", "Highlight green", &[]),
+    text("mark-blue", "Highlight blue", &[]),
+    text("plain", "Clear formatting", &["mod+\\"]),
+    text("style", "Text style", &[]),
     text("larger", "Larger text", &["mod++", "mod+="]),
     text("smaller", "Smaller text", &["mod+-"]),
-    text("usual-size", "Text in its usual size", &["mod+0"]),
+    text("usual-size", "Reset text size", &["mod+0"]),
     text("timing", "Timing", &["mod+t"]),
     text("fit", "Find the time of each word", &[]),
-    text("another", "Use another recording…", &[]),
+    text("another", "Change recording…", &[]),
     text("video", "Show or hide the video", &["f9"]),
+    text("subtitles", "Show or hide subtitles", &["shift+f9"]),
+    text("subtitle-up", "Move subtitle up", &["alt+shift+up"]),
+    text("subtitle-down", "Move subtitle down", &["alt+shift+down"]),
+    text("subtitle-left", "Move subtitle left", &["alt+shift+left"]),
+    text("subtitle-right", "Move subtitle right", &["alt+shift+right"]),
     text("earlier", "Earlier versions", &[]),
-    text("speaker-1", "Give this to speaker 1", &["mod+1"]),
-    text("speaker-2", "Give this to speaker 2", &["mod+2"]),
-    text("speaker-3", "Give this to speaker 3", &["mod+3"]),
-    text("speaker-4", "Give this to speaker 4", &["mod+4"]),
-    text("speaker-5", "Give this to speaker 5", &["mod+5"]),
-    text("speaker-6", "Give this to speaker 6", &["mod+6"]),
-    text("speaker-7", "Give this to speaker 7", &["mod+7"]),
-    text("speaker-8", "Give this to speaker 8", &["mod+8"]),
-    text("speaker-9", "Give this to speaker 9", &["mod+9"]),
+    text("speaker-1", "Change to speaker 1", &["mod+1"]),
+    text("speaker-2", "Change to speaker 2", &["mod+2"]),
+    text("speaker-3", "Change to speaker 3", &["mod+3"]),
+    text("speaker-4", "Change to speaker 4", &["mod+4"]),
+    text("speaker-5", "Change to speaker 5", &["mod+5"]),
+    text("speaker-6", "Change to speaker 6", &["mod+6"]),
+    text("speaker-7", "Change to speaker 7", &["mod+7"]),
+    text("speaker-8", "Change to speaker 8", &["mod+8"]),
+    text("speaker-9", "Change to speaker 9", &["mod+9"]),
     app("settings", "Settings", &["mod+,"]),
-    app("keys", "Keys", &["f1", "mod+?"]),
-    app("keymap", "Change the keys", &[]),
+    app("keys", "Keyboard shortcuts", &["f1", "mod+?"]),
+    app("keymap", "Edit shortcuts", &[]),
     app("about", "About Ravn", &[]),
     app("close", "Close the window", &["mod+w"]),
 ];
@@ -81,13 +86,14 @@ pub const ACTIONS: &[Action] = &[
 pub fn speaker(id: &str) -> Option<usize> { id.strip_prefix("speaker-")?.parse::<usize>().ok()?.checked_sub(1) }
 
 /// What the keymap file holds when it is first opened.
-pub const EXAMPLE: &str = "// Your own keys for Ravn.  Later lines win; a \"-\" before a command lets go of its key.\n// The commands are listed with their keys under Keys (F1).\n[\n  // { \"key\": \"ctrl+k ctrl+t\", \"command\": \"timing\" },\n  // { \"key\": \"ctrl+m\", \"command\": \"mark-yellow\" }\n]\n";
+pub const EXAMPLE: &str = "// Your own keys for Ravn.  Later lines win; a \"-\" before a command lets go of its key.\n[\n  // { \"key\": \"ctrl+k ctrl+t\", \"command\": \"timing\" },\n  // { \"key\": \"ctrl+m\", \"command\": \"mark-yellow\" }\n]\n";
 
 /// Make the keymap file with its explanation, unless there is one.
 pub fn make_file(path: &Path) -> std::io::Result<()> {
     if path.exists() { return Ok(()) }
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)? }
-    std::fs::write(path, EXAMPLE)
+    let all: String = ACTIONS.iter().map(|a| format!("//   {:<14} {}\n", a.id, t(a.title))).collect();
+    std::fs::write(path, [EXAMPLE, "\n// The commands:\n", &all].concat())
 }
 
 /// A key with what is held down with it.  `name` is the letter or sign, or a
@@ -191,7 +197,7 @@ impl Keymap {
         if plain.trim().is_empty() { return (map, wrong) }
         let lines: Vec<Line> = match serde_json::from_str(&plain) { Ok(l) => l, Err(e) => return (map, vec![fill("The file with your shortcuts has a mistake in it, so Ravn's own are used. ({e})", &[("e", &e)])]) };
         for line in lines {
-            if let Err(why) = map.add(&line) { wrong.push(why) }
+            if let Err(why) = map.add(&line) { wrong.push(fill("A line in your file of keys was skipped ({first}). The rest is used.", &[("first", &why)])) }
         }
         (map, wrong)
     }
@@ -315,7 +321,11 @@ mod tests {
         assert_eq!((wrong.len(), m.press(&key("ctrl+m")), m.press(&key("b"))), (2, Press::Run("bold"), Press::Nothing));
         let (mut m, wrong) = Keymap::read("[{", false);
         assert_eq!((wrong.len(), m.press(&key("ctrl+t"))), (1, Press::Run("timing")));
-        assert_eq!(Keymap::read(EXAMPLE, false).1, Vec::<String>::new());
+        let dir = tempfile::tempdir().unwrap();
+        make_file(&dir.path().join(FILE)).unwrap();
+        let (made, wrong) = Keymap::load(&dir.path().join(FILE), false);
+        assert_eq!((made.shown("timing"), wrong), ("Ctrl T".into(), vec![]));
+        assert!(std::fs::read_to_string(dir.path().join(FILE)).unwrap().contains("mark-yellow"));
     }
 
     #[test]

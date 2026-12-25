@@ -38,7 +38,7 @@ struct StartView: View {
             VStack(spacing: 24) {
                 VStack(spacing: 12) {
                     Text(t("Drop a recording or a transcript")).font(Theme.heading(29)).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-                    Text(t("Ravn writes down what is said, on this computer. Then you correct it while you listen."))
+                    Text(t("Your recordings stay on this computer"))
                         .font(Theme.reading).foregroundStyle(Theme.muted).multilineTextAlignment(.center).frame(maxWidth: 400)
                     HStack(spacing: 12) {
                         Button(t("Open a recording…")) { session.choose() }.mainButton().keyboardShortcut(.defaultAction).help(t("Open a recording or a transcript (⌘O)"))
@@ -243,12 +243,12 @@ struct PlayerView: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            if !narrow { IconButton(icon: "gobackward.5", tip: "Five seconds back (⌥⌘←)", size: 34) { session.fiveBack(nil) } }
+            if !narrow { IconButton(icon: "gobackward.5", tip: "Back 5 seconds (⌥⌘←)", size: 34) { session.fiveBack(nil) } }
             Button { session.playStop(nil) } label: {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.system(size: 14)).foregroundStyle(Theme.onFill)
                     .frame(width: 34, height: 34).background(Circle().fill(Theme.accent)).contentShape(Circle())
             }.buttonStyle(.plain).help(t(playTip)).accessibilityLabel(t(playTip))
-            if !narrow { IconButton(icon: "goforward.5", tip: "Five seconds on (⌥⌘→)", size: 34) { session.fiveOn(nil) } }
+            if !narrow { IconButton(icon: "goforward.5", tip: "Forward 5 seconds (⌥⌘→)", size: 34) { session.fiveOn(nil) } }
             Text(clock(player.time)).monospacedDigit().frame(minWidth: 56)
             if there && session.hasWaves {
                 Drawn(view: session.strip).frame(height: 32).help(t("Click to go there, drag to pull, scroll to see more or less"))
@@ -266,7 +266,7 @@ struct PlayerView: View {
         HStack(spacing: 12) {
             Text(session.state?.note ?? "").foregroundStyle(Theme.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             if (session.state?.doubtful ?? 0) > 0 {
-                Button { session.nextDoubt(nil) } label: { pressed("Next doubtful word") }.help(t("Go to the next word the model was unsure of (F8)"))
+                Button { session.nextDoubt(nil) } label: { pressed("Next doubtful word") }.help(t("Next doubtful word (F8)"))
             }
             Button { session.checkedHere(nil) } label: { pressed("Checked to here") }.help(t("Mark the text above the cursor as checked (⌘Return)"))
         }.buttonStyle(.borderless)

@@ -251,7 +251,7 @@ enum Sheet: Identifiable {
     }
     private func findRecording() {
         let panel = NSOpenPanel()
-        panel.message = t("Where is the recording?")
+        panel.message = t("Choose recording")
         panel.allowedContentTypes = types(media)
         if panel.runModal() == .OK, let url = panel.url { ask("recording", ["path": url.path]) }
     }
@@ -496,7 +496,7 @@ enum Sheet: Identifiable {
     private func offerToKnow(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let state, state.recording != nil, !untimed, let person = state.people.first(where: { $0.name.lowercased() == name }), person.known == false else { return }
-        say(fill("Know the voice of {name} in later recordings?", ["name": person.name]), button: t("Know it")) { [weak self] in self?.know(person.who, true) }
+        say(fill("Remember the voice of {name}?", ["name": person.name]), button: t("Remember")) { [weak self] in self?.know(person.who, true) }
     }
     /// Learn somebody's voice from what they say here, or forget it.  The core says itself how the learning went.
     private func know(_ who: Int, _ on: Bool) {
@@ -639,7 +639,7 @@ enum Sheet: Identifiable {
                 self?.paper.calm {
                     self?.ask("export", ["to": to.to, "path": url.path]) { r in
                         guard r.ok == true else { return }
-                        self?.say(fill("Saved {name}", ["name": url.lastPathComponent]), button: t("Show it")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                        self?.say(fill("Saved {name}", ["name": url.lastPathComponent]), button: t("Show")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                     }
                 }
             }
@@ -767,7 +767,7 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
         ("undo", "arrow.uturn.backward", "Undo", "Undo (⌘Z)", #selector(Session.stepBack(_:))),
         ("redo", "arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)", #selector(Session.stepOn(_:))),
         ("find", "magnifyingglass", "Find", "Find (⌘F)", #selector(Session.find(_:))),
-        ("export", "square.and.arrow.up", "Export", "Save the text for another program (⌘E)", #selector(Session.showExport(_:))),
+        ("export", "square.and.arrow.up", "Export", "Export (⌘E)", #selector(Session.showExport(_:))),
     ]
     func makeToolbar() -> NSToolbar {
         let bar = NSToolbar(identifier: "no.michelli.Ravn.transcript")

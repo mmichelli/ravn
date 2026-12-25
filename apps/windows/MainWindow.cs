@@ -157,17 +157,17 @@ public sealed partial class MainWindow : Window
         Item("Import a transcript…", () => _ = Import(), needsText: false);
         menu.Items.Add(new MenuFlyoutSeparator());
         Item("Find and replace", () => ShowFind(true), "Ctrl+H");
-        Item("Who says this?", WhoAtCursor);
+        Item("Speaker", WhoAtCursor);
         Item("Copy as a quote", Quote, "Ctrl+Shift+C");
         Item("Find the time of each word", () => Fit());
         Item("Earlier versions", Earlier);
         menu.Items.Add(new MenuFlyoutSeparator());
         Item("Settings", () => _ = Settings(), "Ctrl+,", needsText: false);
-        Item("Keys", () => _ = Keys(), "F1", needsText: false);
+        Item("Keyboard shortcuts", () => _ = Keys(), "F1", needsText: false);
         Item("About Ravn", () => _ = About(), needsText: false);
         var more = Icon("\uE712", "Menu", () => { }, needsText: false);
         more.Flyout = menu;
-        var export = Worded("Export", () => _ = Export(), "Save the text for another program (Ctrl+E)");
+        var export = Worded("Export", () => _ = Export(), "Export (Ctrl+E)");
         forText.Add(export);
         openButton = Icon("\uE8E5", "Open a recording or a transcript (Ctrl+O)", () => _ = Choose(), needsText: false);
         undo = Icon("\uE7A7", "Undo (Ctrl+Z)", () => Change("undo"));
@@ -216,7 +216,7 @@ public sealed partial class MainWindow : Window
         var head = new TextBlock { Text = T("Drop a recording or a transcript"), FontFamily = new FontFamily("ms-appx:///SpaceGrotesk-Bold.ttf#Space Grotesk"), FontSize = 29, FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetHeadingLevel(head, AutomationHeadingLevel.Level1);
         drop.Children.Add(head);
-        drop.Children.Add(new TextBlock { Text = T("Ravn writes down what is said, on this computer. Then you correct it while you listen."), FontSize = 17, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 400, Style = Theme.Style("RavnQuiet") });
+        drop.Children.Add(new TextBlock { Text = T("Your recordings stay on this computer"), FontSize = 17, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 400, Style = Theme.Style("RavnQuiet") });
         var (choose, import) = (Worded("Open a recording…", () => _ = Choose()), Worded("Import a transcript…", () => _ = Import(), "Word, text, Markdown, subtitles or Whisper's JSON"));
         // The one main button is round.
         (choose.Style, choose.CornerRadius) = (Accent, new CornerRadius(16));
@@ -303,7 +303,7 @@ public sealed partial class MainWindow : Window
         foreach (var how in new[] { UIElement.PointerWheelChangedEvent, UIElement.PointerPressedEvent }) pane.Beside.AddHandler(how, new PointerEventHandler((_, _) => StopFollowing()), true);
 
         // What plays it.
-        doubt = Worded("Next doubtful word", () => GoDoubt(false), "Go to the next word the model was unsure of (F8)");
+        doubt = Worded("Next doubtful word", () => GoDoubt(false), "Next doubtful word (F8)");
         doubt.Visibility = Visibility.Collapsed;
         var line = Beside(new Grid { ColumnSpacing = 8, Padding = new Thickness(16, 0, 12, 8) }, 0, note, doubt, Worded("Checked to here", () => Checked(true), "Mark the text above the cursor as checked (Ctrl+Enter)"));
         play = Icon("\uE768", "Play (Tab)", Toggle);
@@ -312,7 +312,7 @@ public sealed partial class MainWindow : Window
         place.ValueChanged += (_, e) => { if (moving) return; Seek(e.NewValue); GoToSound(); };
         near.Go += to => { Seek(to); GoToSound(); };
         ToolTipService.SetToolTip(near, T("Click to go there, drag to pull, scroll to see more or less"));
-        var (back, on, slower, faster) = (Icon("\uEB9E", "Five seconds back (Alt+←)", () => Skip(-5)), Icon("\uEB9D", "Five seconds on (Alt+→)", () => Skip(5)), Icon("\uE738", "Slower (Alt+−)", () => Faster(-0.1)), Icon("\uE710", "Faster (Alt++)", () => Faster(0.1)));
+        var (back, on, slower, faster) = (Icon("\uEB9E", "Back 5 seconds (Alt+←)", () => Skip(-5)), Icon("\uEB9D", "Forward 5 seconds (Alt+→)", () => Skip(5)), Icon("\uE738", "Slower (Alt+−)", () => Faster(-0.1)), Icon("\uE710", "Faster (Alt++)", () => Faster(0.1)));
         var bar = Beside(new Grid { ColumnSpacing = 8, MinHeight = 40, Padding = new Thickness(12, 4, 12, 8) }, 4, back, play, on, time, near, length, speed, slower, faster);
         // A narrow window gives up what is on the keyboard anyway.
         edit.SizeChanged += (_, e) => { foreach (var part in new FrameworkElement[] { back, on, length, speed, slower, faster }) part.Visibility = e.NewSize.Width < 640 ? Visibility.Collapsed : Visibility.Visible; };
@@ -540,7 +540,7 @@ public sealed partial class MainWindow : Window
         var at = pane.Start(line);
         JsonObject Here() => new() { ["from"] = at, ["to"] = at };
         TextBlock Head(string text) => new() { Text = T(text), Style = Theme.Style("BodyStrongTextBlockStyle"), Margin = new Thickness(8, 4, 0, 4) };
-        list.Children.Add(Head("Who says this?"));
+        list.Children.Add(Head("Speaker"));
         for (var i = 0; i < people.Count; i++)
         {
             var (name, who) = people[i];
@@ -558,11 +558,11 @@ public sealed partial class MainWindow : Window
             list.Children.Add(field);
             return field;
         }
-        Field("Somebody else", name => At("somebody", () => { var h = Here(); h["text"] = name; return h; })).PlaceholderText = T("Somebody else");
+        Field("New speaker", name => At("somebody", () => { var h = Here(); h["text"] = name; return h; })).PlaceholderText = T("New speaker");
         if (people.FirstOrDefault(p => p.Who == now) is { Name: not null } named)
         {
-            list.Children.Add(Head("Name, everywhere"));
-            var field = Field("Name, everywhere", name => Rename(named.Who, name));
+            list.Children.Add(Head("Name"));
+            var field = Field("Name", name => Rename(named.Who, name));
             field.Text = named.Name;
             // The name is what one comes here for, as long as it is only a number.
             var known = state?["known"]?[named.Who];
@@ -571,9 +571,9 @@ public sealed partial class MainWindow : Window
             if (known is not null)
             {
                 var knows = new ToggleSwitch { IsOn = known.GetValue<bool>(), OnContent = "", OffContent = "", MinWidth = 0 };
-                AutomationProperties.SetName(knows, T("Know this voice next time"));
+                AutomationProperties.SetName(knows, T("Remember this voice"));
                 knows.Toggled += (_, _) => { flyout.Hide(); Know(named.Who, knows.IsOn); };
-                var row = Beside(new Grid { ColumnSpacing = 16, Margin = new Thickness(8, 4, 0, 0) }, 0, new TextBlock { Text = T("Know this voice next time"), VerticalAlignment = VerticalAlignment.Center }, knows);
+                var row = Beside(new Grid { ColumnSpacing = 16, Margin = new Thickness(8, 4, 0, 0) }, 0, new TextBlock { Text = T("Remember this voice"), VerticalAlignment = VerticalAlignment.Center }, knows);
                 ToolTipService.SetToolTip(row, T("Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first."));
                 list.Children.Add(row);
             }
@@ -595,7 +595,7 @@ public sealed partial class MainWindow : Window
             if (!first || People().FirstOrDefault(p => p.Name == called) is not { Name: not null } now) return;
             var timed = pane.Rows.Count > 0 && pane.Rows[0].Time.Length > 0;
             if (timed && state?["recording"] is not null && state["known"]?[now.Who]?.GetValue<bool>() == false)
-                Toast(T("Know the voice of {name} in later recordings?", ("name", called)), T("Know it"), () => Know(now.Who, true), seconds: 8);
+                Toast(T("Remember the voice of {name}?", ("name", called)), T("Remember"), () => Know(now.Who, true), seconds: 8);
         });
     }
 

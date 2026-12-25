@@ -107,10 +107,21 @@ It changes no letter. It can be undone like anything else; pressing the same but
 follows the turns and not the clock. What falls before the start of the recording keeps its place in the text, reads 0:00, and is left out of
 subtitles. Times are moved only when all is written down: until then they are the recording's own.
 
+### Subtitles on the picture
+
+The video shows the subtitle of what is being said, cut as the subtitle files will cut it, so that what is seen is what is exported. Shift+F9
+shows or hides it.
+
+- **Placement**: a subtitle is dragged to where it should be and stops at one of nine places: three across, three down. The turn it belongs to keeps
+  the place, and all of the turns selected when it is one of them. By keyboard: Alt+Shift+arrows, one step at a time.
+- Nine and not anywhere, because those are the places every subtitle file has a way of saying: `{\\an1}`–`{\\an9}` in SRT, `line`, `position` and `align` in VTT.
+  Nothing is written for the usual place, below in the middle. Both are read back when subtitles are imported, and a new place begins a new turn.
+- It is a change like any other: undone with Ctrl+Z, kept in the file, and both halves have it when a turn is split.
+
 ### Styling
 
 - **A turn, or what is selected**: bold, italic, underlined, or marked in one of three colours (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Shift+H). Without a
-  selection it is the whole turn. The same again takes it away. It is a change like any other: undone with Ctrl+Z, kept in the file, and it stays
+  selection it is the word at the cursor (three clicks select a turn). The same again takes it away. It is a change like any other: undone with Ctrl+Z, kept in the file, and it stays
   on its letters when the text around it is edited, split or joined. What replaces styled letters in one go is styled as they were.
 - **The whole transcript**: the font (plain, with serifs, or typewriter), the size (Ctrl++, Ctrl+−, Ctrl+0) and how far apart the lines are.
   Kept with the transcript, and the next new one begins like the last.

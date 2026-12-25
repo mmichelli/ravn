@@ -103,7 +103,7 @@ import SwiftUI
         return w
     }
     @objc func showKeys(_ sender: Any?) {
-        if keys == nil { keys = window("Keys", KeysView()) }
+        if keys == nil { keys = window("Keyboard shortcuts", KeysView()) }
         keys?.makeKeyAndOrderFront(nil)
     }
     @objc func showSettings(_ sender: Any?) {
@@ -174,26 +174,26 @@ import SwiftUI
         let playing = menu("Playing", [
             // Tab works in the text only: in a field it goes to the next one.
             item("Play (Tab)", #selector(Session.playStop(_:)), "p", [.command, .option]), item("Play from the cursor", #selector(Session.playHere(_:)), "j"), item("Back to the sound", #selector(Session.backToSound(_:))), line(),
-            item("Five seconds back", #selector(Session.fiveBack(_:)), left, [.command, .option]), item("Five seconds on", #selector(Session.fiveOn(_:)), right, [.command, .option]), line(),
+            item("Back 5 seconds", #selector(Session.fiveBack(_:)), left, [.command, .option]), item("Forward 5 seconds", #selector(Session.fiveOn(_:)), right, [.command, .option]), line(),
             item("Slower", #selector(Session.slower(_:)), "-", [.command, .control]), item("Faster", #selector(Session.faster(_:)), "+", [.command, .control]),
             // Where + is typed with Shift.
             item("Faster", #selector(Session.faster(_:)), "=", [.command, .control], hidden: true),
         ])
         let turns: [NSMenuItem] = [
-            item("The turn before", #selector(Session.turnBefore(_:)), up), item("The turn after", #selector(Session.turnAfter(_:)), down), line(),
-            item("Next doubtful word", #selector(Session.nextDoubt(_:)), f8, []), item("The doubtful word before", #selector(Session.doubtBefore(_:)), f8, [.shift]),
-            item("Next doubtful word", #selector(Session.nextDoubt(_:)), "d", hidden: true), item("The doubtful word before", #selector(Session.doubtBefore(_:)), "d", [.command, .shift], hidden: true), line(),
-            item("Checked to here", #selector(Session.checkedHere(_:)), "\r"), item("Not checked from here", #selector(Session.notCheckedHere(_:)), "\r", [.command, .shift]),
-            item("The first turn that is not checked", #selector(Session.firstUnchecked(_:)), f7, []), line(),
+            item("Previous turn", #selector(Session.turnBefore(_:)), up), item("Next turn", #selector(Session.turnAfter(_:)), down), line(),
+            item("Next doubtful word", #selector(Session.nextDoubt(_:)), f8, []), item("Previous doubtful word", #selector(Session.doubtBefore(_:)), f8, [.shift]),
+            item("Next doubtful word", #selector(Session.nextDoubt(_:)), "d", hidden: true), item("Previous doubtful word", #selector(Session.doubtBefore(_:)), "d", [.command, .shift], hidden: true), line(),
+            item("Checked to here", #selector(Session.checkedHere(_:)), "\r"), item("Uncheck from here", #selector(Session.notCheckedHere(_:)), "\r", [.command, .shift]),
+            item("First unchecked turn", #selector(Session.firstUnchecked(_:)), f7, []), line(),
             item("Find the time of each word", #selector(Session.findTimes(_:))), line(),
-            item("Who says this?", #selector(Session.whoHere(_:)), "k"),
+            item("Speaker", #selector(Session.whoHere(_:)), "k"),
         ]
         let transcript = menu("Transcript", turns + speakers)
         let windows = menu("Window", [
             item("Minimise", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), item("Full screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]), line(),
             item("Bring all to front", #selector(NSApplication.arrangeInFront(_:))),
         ])
-        let help = menu("Help", [item("Keys", #selector(showKeys(_:)), "?"), item("Ravn on the web", #selector(website(_:)))])
+        let help = menu("Help", [item("Keyboard shortcuts", #selector(showKeys(_:)), "?"), item("Ravn on the web", #selector(website(_:)))])
         let bar = NSMenu()
         for m in [app, file, edit, playing, transcript, windows, help] { bar.addItem(m) }
         NSApp.mainMenu = bar
