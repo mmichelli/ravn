@@ -65,6 +65,18 @@ public sealed partial class MainWindow : Window, IHanded
         return with.Length == 0 ? said : Regex.Replace(said, @"\{(\w+)\}", m => with.FirstOrDefault(w => w.Name == m.Groups[1].Value) is { Name: not null } found ? found.Value.ToString()! : m.Value);
     }
 
+    /// Where a window of this size stands, all of it on the screen: Windows counts in the screen's own dots, and puts it where part of
+    /// it may be outside.
+    private Windows.Graphics.RectInt32 OnScreen(int width, int height)
+    {
+        var dots = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
+        var room = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest).WorkArea;
+        var (wide, tall) = (Math.Min((int)(width * dots), room.Width), Math.Min((int)(height * dots), room.Height));
+        var at = AppWindow.Position;
+        return new(Math.Clamp(at.X, room.X, room.X + room.Width - wide), Math.Clamp(at.Y, room.Y, room.Y + room.Height - tall), wide, tall);
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+
     public MainWindow(string? file)
     {
         Title = "Ravn";
@@ -73,7 +85,7 @@ public sealed partial class MainWindow : Window, IHanded
         Content = root;
         SystemBackdrop = new MicaBackdrop();
         root.Style = Theme.Style("RavnGround");
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 820));
+        AppWindow.MoveAndResize(OnScreen(1100, 820));
         var icon = Path.Combine(AppContext.BaseDirectory, "ravn.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
         try { player = new Player(DispatcherQueue); } catch (Exception e) { App.Note(e); }

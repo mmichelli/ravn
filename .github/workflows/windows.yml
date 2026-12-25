@@ -80,6 +80,7 @@ jobs:
           [IO.File]::WriteAllText("C:\talk\notes.txt", "Kari: We met last year.`nOla: So we did.`nKari: It was cold.`n", $utf8); Sound "notes" 20
           $p = Open "C:\talk\notes.txt"; Shot "import"; Keys "^{END}", " Very."; Start-Sleep 3; Fine $p "import"; Shut $p
           if ((Turns "notes")[-1] -ne "It was cold. Very.") { throw "the import is not as typed: $(Turns "notes")" }
+          if ((Turns "notes")[1] -ne "So we did.") { throw "who speaks once is not a speaker: $(Turns "notes")" }
           if ((Get-Content -Raw "C:\talk\notes.txt") -match "Very") { throw "the imported file was changed" }
           foreach ($show in "find", "who", "export", "keys", "settings", "palette", "timing", "style") { $p = Open "C:\talk\talk.ravn" $show; Shot $show; Stop-Process -Id $p.Id; Start-Sleep 1 }
 
@@ -116,6 +117,9 @@ jobs:
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
           $ui = [System.Windows.Automation.AutomationElement]
           $window = $ui::RootElement.FindFirst("Children", (New-Object System.Windows.Automation.PropertyCondition $ui::ProcessIdProperty, $p.Id))
+          $room = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; $its = $window.Current.BoundingRectangle
+          "the window is at $its, the screen has $room"
+          if ($its.Left -lt $room.Left -or $its.Top -lt $room.Top -or $its.Right -gt $room.Right -or $its.Bottom -gt $room.Bottom) { throw "part of the window is outside the screen" }
           $reached = $window.FindAll("Descendants", (New-Object System.Windows.Automation.PropertyCondition $ui::IsKeyboardFocusableProperty, $true))
           $unnamed = @($reached | Where-Object { -not $_.Current.Name.Trim() -and $_.Current.ControlType -ne [System.Windows.Automation.ControlType]::Menu } | ForEach-Object { "$($_.Current.ControlType.ProgrammaticName) at $($_.Current.BoundingRectangle)" })
           "the keyboard reaches $($reached.Count)"

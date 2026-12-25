@@ -70,8 +70,8 @@ fn named(s: &str) -> Option<(&str, &str)> {
 }
 
 /// What a line has beside its text.  `bare` says whether a time without brackets is one, and
-/// `known` how often each name comes before a colon.
-fn line(s: &str, bare: bool, known: &HashMap<String, usize>) -> Line {
+/// `known` how often each name comes before a colon.  With `talk`, one that comes once is a name too.
+fn line(s: &str, bare: bool, known: &HashMap<String, usize>, talk: bool) -> Line {
     let mut l = Line::default();
     let mut rest = s.trim();
     let time = |rest: &mut &str, l: &mut Line| if let Some((a, z, open, r)) = first_time(rest) { if open || bare || r.is_empty() { (l.start, l.end, *rest) = (Some(a), z, r) } };
@@ -83,7 +83,7 @@ fn line(s: &str, bare: bool, known: &HashMap<String, usize>) -> Line {
     if let Some((t, true, before)) = last_time(rest) { l.end = Some(t); rest = before }
     if let Some((name, text)) = named(rest) {
         let loud = name.chars().filter(|c| c.is_alphabetic()).count() > 1 && !name.chars().any(char::is_lowercase);
-        if s.contains('\t') || loud || l.start.is_some() || l.end.is_some() || known.get(name).is_some_and(|n| *n > 1) || first_time(text).is_some_and(|t| t.2) {
+        if s.contains('\t') || loud || talk || l.start.is_some() || l.end.is_some() || known.get(name).is_some_and(|n| *n > 1) || first_time(text).is_some_and(|t| t.2) {
             (l.who, rest) = (Some(name.to_string()), text);
             if l.start.is_none() { time(&mut rest, &mut l) }
         }
@@ -104,13 +104,19 @@ pub fn read(text: &str, wrapped: bool) -> Option<(Doc, bool)> {
     let mut known: HashMap<String, usize> = HashMap::new();
     for l in &lines { let l = first_time(l).map_or(*l, |t| t.3); if let Some((name, _)) = named(l) { *known.entry(name.to_string()).or_default() += 1 } }
     let blank = wrapped && lines.iter().any(|l| l.is_empty());
+    // Where nearly every paragraph begins with a name, and somebody comes back, people are talking.
+    let begins = |i: usize| !lines[i].is_empty() && (!blank || i == 0 || lines[i - 1].is_empty());
+    let paragraphs: Vec<&str> = (0..lines.len()).filter(|&i| begins(i)).map(|i| lines[i]).collect();
+    let with_name = paragraphs.iter().filter(|l| named(first_time(l).map_or(l, |t| t.3)).is_some()).count();
+    let talk = known.values().any(|n| *n > 1) && with_name * 4 >= paragraphs.len() * 3;
 
     let mut all: Vec<Line> = Vec::new();
     // A name or a time that stands alone is about what comes after it.
     let (mut over, mut who, mut open) = (Line::default(), None, false);
     for s in lines {
         if s.is_empty() { open = false; continue }
-        let l = line(s, bare, &known);
+        // Not before the first of them has spoken: a date and a place may stand on top.
+        let l = line(s, bare, &known, talk && who.is_some());
         let plain = l.who.is_none() && l.start.is_none();
         if l.text.is_empty() {
             if l.who.is_some() { over.who = l.who }
@@ -255,9 +261,8 @@ mod tests {
             let mut got = turns(&back);
             if to == To::Word { assert!(got.remove(0).contains("Intervju med Ola")) }
             let who = |d: &Doc| d.turns.iter().rev().take(3).map(|t| (t.speaker.map(|s| d.speakers[s].name.clone()), t.text.clone())).collect::<Vec<_>>();
-            // "Ola Li" comes once: without a time beside it, it may as well be a part of what is said.
-            if to == To::NvivoMac { assert!(!timed); assert!(got[2].starts_with("Kari ") && got[2].ends_with(" Kl. 10:30 var vi der, blåbær og alt.")); continue }
             assert_eq!(who(&back), who(&d), "{to:?}");
+            if to == To::NvivoMac { assert!(!timed); continue }
             assert!(timed);
             // MAXQDA is told when a turn ends, and not when it starts.
             if to != To::Maxqda { assert_eq!(got.iter().map(|t| t.split(' ').find_map(|n| n.parse::<f64>().ok())).collect::<Vec<_>>(), [Some(1.0), Some(3.0), Some(3725.0)], "{to:?}") }
@@ -272,6 +277,16 @@ mod tests {
         assert_eq!(text("00:01 - 00:03 Hei du\n00:04 - 00:06 Hallo"), ["- 1 Hei du", "- 4 Hallo"]);
         assert_eq!(text("[0:01]\nHei\n[0:05]\nHallo"), ["- 1 Hei", "- 5 Hallo"]);
         assert_eq!(text("INTERVJUER: Hei\nOLA: Hallo"), ["INTERVJUER 0 Hei", "OLA 0 Hallo"]);
+    }
+
+    #[test]
+    fn who_speaks_once_in_a_conversation_is_somebody_too() {
+        assert_eq!(text("Kari: Vi møttes i fjor.\nOla: Ja.\nKari: Det var kaldt."), ["Kari 0 Vi møttes i fjor.", "Ola 1 Ja.", "Kari 1 Det var kaldt."]);
+        // Lines broken to fit a page, with a date on top.
+        let named: Vec<_> = read("Dato: 3. mai\n\nKari: Vi møttes\ni fjor.\n\nOla: Ja.\n\nKari: Det var\nkaldt.", true).unwrap().0.turns.iter().map(|t| (t.speaker, t.text.clone())).collect();
+        assert_eq!(named, [(None, "Dato: 3. mai".into()), (Some(0), "Vi møttes i fjor.".into()), (Some(1), "Ja.".into()), (Some(0), "Det var kaldt.".into())]);
+        // Here most of it is not said by anybody.
+        assert_eq!(text("Kari: Hei.\nVi gikk ut.\nHusk: ta med kaffe.\nDet regnet.\nKari: Kom.").iter().filter(|t| t.starts_with("Husk")).count(), 0);
     }
 
     #[test]

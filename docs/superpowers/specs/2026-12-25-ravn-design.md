@@ -293,7 +293,8 @@ recording of the same name is taken along when it is there.
 - Names and times are found where they are usually written: `Kari: …`, `[00:01:02] Kari: …`, `Kari 0:03` on a line of its own
   (Teams, Otter), `… #00:01:02-3#` after a turn (f4, MAXQDA), a table with a column for each.
 - Better a name left in the text than a sentence cut in two: something before a colon is a name only when it comes back, is in
-  capitals, or has a time beside it.
+  capitals, or has a time beside it. Once somebody has spoken, and nearly every paragraph begins with a name, one that
+  comes once is a name too: there are people who say one thing.
 - **A text without times gets them from the recording.** Ravn listens, compares what it hears with what is written, and gives
   each word the time it was said. It changes no letter of the text. When too little fits, it says that the two do not
   seem to belong together, and leaves the text alone. It asks first, as it takes as long as transcribing.
