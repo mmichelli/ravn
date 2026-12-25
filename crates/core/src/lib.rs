@@ -6,7 +6,10 @@ pub mod engine;
 pub mod export;
 pub mod find;
 pub mod project;
+pub mod import;
+pub mod models;
 pub mod saver;
+pub mod versions;
 pub mod words;
 
 pub use doc::{Change, Doc, Speaker, Turn, Word};

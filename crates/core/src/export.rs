@@ -54,6 +54,18 @@ pub fn export(doc: &Doc, to: To, title: &str) -> Vec<u8> {
     }
 }
 
+/// Some of the text as a quote: who said it and when, a line for each turn.
+pub fn quote(doc: &Doc, from: usize, to: usize) -> String {
+    let ((first, a), (last, z)) = (doc.place(from), doc.place(to));
+    doc.turns.iter().enumerate().take(last + 1).skip(first).filter_map(|(i, t)| {
+        let (a, z) = (if i == first { a } else { 0 }, if i == last { z } else { t.len() });
+        let said: String = t.text.chars().skip(a).take(z.saturating_sub(a)).collect();
+        // The time of the first word quoted, not of the turn.
+        let at = t.words.iter().find(|w| w.at + w.len > a).map_or(t.starts(), |w| w.start);
+        (!said.trim().is_empty()).then(|| format!("«{}» ({})", said.trim(), [name(doc, t), &clock(at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")))
+    }).collect::<Vec<_>>().join("\n")
+}
+
 fn stamp(seconds: f64, point: char) -> String {
     let ms = (seconds.max(0.0) * 1000.0).round() as u64;
     format!("{:02}:{:02}:{:02}{point}{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
@@ -196,6 +208,14 @@ mod tests {
         assert!(xml(&d, To::Maxqda).contains("Kari &lt;3: Hei \"du\" &amp; deg #01:01:43-9#<"));
         let table = xml(&d, To::Nvivo);
         assert!(table.contains(">01:01:40.0<") && table.contains("<w:tbl>"), "{table}");
+    }
+
+    #[test]
+    fn a_quote_says_who_and_when_its_first_word_was_said() {
+        let d = doc("Hei på deg da", 1.0);
+        let at = d.turns[0].words[1].start;
+        assert_eq!(quote(&d, 4, 10), format!("«på deg» (Kari <3, {})", clock(at)));
+        assert_eq!(quote(&d, 4, 4), "");
     }
 
     #[test]

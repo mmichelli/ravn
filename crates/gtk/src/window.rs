@@ -6,15 +6,19 @@
 use crate::{margin::{Beside, Margin}, player::Player, settings::{data, Settings}};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use ravn_core::{clock, engine::{Event, Why}, export, find, project::Error, saver::Saver, words::{fill, t}, Change, Project};
+use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::Error, saver::{self, Saver}, versions, words::{self, fill, t}, Change, Project};
 use std::{cell::{Cell, RefCell}, io::{BufRead, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, rc::Rc, time::Duration};
 
 pub const KEYS: &[(&str, &[&str])] = &[
     ("play", &["<Ctrl>space"]), ("play-here", &["<Ctrl>j"]), ("back", &["<Alt>Left"]), ("on", &["<Alt>Right"]),
     ("slower", &["<Alt>minus"]), ("faster", &["<Alt>plus", "<Alt>equal"]), ("undo", &["<Ctrl>z"]), ("redo", &["<Ctrl><Shift>z", "<Ctrl>y"]),
     ("find", &["<Ctrl>f"]), ("replace", &["<Ctrl>h"]), ("doubt", &["F8"]), ("doubt-back", &["<Shift>F8"]), ("checked", &["<Ctrl>Return"]), ("unchecked", &["<Ctrl><Shift>Return"]),
-    ("export", &["<Ctrl>e"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]),
+    ("export", &["<Ctrl>e"]), ("quote", &["<Ctrl><Shift>c"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]),
 ];
+fn models_dir() -> PathBuf { std::env::var_os("RAVN_MODELS").map_or_else(|| data().join("models"), PathBuf::from) }
+fn engine() -> Command {
+    Command::new(std::env::var_os("RAVN_ENGINE").map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.with_file_name("ravn-engine"))).unwrap_or_default())
+}
 /// Below this the model was unsure of a word.
 const DOUBT: f32 = 0.5;
 const MEDIA: &[&str] = &["mp3", "m4a", "mp4", "wav", "flac", "ogg", "oga", "opus", "webm", "mkv", "mov", "aac", "aif", "aiff", "caf", "m4b", "m4v", "mka"];
@@ -31,6 +35,8 @@ pub struct Win {
     open: RefCell<Option<Open>>, player: Option<Player>, engine: RefCell<Option<Child>>, run: Cell<u32>,
     /// Set while the screen is being changed to what the document says.
     applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
+    /// The models Elg has have been looked at.
+    taken: Cell<bool>,
 }
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
@@ -74,7 +80,7 @@ impl Win {
                 count: gtk::Label::builder().css_classes(["time", "quiet"]).width_chars(12).build(), with_row: gtk::Box::new(gtk::Orientation::Horizontal, 6),
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
-                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false) };
+                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false) };
             w.build();
             w
         }).started()
@@ -159,7 +165,7 @@ impl Win {
         head.pack_start(&button("edit-undo-symbolic", "Undo (Ctrl+Z)", "undo"));
         head.pack_start(&button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Find and replace", "win.replace"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Earlier versions", "win.earlier"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
         head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program (Ctrl+E)")).action_name("win.export").build());
         head.pack_end(&button("edit-find-symbolic", "Find (Ctrl+F)", "find"));
@@ -197,6 +203,8 @@ impl Win {
         act("unchecked", |w| w.set_checked(false));
         act("export", |w| w.export());
         act("open", |w| w.choose());
+        act("quote", |w| w.quote());
+        act("earlier", |w| w.earlier());
         act("keys", |w| w.keys());
         act("close", |w| w.win.close());
         act("about", |w| adw::AboutDialog::builder().application_name("Ravn").application_icon(crate::ID).version(env!("CARGO_PKG_VERSION")).website("https://ravn.michelli.no")
@@ -331,9 +339,23 @@ impl Win {
     fn doc<T>(&self, f: impl FnOnce(&mut Project) -> T) -> Option<T> { self.open.borrow_mut().as_mut().map(|o| f(&mut o.project)) }
     fn cursor(&self) -> usize { let b = self.view.buffer(); b.iter_at_mark(&b.get_insert()).offset() as usize }
 
+    /// With RAVN_MEASURE set, say how long it is from now until it is seen on screen: for
+    /// scripts/measure.sh, which holds the app to what docs/product/jobs.md promises.
+    fn measure(&self, what: &'static str) {
+        if std::env::var_os("RAVN_MEASURE").is_none() { return }
+        let Some(clock) = self.win.frame_clock() else { return };
+        let (from, id) = (std::time::Instant::now(), Rc::new(RefCell::new(None)));
+        *id.borrow_mut() = Some(clock.connect_after_paint({ let id = id.clone(); move |c| {
+            eprintln!("{what} {:.1} ms", from.elapsed().as_secs_f64() * 1e3);
+            if let Some(id) = id.take() { c.disconnect(id) }
+        } }));
+        self.view.queue_draw();
+    }
+
     // ---- the text ----
 
     fn typed(&self, at: usize, removed: usize, text: &str) {
+        self.measure("typed");
         let c = self.doc(|p| p.doc.edit(at, removed, text));
         self.following.set(false);
         self.changed(c);
@@ -389,7 +411,7 @@ impl Win {
         let on = |name: &str, yes: bool| if let Some(a) = self.win.lookup_action(name).and_downcast::<gio::SimpleAction>() { a.set_enabled(yes) };
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
-        for name in ["export", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker"] { on(name, p.is_some()) }
+        for name in ["export", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker"] { on(name, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
             self.doubt.set_visible(doubts > 0);
@@ -560,6 +582,7 @@ impl Win {
         self.show_play();
     }
     fn play_from(&self, at: usize) {
+        self.measure("played");
         let Some(time) = self.doc(|p| p.doc.time_at(at)) else { return };
         let Some(p) = &self.player else { return };
         p.seek(time);
@@ -630,7 +653,7 @@ impl Win {
     fn choose(&self) {
         let filter = gtk::FileFilter::new();
         filter.set_name(Some(&t("Recordings and transcripts")));
-        for e in MEDIA.iter().chain(&["ravn"]) { filter.add_suffix(e) }
+        for e in MEDIA.iter().chain(&["ravn", "srt", "vtt"]) { filter.add_suffix(e) }
         let list = gio::ListStore::new::<gtk::FileFilter>();
         list.append(&filter);
         let f = self.with(|w, p: PathBuf| w.open(&p));
@@ -646,6 +669,7 @@ impl Win {
             if let Some(app) = self.win.application().and_downcast::<adw::Application>() { let w = Win::new(&app); w.win.present(); w.open(&path) }
             return;
         }
+        if path.extension().is_some_and(|e| ["srt", "vtt"].iter().any(|s| e.eq_ignore_ascii_case(s))) { return self.import(&path) }
         let ours = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ravn"));
         let file = if ours { path.clone() } else { Project::beside(&path) };
         if file.exists() {
@@ -658,6 +682,51 @@ impl Win {
             return;
         }
         self.ask(path, file);
+    }
+
+    /// Subtitles from somewhere else, with the recording that lies beside them, if there is one.
+    fn import(&self, path: &Path) {
+        let Some(doc) = std::fs::read(path).ok().and_then(|b| import::subtitles(&b)) else { return self.toast(&t("There are no subtitles in this file.")) };
+        let recording = MEDIA.iter().flat_map(|e| [path.with_extension(e), path.with_extension(e.to_uppercase())]).find(|p| p.exists());
+        let end = doc.turns.last().map_or(0.0, |t| t.ends());
+        let mut project = Project::new(recording.as_deref().unwrap_or(Path::new("")), end);
+        (project.heard, project.finished, project.doc) = (end, true, doc);
+        let plain = path.with_extension("ravn");
+        let mut saver = Saver::new(if plain.exists() { saver::free(&plain) } else { plain });
+        saver.changed();
+        self.show(Open { project, saver, recording: recording.unwrap_or_default() });
+    }
+
+    /// The transcript as it was at another time: opened beside this one, which stays as it is.
+    fn earlier(&self) {
+        let Some(file) = self.open.borrow().as_ref().map(|o| o.saver.path.clone()) else { return };
+        let all = versions::all(&data().join("versions"), &file);
+        if all.is_empty() { return self.toast(&t("There is no earlier version yet. Ravn keeps one for every hour you work.")) }
+        let d = adw::Dialog::builder().title(t("Earlier versions")).content_width(440).build();
+        let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
+        for (when, kept) in all {
+            let when = glib::DateTime::from_unix_local(when as i64).and_then(|d| d.format("%x  %H:%M")).unwrap_or_default();
+            let row = adw::ActionRow::builder().title(when.as_str()).subtitle(t("Opens as a file of its own")).activatable(true).build();
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let (f, shut, file) = (self.with(|w, p: PathBuf| w.open(&p)), d.clone(), file.clone());
+            row.connect_activated(move |_| {
+                let to = saver::free(&file);
+                shut.close();
+                if std::fs::copy(&kept, &to).is_ok() { f(to) }
+            });
+            list.append(&row);
+        }
+        let bar = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(&list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
+        bar.add_top_bar(&adw::HeaderBar::new());
+        d.set_child(Some(&bar));
+        d.present(Some(&self.win));
+    }
+
+    fn quote(&self) {
+        let Some((a, z)) = self.view.buffer().selection_bounds() else { return self.toast(&t("Select what you want to quote first.")) };
+        let text = self.doc(|p| export::quote(&p.doc, a.offset() as usize, z.offset() as usize)).unwrap_or_default();
+        self.win.clipboard().set_text(&text);
+        self.toast(&t("Copied, with who said it and when."));
     }
 
     /// What a new recording needs to be asked about: the language, and how many people there are.
@@ -701,9 +770,12 @@ impl Win {
     }
 
     fn show(&self, open: Open) {
+        self.measure("opened");
         let (path, recording, cursor, time, duration, text) = (open.saver.path.clone(), open.recording.clone(), open.project.cursor, open.project.time, open.project.duration, open.project.doc.text());
         self.title.set_title(&path.file_stem().unwrap_or_default().to_string_lossy());
         self.win.set_title(Some(&format!("{} – Ravn", self.title.title())));
+        let mut open = open;
+        open.saver.versions = Some(data().join("versions"));
         *self.open.borrow_mut() = Some(open);
         if path.exists() { Settings::opened(&path) }
         self.applying.set(true);
@@ -807,15 +879,36 @@ impl Win {
 
     fn stop_engine(&self) { self.run.set(self.run.get() + 1); if let Some(mut c) = self.engine.take() { let _ = c.kill(); let _ = c.wait(); } }
 
-    /// Transcribe what is left of the recording.
+    /// Transcribe what is left of the recording; first, if need be, ask to download what that takes.
     fn listen(&self) {
+        let Some((recording, from, languages, people)) = self.open.borrow().as_ref().map(|o| (o.recording.clone(), o.project.heard, o.project.languages.clone(), o.project.people)) else { return };
+        let models = models_dir();
+        let missing = models::missing(&models, &languages);
+        let languages = languages.join(",");
+        if missing.is_empty() {
+            let mut c = engine();
+            c.arg(&recording).arg("--models").arg(models).args(["--languages", &languages, "--from", &from.to_string(), "--speakers", &people.to_string()]);
+            return self.start(c, false);
+        }
+        let fetch = |how: &str| { let mut c = engine(); c.arg(how).arg("--models").arg(&models).args(["--languages", &languages]); c };
+        // What is on the computer already is put in its place first, without a connection.
+        if models::beside(&models).is_some() && !self.taken.replace(true) { return self.start(fetch("--take"), true) }
+        let (get, size) = (fetch("--get"), missing.iter().map(|f| f.size).sum());
+        let d = adw::AlertDialog::builder().heading(t("Ravn needs its speech models first"))
+            .body(fill("It downloads {size} from GitHub and Hugging Face, once. After that it needs no connection. Your recording and your text are never sent anywhere.", &[("size", &words::amount(size, &words::language()))])).close_response("no").default_response("go").build();
+        d.add_responses(&[("no", &t("Not now")), ("go", &t("Download"))]);
+        d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+        let get = RefCell::new(Some(get));
+        let f = self.with(move |w, ()| if let Some(c) = get.take() { w.start(c, true) });
+        d.connect_response(Some("go"), move |_, _| f(()));
+        d.present(Some(&self.win));
+        self.say_state();
+    }
+
+    /// Run the engine and do what it says.  With `then`, listen when it is done: it was downloading.
+    fn start(&self, mut command: Command, then: bool) {
         self.stop_engine();
-        let Some((recording, from, languages, people)) = self.open.borrow().as_ref().map(|o| (o.recording.clone(), o.project.heard, o.project.languages.join(","), o.project.people)) else { return };
-        let engine = std::env::var_os("RAVN_ENGINE").map(PathBuf::from).or_else(|| Some(std::env::current_exe().ok()?.with_file_name("ravn-engine"))).unwrap_or_default();
-        let models = std::env::var_os("RAVN_MODELS").map(PathBuf::from).unwrap_or_else(|| data().join("models"));
-        let child = Command::new(engine).arg(&recording).arg("--models").arg(models).args(["--languages", &languages, "--from", &from.to_string(), "--speakers", &people.to_string()])
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
-        let Ok(mut child) = child else { return self.toast(&t("The part of Ravn that listens is missing. Install Ravn again.")) };
+        let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return self.toast(&t("The part of Ravn that listens is missing. Install Ravn again.")) };
         let (out, run) = (child.stdout.take().expect("asked for"), self.run.get());
         *self.engine.borrow_mut() = Some(child);
         self.progress.set_visible(true);
@@ -825,17 +918,31 @@ impl Win {
         std::thread::spawn(move || for line in BufReader::new(out).lines().map_while(Result::ok) { if let Ok(e) = serde_json::from_str::<Event>(&line) { if tell.send_blocking(e).is_err() { break } } });
         let w = self.me.clone();
         glib::spawn_future_local(async move {
+            let (mut done, mut told_why) = (false, false);
             while let Ok(e) = told.recv().await {
                 let Some(w) = w.upgrade().filter(|w| w.run.get() == run) else { return };
-                w.heard(e);
+                done |= e == Event::Done;
+                told_why |= matches!(e, Event::Failed { .. });
+                if !(then && e == Event::Done) { w.heard(e) }
             }
-            if let Some(w) = w.upgrade().filter(|w| w.run.get() == run) { w.stop_engine(); w.progress.set_visible(false); w.say_state(); w.allow() }
+            let Some(w) = w.upgrade().filter(|w| w.run.get() == run) else { return };
+            w.stop_engine();
+            w.progress.set_visible(false);
+            w.say_state();
+            w.allow();
+            if then && done { w.listen() }
+            if !done && !told_why { w.toast(&t("The part of Ravn that listens stopped by itself. What it wrote is here, and it can go on.")) }
         });
     }
 
     fn heard(&self, e: Event) {
         match e {
             Event::Opened { duration } => { self.doc(|p| p.duration = duration); self.show_length(duration); self.note.set_label(&t("Listening for who is speaking…")) }
+            Event::Fetching { done, all } => {
+                self.progress.set_fraction(done as f64 / all.max(1) as f64);
+                let said = |n| words::amount(n, &words::language());
+                self.note.set_label(&fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]));
+            }
             Event::Voices { done } => self.progress.set_fraction(done * 0.15),
             Event::Turn { turn, heard } => {
                 let at = self.cursor();
@@ -851,7 +958,9 @@ impl Win {
                 Why::Unreadable => "The recording cannot be read.",
                 Why::UnknownFormat => "Ravn does not know this kind of file. Save it as MP3, M4A or WAV and try again.",
                 Why::NoSound => "There is no sound in this file.",
-                Why::Models => "The speech models are not here yet.",
+                Why::Models => "A speech model is damaged or missing.",
+                Why::Offline => "The speech models could not be downloaded. Is there a connection? What has come is kept.",
+                Why::Full => "There is no room for the speech models on this disk. What has come is kept.",
             })),
         }
     }
@@ -902,7 +1011,7 @@ impl Win {
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
         for (what, key) in [("Play and stop", "Tab"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
             ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"),
-            ("Checked to here", "Ctrl+Enter"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Export", "Ctrl+E")] {
+            ("Checked to here", "Ctrl+Enter"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E")] {
             let row = adw::ActionRow::builder().title(t(what)).build();
             row.add_suffix(&gtk::Label::builder().label(key).css_classes(["quiet"]).build());
             list.append(&row);

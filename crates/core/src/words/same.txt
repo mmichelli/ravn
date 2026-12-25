@@ -16,3 +16,4 @@ Ctrl+J
 Ctrl+Z, Ctrl+Shift+Z
 Ctrl+↑ ↓
 Tab
+Ctrl+Shift+C

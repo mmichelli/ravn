@@ -16,3 +16,10 @@ type_complexity = "allow"
 [profile.release]
 lto = "thin"
 strip = true
+
+# For trying the window out: nearly as quick as a release, and built in a fraction of the time.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

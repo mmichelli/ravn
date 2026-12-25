@@ -12,7 +12,9 @@ pub enum Event {
     Voices { done: f64 },
     /// Somebody's turn.  Everything up to `heard` is transcribed, and will not be again.
     Turn { turn: Turn, heard: f64 },
-    /// All of it is transcribed.
+    /// Models are being downloaded: how many bytes, of how many.
+    Fetching { done: u64, all: u64 },
+    /// All of it is transcribed, or downloaded.
     Done,
     Failed { why: Why },
 }
@@ -29,6 +31,10 @@ pub enum Why {
     NoSound,
     /// A model is missing, or damaged.
     Models,
+    /// The models could not be downloaded: no connection, or not to where they are.
+    Offline,
+    /// There is no room for them on the disk.
+    Full,
 }
 
 impl Doc {

@@ -6,9 +6,14 @@
 //! For trying things out, `--apart` sets how different two voices must be, and `--explain`
 //! tells on standard error how long each part took.
 //!
-//! It reads the recording and the models, and writes to standard output.  It opens no other
-//! file and no network connection.  It ends when nobody reads what it prints.
+//!   ravn-engine --get --models DIR [--languages no,en]
+//!
+//! downloads the models those languages need, and is the only thing that opens a connection;
+//! `--take` in its place only takes those that Elg has on this computer.
+//! Without either it reads the recording and the models, and writes to standard output, and
+//! opens no other file.  It ends when nobody reads what it prints.
 
+mod get;
 mod sound;
 mod speech;
 
@@ -81,6 +86,14 @@ fn run(args: &[String]) -> Result<(), Why> {
     let models = Path::new(arg("--models").map_or("models", String::as_str));
     let languages: Vec<String> = arg("--languages").map(|l| l.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
     let count = arg("--speakers").and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+    if args[0] == "--take" { get::take(models, &languages); say(&Event::Done); return Ok(()) }
+    if args[0] == "--get" {
+        let mut last = u64::MAX;
+        // Said for every quarter of a percent.
+        get::get(models, &languages, |done, all| if done == all || done.abs_diff(last) > all / 400 { last = done; say(&Event::Fetching { done, all }) })?;
+        say(&Event::Done);
+        return Ok(());
+    }
     let from: f64 = arg("--from").and_then(|n| n.parse().ok()).unwrap_or(0.0);
     // Two are left for the window, so that typing is as quick as ever while this runs.
     let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8) as i32);
@@ -157,7 +170,7 @@ fn run(args: &[String]) -> Result<(), Why> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args[0].starts_with("--") { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
+    if args.is_empty() || (args[0].starts_with("--") && args[0] != "--get" && args[0] != "--take") { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
     if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
 }
 

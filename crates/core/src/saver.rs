@@ -16,17 +16,19 @@ pub struct Saver {
     now: u64,
     saved: u64,
     under_way: bool,
+    /// Where earlier versions are kept, if they are.
+    pub versions: Option<PathBuf>,
     /// Why the last save failed, until one succeeds.
     pub failed: Option<String>,
 }
 
 /// A save to be done, away from the window's thread.
-pub struct Job { path: PathBuf, known: Stamp, project: Project, version: u64 }
+pub struct Job { versions: Option<PathBuf>, path: PathBuf, known: Stamp, project: Project, version: u64 }
 pub struct Done { version: u64, result: Result<(PathBuf, Stamp), String> }
 
 impl Saver {
     /// For a transcript just read from `path`, or about to be written there for the first time.
-    pub fn new(path: PathBuf) -> Saver { Saver { known: stamp(&path), path, now: 0, saved: 0, under_way: false, failed: None } }
+    pub fn new(path: PathBuf) -> Saver { Saver { known: stamp(&path), path, now: 0, saved: 0, under_way: false, versions: None, failed: None } }
     pub fn changed(&mut self) { self.now += 1 }
     pub fn unsaved(&self) -> bool { self.now != self.saved }
 
@@ -34,7 +36,7 @@ impl Saver {
     pub fn begin(&mut self, project: &Project) -> Option<Job> {
         if self.under_way || !self.unsaved() { return None }
         self.under_way = true;
-        Some(Job { path: self.path.clone(), known: self.known, project: project.clone(), version: self.now })
+        Some(Job { versions: self.versions.clone(), path: self.path.clone(), known: self.known, project: project.clone(), version: self.now })
     }
 
     /// What came of it (SaveEnds, SaveFails).  True when the transcript now has another file than before.
@@ -55,13 +57,15 @@ impl Job {
     pub fn run(self) -> Done {
         let theirs = stamp(&self.path) != self.known && self.path.exists();
         let path = if theirs { free(&self.path) } else { self.path.clone() };
+        // A version that cannot be kept is no reason not to save.
+        if let Some(dir) = self.versions.as_ref().filter(|_| !theirs) { let _ = crate::versions::keep(dir, &path); }
         let result = write_atomic(&path, &self.project.bytes(&path)).map_err(|e| e.to_string()).map(|()| { let s = stamp(&path); (path, s) });
         Done { version: self.version, result }
     }
 }
 
 /// A name nobody has, beside one that is taken: "interview (2).ravn".
-fn free(path: &Path) -> PathBuf {
+pub fn free(path: &Path) -> PathBuf {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let end = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     (2..).map(|n| path.with_file_name(format!("{stem} ({n}){end}"))).find(|p| !p.exists()).expect("there are more numbers than files")
