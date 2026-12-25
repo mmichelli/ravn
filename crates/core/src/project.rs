@@ -4,13 +4,16 @@
 //! somebody else (an ethics board, an employer), and what was said in it
 //! belongs under the same rule.  The recording itself is never written to.
 
-use crate::{write_atomic, Doc};
+use crate::{write_atomic, Doc, Turn};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}};
 
 pub const EXTENSION: &str = "ravn";
 /// The layout of the file.  A newer one than this is not opened, so that nothing in it is lost.
 const LAYOUT: u32 = 1;
+
+/// Two pins nearer than this, in seconds, say nothing about drift.
+const FAR: f64 = 60.0;
 
 /// The kinds of recording the engine reads, by the ends of their names.
 pub const MEDIA: &[&str] = &["mp3", "m4a", "mp4", "wav", "flac", "ogg", "oga", "opus", "webm", "mkv", "mov", "aac", "aif", "aiff", "caf", "m4b", "m4v", "mka"];
@@ -111,6 +114,63 @@ impl Project {
         true
     }
 
+    /// How many turns are checked.  It is kept as a time, but it is the turns that count: when the times move, it goes with them.
+    fn checked_turns(&self) -> usize { self.doc.turns.iter().take_while(|t| self.checked > 0.0 && t.ends() <= self.checked + 0.01).count() }
+    fn check_turns(&mut self, n: usize) { self.checked = n.checked_sub(1).and_then(|i| self.doc.turns.get(i)).map_or(0.0, |t| t.ends().max(0.001)) }
+
+    /// Why the times cannot be moved now, if they cannot.
+    pub fn not_timed(&self) -> Option<&'static str> {
+        if self.untimed { Some("This text has no times yet. Ravn can find them in the recording.") }
+            else if !self.finished { Some("The times can be moved when all of it is written down.") }
+            else { None }
+    }
+
+    /// Move the times of all the text, or of some turns, which stop at their neighbours.  Returns how far they went.
+    pub fn shift(&mut self, turns: Option<std::ops::RangeInclusive<usize>>, by: f64, cursor: usize) -> f64 {
+        let Some(end) = self.doc.turns.len().checked_sub(1).filter(|_| self.not_timed().is_none()) else { return 0.0 };
+        let (first, last) = turns.map_or((0, end), |t| ((*t.start()).min(end), (*t.end()).min(end)));
+        let (all, at) = ((first, last) == (0, end), &self.doc.turns);
+        let least = if first == 0 { f64::MIN } else { (at[first - 1].ends() - at[first].starts()).min(0.0) };
+        let most = if last == end { f64::MAX } else { (at[last + 1].starts() - at[last].ends()).max(0.0) };
+        let by = by.clamp(least, most);
+        if by == 0.0 || first > last { return 0.0 }
+        let checked = self.checked_turns();
+        // Some turns moved by themselves are tied to nothing any more.
+        let pins = if all { self.doc.pins.iter().map(|p| p + by).collect() } else { Vec::new() };
+        self.doc.retime(first..=last, true, pins, cursor, |t| t + by);
+        self.check_turns(checked);
+        by
+    }
+
+    /// The word at a place is said at this moment of the recording.  The first such pin moves everything; one far from
+    /// another holds that one and stretches the rest.  False when the two cannot both be right, and then nothing is changed.
+    pub fn said_now(&mut self, at: usize, now: f64) -> bool {
+        if self.doc.turns.is_empty() || self.not_timed().is_some() { return false }
+        let was = self.doc.time_at(at);
+        let held = self.doc.pins.iter().copied().filter(|p| (p - was).abs() >= FAR).max_by(|a, b| (a - was).abs().total_cmp(&(b - was).abs()));
+        let speed = held.map_or(1.0, |h| (now - h) / (was - h));
+        if !(0.75..=1.25).contains(&speed) { return false }
+        let checked = self.checked_turns();
+        let pins = held.into_iter().chain([now]).collect();
+        let last = self.doc.turns.len() - 1;
+        self.doc.retime(0..=last, false, pins, at, |t| now + (t - was) * speed);
+        self.check_turns(checked);
+        true
+    }
+
+    pub fn undo(&mut self) -> Option<crate::Change> { self.keep_checked(Doc::undo) }
+    pub fn redo(&mut self) -> Option<crate::Change> { self.keep_checked(Doc::redo) }
+    /// A step that moved the times moves what is checked; any other leaves it alone.
+    fn keep_checked(&mut self, f: impl FnOnce(&mut Doc) -> Option<crate::Change>) -> Option<crate::Change> {
+        let (turns, begins) = (self.checked_turns(), self.doc.turns.first().map(Turn::starts));
+        let n = self.doc.turns.len();
+        let before: Vec<f64> = self.doc.turns.iter().take(turns).map(Turn::ends).collect();
+        let c = f(&mut self.doc)?;
+        let moved = n == self.doc.turns.len() && c.removed == 0 && c.inserted.is_empty() && (begins != self.doc.turns.first().map(Turn::starts) || before.iter().zip(&self.doc.turns).any(|(b, t)| *b != t.ends()));
+        if moved { self.check_turns(turns) }
+        Some(c)
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Error> { write_atomic(path, &self.bytes(path)).map_err(|e| Error::Disk(e.to_string())) }
 
     /// Where the recording is, for a transcript at `path`.
@@ -209,5 +269,78 @@ mod tests {
         Project::new(&a, 1.0).save(&Project::beside(&a)).unwrap();
         assert_eq!(Project::beside(&a), dir.path().join("a.ravn"));
         assert_eq!(Project::beside(&b), dir.path().join("a.wav.ravn"));
+    }
+
+    fn timed() -> Project {
+        let word = |i: usize| (format!("w{i}"), i as f64 * 10.0, i as f64 * 10.0 + 1.0, 1.0);
+        let mut p = Project::default();
+        (p.finished, p.doc) = (true, Doc::new(vec![], (0..40).map(|t| Turn::heard(None, "", &[word(2 * t), word(2 * t + 1)])).collect()));
+        p
+    }
+    fn starts(p: &Project) -> Vec<f64> { p.doc.turns.iter().flat_map(|t| &t.words).map(|w| w.start).collect() }
+
+    #[test]
+    fn moving_the_times_is_one_step_and_what_is_checked_goes_with_the_turns() {
+        let mut p = timed();
+        let (was, text) = (starts(&p), p.doc.text());
+        p.checked = p.doc.turns[4].ends();
+        for _ in 0..12 { assert_eq!(p.shift(None, -1.0, 0), -1.0) }
+        assert_eq!((starts(&p)[0], starts(&p)[79], p.checked_turns(), p.doc.text()), (-12.0, 778.0, 5, text));
+        p.undo();
+        assert_eq!((starts(&p), p.checked_turns(), p.doc.can_undo()), (was, 5, false), "one step, and nothing is lost before the start");
+        p.redo();
+        assert_eq!((starts(&p)[1], p.checked_turns()), (-2.0, 5));
+    }
+
+    #[test]
+    fn some_turns_move_only_as_far_as_their_neighbours() {
+        let mut p = timed();
+        assert_eq!(p.shift(Some(3..=4), 100.0, 0), 9.0);
+        assert_eq!(p.shift(Some(3..=4), -100.0, 0), -18.0);
+        assert!(starts(&p).windows(2).all(|w| w[0] <= w[1]));
+        p.undo();
+        assert_eq!(starts(&p), starts(&timed()));
+    }
+
+    #[test]
+    fn two_words_tied_to_the_recording_take_away_a_drift() {
+        // The recording starts 12 s later and runs 4 % slower than the text says.
+        let real = |t: f64| 12.0 + t * 1.04;
+        let mut p = timed();
+        let place = |p: &Project, turn: usize| p.doc.offset(turn);
+        let tie = |p: &mut Project, turn: usize| { let at = place(p, turn); p.said_now(at, real(turn as f64 * 20.0)) };
+        assert!(tie(&mut p, 1) && (starts(&p)[2] - real(20.0)).abs() < 1e-6);
+        // A word is corrected in between.
+        p.doc.edit(0, 2, "Hei");
+        assert!(tie(&mut p, 38));
+        for (i, t) in starts(&p).iter().enumerate() { assert!((t - real(i as f64 * 10.0)).abs() < 1e-6, "{i} {t}") }
+        // Taken back and done again it still holds the first; a wrong one is refused.
+        p.undo();
+        assert_eq!(p.doc.pins.len(), 1);
+        assert!(!p.said_now(place(&p, 38), 60.0));
+        assert!(tie(&mut p, 38) && (starts(&p)[40] - real(400.0)).abs() < 1e-6);
+        // One near the last takes its place.
+        assert!(tie(&mut p, 37) && p.doc.pins.len() == 2);
+        let kept: Project = serde_json::from_slice(&p.bytes(Path::new("/x/a.ravn"))).unwrap();
+        assert_eq!(kept.doc.pins, p.doc.pins);
+    }
+
+    #[test]
+    fn what_is_not_written_down_or_has_no_times_is_not_moved() {
+        let mut p = timed();
+        p.finished = false;
+        assert!(p.shift(None, 1.0, 0) == 0.0 && !p.said_now(0, 5.0));
+        (p.finished, p.untimed) = (true, true);
+        assert!(p.shift(None, 1.0, 0) == 0.0 && !p.said_now(0, 5.0) && starts(&p) == starts(&timed()));
+    }
+
+    #[test]
+    fn a_click_goes_to_where_the_sentence_begins() {
+        let said = "Hei på deg. Vi ses kl. ti i dag. «Ja!» Sa hun det?";
+        let words: Vec<_> = said.split(' ').enumerate().map(|(i, w)| (w.to_string(), i as f64, i as f64 + 0.5, 1.0)).collect();
+        let d = Doc::new(vec![], vec![Turn::heard(None, "", &words), Turn::heard(None, "", &[("Nei.".into(), 50.0, 51.0, 1.0)])]);
+        let at = |w: &str| d.sentence_at(said[..said.find(w).unwrap()].chars().count() + 1);
+        assert_eq!([at("på"), at("Vi"), at("dag"), at("«Ja"), at("det?")], [0.0, 3.0, 3.0, 9.0, 10.0]);
+        assert_eq!((d.sentence_at(d.text().chars().count()), Doc::default().sentence_at(3)), (50.0, 0.0));
     }
 }

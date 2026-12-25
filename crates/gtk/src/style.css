@@ -19,3 +19,4 @@
 .whole > trough > slider { min-width: 12px; min-height: 12px; margin: -5px; background: @accent_color; box-shadow: none; opacity: 0; }
 .whole:hover > trough > slider, .whole:focus-visible > trough > slider { opacity: 1; }
 flowboxchild.bare { padding: 0; background: none; }
+.film { border-radius: 12px; }

@@ -12,5 +12,6 @@ ravn-core = { path = "../core" }
 gtk = { package = "gtk4", version = "0.9", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.7", features = ["v1_5"] }
 gst = { package = "gstreamer", version = "0.23" }
+gst_app = { package = "gstreamer-app", version = "0.23" }
 async-channel = "2"
 serde_json = "1"

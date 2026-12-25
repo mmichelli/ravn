@@ -13,7 +13,7 @@ pub const KEYS: &[(&str, &[&str])] = &[
     ("play", &["<Ctrl>space"]), ("play-here", &["<Ctrl>j"]), ("back", &["<Alt>Left"]), ("on", &["<Alt>Right"]),
     ("slower", &["<Alt>minus"]), ("faster", &["<Alt>plus", "<Alt>equal"]), ("undo", &["<Ctrl>z"]), ("redo", &["<Ctrl><Shift>z", "<Ctrl>y"]),
     ("find", &["<Ctrl>f"]), ("replace", &["<Ctrl>h"]), ("doubt", &["F8"]), ("doubt-back", &["<Shift>F8"]), ("checked", &["<Ctrl>Return"]), ("unchecked", &["<Ctrl><Shift>Return"]), ("go-on", &["F7"]), ("settings", &["<Ctrl>comma"]),
-    ("export", &["<Ctrl>e"]), ("quote", &["<Ctrl><Shift>c"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]),
+    ("export", &["<Ctrl>e"]), ("quote", &["<Ctrl><Shift>c"]), ("open", &["<Ctrl>o"]), ("keys", &["F1", "<Ctrl>question"]), ("close", &["<Ctrl>w"]), ("timing", &["<Ctrl>t"]), ("video", &["F9"]),
 ];
 fn models_dir() -> PathBuf { std::env::var_os("RAVN_MODELS").map_or_else(|| data().join("models"), PathBuf::from) }
 fn engine() -> Command {
@@ -45,6 +45,12 @@ pub struct Win {
     taken: Cell<bool>,
     /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
     fitting: RefCell<Option<Vec<(String, f64, f64)>>>,
+    /// The picture, in a frame of its shape, beside the text or above it.
+    film: gtk::Picture, frame: gtk::AspectFrame, beside: gtk::Paned,
+    /// Moving the times, and what it says to do next.
+    timing: gtk::Revealer, tie: gtk::Label,
+    /// Where the pointer was pressed in the text, until it is let go.
+    pressed: Cell<Option<(f64, f64)>>,
 }
 
 fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
@@ -90,7 +96,10 @@ impl Win {
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
-                sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
+                sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
+                film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
+                frame: gtk::AspectFrame::builder().obey_child(false).ratio(16.0 / 9.0).yalign(0.0).visible(false).build(), beside: gtk::Paned::new(gtk::Orientation::Horizontal),
+                timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).build(), tie: gtk::Label::builder().xalign(0.0).hexpand(true).wrap(true).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
@@ -176,8 +185,18 @@ impl Win {
         below.append(&self.place);
         below.append(&bar);
         below.append(&line);
-        let edit = adw::ToolbarView::builder().content(&over).build();
+        self.film.update_property(&[gtk::accessible::Property::Label(&t("The video"))]);
+        self.film.set_tooltip_text(Some(&t("Click to play or stop. F9 hides it")));
+        self.film.set_cursor_from_name(Some("pointer"));
+        self.frame.set_child(Some(&self.film));
+        over.set_hexpand(true);
+        self.beside.set_shrink_start_child(false);
+        self.beside.set_shrink_end_child(false);
+        self.lay_out(&over, false);
+        self.build_timing();
+        let edit = adw::ToolbarView::builder().content(&self.beside).build();
         edit.add_top_bar(&self.banner);
+        edit.add_top_bar(&self.timing);
         edit.add_top_bar(&self.find_bar);
         edit.add_bottom_bar(&below);
         edit.set_bottom_bar_style(adw::ToolbarStyle::Raised);
@@ -190,7 +209,7 @@ impl Win {
         head.pack_start(&button("edit-undo-symbolic", "Undo (Ctrl+Z)", "undo"));
         head.pack_start(&button("edit-redo-symbolic", "Redo (Ctrl+Shift+Z)", "redo"));
         let menu = gio::Menu::new();
-        for (label, action) in [("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Find the time of each word", "win.fit"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
+        for (label, action) in [("Import a transcript…", "win.import"), ("Find and replace", "win.replace"), ("Copy as a quote", "win.quote"), ("Timing", "win.timing"), ("Find the time of each word", "win.fit"), ("Use another recording…", "win.another"), ("Show the video", "win.video"), ("Earlier versions", "win.earlier"), ("Settings", "win.settings"), ("Keys", "win.keys"), ("About Ravn", "win.about")] { menu.append(Some(&t(label)), Some(action)) }
         head.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text(t("Menu")).menu_model(&menu).primary(true).build());
         head.pack_end(&gtk::Button::builder().label(t("Export")).tooltip_text(t("Save the text for another program (Ctrl+E)")).action_name("win.export").build());
         head.pack_end(&button("edit-find-symbolic", "Find (Ctrl+F)", "find"));
@@ -201,10 +220,54 @@ impl Win {
         // A narrow window keeps what has no key everybody knows: the rest is on the keyboard and in the menu.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px));
         for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), faster.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
+        // The last one that fits counts.
+        let middle = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 900.0, adw::LengthUnit::Px));
+        self.win.add_breakpoint(middle);
         self.win.add_breakpoint(narrow);
+        let f = self.with(move |w, above: bool| w.lay_out(&over, above));
+        self.win.connect_current_breakpoint_notify(move |w| f(w.current_breakpoint().is_some()));
     }
 
     /// Everything that listens to the window, once there is one to listen to.
+    /// The picture to the right of the text, or above it where there is no room beside it.
+    fn lay_out(&self, text: &gtk::Overlay, above: bool) {
+        let p = &self.beside;
+        p.set_start_child(gtk::Widget::NONE);
+        p.set_end_child(gtk::Widget::NONE);
+        p.set_orientation(if above { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
+        self.frame.set_size_request(if above { -1 } else { 320 }, if above { 150 } else { -1 });
+        for (side, set) in [(gtk::prelude::WidgetExt::set_margin_top as fn(&gtk::AspectFrame, i32), 16), (gtk::prelude::WidgetExt::set_margin_end, 16), (gtk::prelude::WidgetExt::set_margin_start, if above { 16 } else { 8 }), (gtk::prelude::WidgetExt::set_margin_bottom, 8)] { side(&self.frame, set) }
+        if above { p.set_start_child(Some(&self.frame)); p.set_end_child(Some(text)) } else { p.set_start_child(Some(text)); p.set_end_child(Some(&self.frame)) }
+        p.set_resize_start_child(!above);
+        p.set_resize_end_child(above);
+        // Where the edge was dragged to was for the other way round.
+        p.set_property("position-set", false);
+    }
+
+    fn build_timing(&self) {
+        let now = gtk::Button::builder().label(t("It is said now")).css_classes(["suggested-action"]).valign(gtk::Align::Center).action_name("win.said-now").build();
+        let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(t("Close (Esc)")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).action_name("win.timing").build();
+        let first = gtk::Box::builder().spacing(10).build();
+        for x in [self.tie.upcast_ref::<gtk::Widget>(), now.upcast_ref(), shut.upcast_ref()] { first.append(x) }
+        let second = gtk::Box::builder().spacing(10).build();
+        second.append(&gtk::Label::builder().label(t("Move the times")).tooltip_text(t("All of them, or of the turns that are selected")).build());
+        let by = gtk::Box::builder().css_classes(["linked"]).build();
+        for (label, by_ms, tip) in [("−1 s", -1000, "The text comes earlier"), ("−0.1 s", -100, "The text comes earlier"), ("+0.1 s", 100, "The text comes later"), ("+1 s", 1000, "The text comes later")] {
+            by.append(&gtk::Button::builder().label(t(label)).tooltip_text(t(tip)).action_name("win.move-times").action_target(&by_ms.to_variant()).build());
+        }
+        second.append(&by);
+        second.append(&gtk::Box::builder().hexpand(true).build());
+        second.append(&gtk::Button::builder().child(&gtk::Label::builder().label(t("Find them in the recording")).ellipsize(pango::EllipsizeMode::End).build()).tooltip_text(t("Ravn listens, and gives each word the time it is said")).css_classes(["flat"]).action_name("win.fit").build());
+        let both = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(6).margin_bottom(8).margin_start(12).margin_end(12).build();
+        both.append(&first);
+        both.append(&second);
+        self.timing.set_child(Some(&adw::Clamp::builder().maximum_size(720).child(&both).build()));
+        let keys = gtk::EventControllerKey::new();
+        let f = self.with(|w, ()| if w.timing.reveals_child() { w.show_timing(false) });
+        keys.connect_key_pressed(move |_, key, _, _| if key == gdk::Key::Escape { f(()); glib::Propagation::Stop } else { glib::Propagation::Proceed });
+        self.timing.add_controller(keys);
+    }
+
     fn started(self: Rc<Win>) -> Rc<Win> {
         let act = |name: &str, f: fn(&Rc<Win>)| {
             let a = gio::SimpleAction::new(name, None);
@@ -218,8 +281,8 @@ impl Win {
         act("on", |w| w.skip(5.0));
         act("slower", |w| w.faster(-0.1));
         act("faster", |w| w.faster(0.1));
-        act("undo", |w| { let c = w.doc(|p| p.doc.undo()).flatten(); w.changed(c) });
-        act("redo", |w| { let c = w.doc(|p| p.doc.redo()).flatten(); w.changed(c) });
+        act("undo", |w| { let c = w.doc(Project::undo).flatten(); w.changed(c); w.timed() });
+        act("redo", |w| { let c = w.doc(Project::redo).flatten(); w.changed(c); w.timed() });
         act("find", |w| w.show_find(false));
         act("replace", |w| w.show_find(true));
         act("find-next", |w| w.go_match(true));
@@ -238,6 +301,17 @@ impl Win {
         act("fit", |w| w.fit());
         act("quote", |w| w.quote());
         act("earlier", |w| w.earlier());
+        act("timing", |w| w.show_timing(!w.timing.reveals_child()));
+        act("said-now", |w| w.said_now());
+        act("another", |w| w.find_recording());
+        let by = gio::SimpleAction::new("move-times", Some(glib::VariantTy::INT32));
+        let f = self.with(|w, ms: i32| w.move_times(ms as f64 / 1000.0));
+        by.connect_activate(move |_, n| if let Some(n) = n.and_then(|n| n.get::<i32>()) { f(n) });
+        self.win.add_action(&by);
+        let video = gio::SimpleAction::new_stateful("video", None, &Settings::load().video.to_variant());
+        let f = self.with(|w, on: bool| w.show_video(on));
+        video.connect_activate(move |a, _| { let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(true); a.set_state(&on.to_variant()); f(on) });
+        self.win.add_action(&video);
         act("keys", |w| w.keys());
         act("close", |w| w.win.close());
         act("about", |w| adw::AboutDialog::builder().application_name("Ravn").application_icon(crate::ID).version(env!("CARGO_PKG_VERSION")).website("https://ravn.michelli.no")
@@ -275,6 +349,7 @@ impl Win {
                 gdk::Key::Up if held == gdk::ModifierType::CONTROL_MASK => w.go_turn(false),
                 gdk::Key::Down if held == gdk::ModifierType::CONTROL_MASK => w.go_turn(true),
                 gdk::Key::Return | gdk::Key::KP_Enter if held == gdk::ModifierType::CONTROL_MASK => w.set_checked(true),
+                gdk::Key::Escape if w.timing.reveals_child() => w.show_timing(false),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -283,13 +358,47 @@ impl Win {
         // Ctrl and a click plays from the word.
         let click = gtk::GestureClick::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let w = self.weak();
-        click.connect_pressed(move |g, _, x, y| if let Some(w) = w.upgrade() {
-            if !g.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) { w.stop_following(); return }
+        click.connect_pressed(move |g, n, x, y| if let Some(w) = w.upgrade() {
+            let held = g.current_event_state();
+            if !held.contains(gdk::ModifierType::CONTROL_MASK) {
+                w.stop_following();
+                w.pressed.set(g.current_event().and_then(|e| e.position()).filter(|_| n == 1 && !held.contains(gdk::ModifierType::SHIFT_MASK)));
+                return
+            }
             g.set_state(gtk::EventSequenceState::Claimed);
             let (bx, by) = w.view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
             if let Some(at) = w.view.iter_at_location(bx, by) { w.view.buffer().place_cursor(&at); w.play_from(at.offset() as usize) }
         });
         self.view.add_controller(click);
+        // A click that selects nothing goes there in the recording.  The view takes the pointer for itself, so its letting go is seen here.
+        let up = gtk::EventControllerLegacy::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let w = self.weak();
+        up.connect_event(move |_, e| {
+            if !matches!(e.event_type(), gdk::EventType::ButtonRelease | gdk::EventType::TouchEnd) { return glib::Propagation::Proceed }
+            let Some(w) = w.upgrade() else { return glib::Propagation::Proceed };
+            if let (Some(a), Some(b)) = (w.pressed.take(), e.position()) {
+                // Once the view has done with it: then it is known whether something is selected.
+                if (a.0 - b.0).hypot(a.1 - b.1) < 5.0 { let f = w.with(|w, ()| w.go_sentence()); glib::idle_add_local_once(move || f(())); }
+            }
+            glib::Propagation::Proceed
+        });
+        self.view.add_controller(up);
+        let click = gtk::GestureClick::new();
+        let f = self.with(|w, ()| w.toggle());
+        click.connect_released(move |_, _, _, _| f(()));
+        self.film.add_controller(click);
+        if let Some(p) = &self.player {
+            let (told, w) = (p.pictures(), self.weak());
+            glib::spawn_future_local(async move {
+                while told.recv().await.is_ok() {
+                    let Some(w) = w.upgrade() else { return };
+                    let Some(now) = w.player.as_ref().and_then(Player::picture) else { continue };
+                    w.frame.set_ratio(now.width() as f32 / now.height().max(1) as f32);
+                    w.film.set_paintable(Some(&now));
+                    w.frame.set_visible(true);
+                }
+            });
+        }
         let wheel = gtk::EventControllerScroll::builder().flags(gtk::EventControllerScrollFlags::VERTICAL).propagation_phase(gtk::PropagationPhase::Capture).build();
         let f = self.with(|w, ()| w.stop_following());
         wheel.connect_scroll(move |_, _, _| { f(()); glib::Propagation::Proceed });
@@ -311,6 +420,9 @@ impl Win {
             if at(seen.y()) < from || at(seen.y() + seen.height()) > to { w.mark_matches() }
         });
         self.scroll.vadjustment().connect_value_changed(move |_| f(()));
+        // Lines that wrap anew move what stands beside them.
+        let m = self.margin.clone();
+        self.scroll.vadjustment().connect_changed(move |_| m.queue_draw());
         let f = self.with(|w, ()| w.sought());
         self.find_text.connect_search_changed(move |_| f(()));
         let f = self.with(|w, ()| w.go_match(true));
@@ -468,7 +580,7 @@ impl Win {
         let on = |name: &str, yes: bool| if let Some(a) = self.win.lookup_action(name).and_downcast::<gio::SimpleAction>() { a.set_enabled(yes) };
         on("undo", p.is_some_and(|p| p.doc.can_undo()));
         on("redo", p.is_some_and(|p| p.doc.can_redo()));
-        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker"] { on(name, p.is_some()) }
+        for name in ["export", "go-on", "quote", "earlier", "find", "replace", "play", "play-here", "back", "on", "slower", "faster", "doubt", "doubt-back", "checked", "unchecked", "speaker", "timing", "said-now", "move-times", "another", "fit"] { on(name, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
             self.doubt.set_visible(doubts > 0);
@@ -717,7 +829,8 @@ impl Win {
         let Some(p) = &self.player else { return self.toast(&t("GStreamer is missing on this computer, so Ravn cannot play sound.")) };
         if p.is_playing() {
             p.pause();
-            let back = Settings::load().step_back * p.speed();
+            // "It is said now" must be now.
+            let back = if self.timing.reveals_child() { 0.0 } else { Settings::load().step_back * p.speed() };
             if back > 0.0 { p.seek((p.time() - back).max(0.0)) }
         } else {
             self.following.set(true);
@@ -734,6 +847,58 @@ impl Win {
         self.following.set(true);
         self.show_play();
     }
+    /// The recording goes to where the sentence at the cursor begins, and plays on if it played.
+    fn go_sentence(&self) {
+        let picked = self.view.buffer().has_selection();
+        if picked || self.timing.reveals_child() || !Settings::load().click_goes || !self.open.borrow().as_ref().is_some_and(|o| o.recording.is_file()) { return }
+        let at = self.cursor();
+        let Some(to) = self.doc(|p| (!p.untimed && !p.doc.turns.is_empty()).then(|| p.doc.sentence_at(at))).flatten() else { return };
+        self.measure("went");
+        self.seek(to);
+        // The word is marked where it stands: the text must not move under the pointer.
+        self.show_said(false);
+        self.following.set(true);
+        self.show_follow();
+    }
+
+    // ---- timing ----
+
+    fn show_timing(&self, on: bool) {
+        if on {
+            if let Some(why) = self.doc(|p| p.not_timed()).flatten() { return self.toast(&t(why)) }
+            self.find_bar.set_search_mode(false);
+            self.timed();
+        }
+        self.timing.set_reveal_child(on);
+        self.view.grab_focus();
+    }
+    /// The times are others: say so everywhere they are shown.
+    fn timed(&self) {
+        let pins = self.doc(|p| p.doc.pins.clone()).unwrap_or_default();
+        self.tie.set_label(&match pins[..] {
+            [] => t("Play, and stop at a word you hear. Click that word, and say:"),
+            [a] => fill("Tied at {time}. If it slips later on, do the same near the end.", &[("time", &clock(a))]),
+            [a, b, ..] => fill("Tied at {a} and {b}, and stretched between them.", &[("a", &clock(a.min(b))), ("b", &clock(a.max(b)))]),
+        });
+        self.margin.queue_draw();
+        self.said.set(None);
+        self.show_said(false);
+    }
+    fn move_times(&self, by: f64) {
+        let (at, picked) = (self.cursor(), self.view.buffer().has_selection().then(|| self.turns()).flatten());
+        let some = picked.is_some();
+        let went = self.doc(|p| p.shift(picked, by, at)).unwrap_or(0.0);
+        if went == 0.0 { return if some { self.toast(&t("There is no more room between the turns beside it.")) } }
+        self.touched();
+        self.timed();
+    }
+    fn said_now(&self) {
+        let (at, now) = (self.cursor(), self.player.as_ref().map_or(0.0, Player::time));
+        if self.doc(|p| p.said_now(at, now)) != Some(true) { return self.toast(&t("That does not fit with where the text is tied already. Is it the right word?")) }
+        self.touched();
+        self.timed();
+    }
+
     fn seek(&self, to: f64) { if let Some(p) = &self.player { p.seek(to) } self.show_time() }
     /// Go to a moment of the sound, and show the text there.
     fn go(&self, to: f64) { self.seek(to); self.following.set(true); self.show_said(true) }
@@ -775,7 +940,7 @@ impl Win {
     /// Mark the word that is being said, and keep it in sight while the view follows.
     fn show_said(&self, go: bool) {
         let now = self.player.as_ref().map_or(0.0, Player::time);
-        let (span, word) = self.doc(|p| p.doc.word_at_time(now).filter(|_| !p.untimed).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
+        let (span, word) = self.doc(|p| p.doc.word_at_time(now + ravn_core::doc::NEARLY).filter(|_| !p.untimed).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
         if self.sound.word.replace(word) != word { self.draw_waves() }
         if span == self.said.get() && !go { return self.show_follow() }
         let b = self.view.buffer();
@@ -977,17 +1142,41 @@ impl Win {
     fn find_sound(&self, recording: &Path, time: f64) {
         let Some(p) = &self.player else { return };
         if !recording.is_file() { return }
-        let f = self.with(|w, whole: bool| {
-            if let Some(p) = &w.player { p.pause() }
-            w.show_play();
-            if !whole { w.toast(&t("This computer cannot play the recording. The text can still be corrected.")) }
-        });
-        p.open(recording, f);
+        self.play_file(recording, Settings::load().video);
         self.read_waves(recording);
         p.set_speed(Settings::load().speed);
         if time > 0.0 { p.seek(time) }
         self.show_speed();
         self.show_time();
+    }
+    fn play_file(&self, recording: &Path, picture: bool) {
+        let Some(p) = &self.player else { return };
+        self.frame.set_visible(false);
+        self.film.set_paintable(gdk::Paintable::NONE);
+        let file = recording.to_path_buf();
+        let f = self.with(move |w, whole: bool| {
+            if !whole && picture {
+                // The sound may be all right where the picture is not.
+                let (w, file, at) = (w.clone(), file.clone(), w.player.as_ref().map_or(0.0, Player::time));
+                glib::idle_add_local_once(move || { w.play_file(&file, false); w.seek(at); w.show_play() });
+                return
+            }
+            if let Some(p) = &w.player { p.pause() }
+            w.show_play();
+            if !whole { w.toast(&t("This computer cannot play the recording. The text can still be corrected.")) }
+        });
+        p.open(recording, picture, f);
+    }
+    /// A picture that is hidden is not worked on either.
+    fn show_video(&self, on: bool) {
+        Settings::change(|s| s.video = on);
+        let Some(recording) = self.open.borrow().as_ref().map(|o| o.recording.clone()).filter(|r| r.is_file()) else { return };
+        let Some(p) = &self.player else { return };
+        let (at, playing) = (p.time(), p.is_playing());
+        self.play_file(&recording, on);
+        p.seek(at);
+        if playing { p.play() }
+        self.show_play();
     }
 
     fn draw_waves(&self) { if let Some(s) = self.strip.get() { s.queue_draw() } }
@@ -1032,13 +1221,24 @@ impl Win {
     fn finish_or_find(&self) {
         let (there, untimed) = self.open.borrow().as_ref().map_or((false, false), |o| (o.recording.is_file(), o.project.untimed));
         if there { return if untimed { self.fit() } else { self.listen() } }
-        let f = self.with(|w, path: PathBuf| {
-            if let Some(o) = w.open.borrow_mut().as_mut() { o.recording = path.clone(); o.project.media = path.clone(); }
-            w.touched();
-            w.find_sound(&path, 0.0);
-            w.say_state();
-        });
+        self.find_recording();
+    }
+    /// The recording is somewhere else, or it is another one of the same: the camera's, and not the recorder's.
+    fn find_recording(&self) {
+        if self.engine.borrow().is_some() { return self.toast(&t("Ravn is still writing. Choose another recording when it is done.")) }
+        let f = self.with(|w, path: PathBuf| w.use_recording(&path));
         gtk::FileDialog::builder().title(t("Where is the recording?")).build().open(Some(&self.win), gio::Cancellable::NONE, move |r| if let Some(p) = r.ok().and_then(|f| f.path()) { f(p) });
+    }
+
+    fn use_recording(&self, path: &Path) {
+        let before = self.open.borrow_mut().as_mut().map(|o| { let was = std::mem::replace(&mut o.recording, path.into()); o.project.media = path.into(); was });
+        // Another one has a length of its own.  The outline tells it.
+        let other = before.is_some_and(|b| b.is_file() && b != path);
+        if other { self.doc(|p| p.duration = 0.0); self.show_length(0.0) }
+        self.touched();
+        self.find_sound(path, 0.0);
+        self.say_state();
+        if other && self.doc(|p| p.not_timed().is_none()) == Some(true) { self.show_timing(true) }
     }
 
     fn save(&self) {
@@ -1136,7 +1336,7 @@ impl Win {
             Event::Done => {
                 let all = self.fitting.take().unwrap_or_default();
                 let fits = self.doc(|p| p.fit(&all)) == Some(true);
-                if fits { self.touched(); self.allow(); self.margin.queue_draw(); self.show_said(true) }
+                if fits { self.touched(); self.timed(); self.show_said(true) }
                 self.toast(&t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." }));
             }
             _ => {}
@@ -1299,6 +1499,9 @@ impl Win {
         back.set_value(now.step_back);
         back.connect_value_notify(|r| { let v = r.value(); Settings::change(|s| s.step_back = v) });
         playing.add(&back);
+        let goes = adw::SwitchRow::builder().title(t("A click in the text goes there")).subtitle(t("In the recording, to where the sentence begins.")).active(now.click_goes).build();
+        goes.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.click_goes = v) });
+        playing.add(&goes);
         let look = adw::PreferencesGroup::builder().title(t("Colours")).build();
         let own = adw::SwitchRow::builder().title(t("The computer's colours")).subtitle(t("In place of Ravn's own. On Omarchy they follow the theme.")).active(now.computer_colours).build();
         own.connect_active_notify(|r| { let v = r.is_active(); Settings::change(|s| s.computer_colours = v); crate::colours::wear() });
@@ -1331,9 +1534,9 @@ impl Win {
     fn keys(&self) {
         let d = adw::Dialog::builder().title(t("Keys")).content_width(440).build();
         let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
-        for (what, key) in [("Play and stop", "Tab"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
+        for (what, key) in [("Play and stop", "Tab"), ("Go to a sentence", "Click"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
             ("The turn before, or after", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("The next doubtful word", "F8"),
-            ("Checked to here", "Ctrl+Enter"), ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E")] {
+            ("Checked to here", "Ctrl+Enter"), ("The first turn that is not checked", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Move the times", "Ctrl+T"), ("Show or hide the video", "F9"), ("Export", "Ctrl+E")] {
             let row = adw::ActionRow::builder().title(t(what)).build();
             row.add_suffix(&gtk::Label::builder().label(t(key)).css_classes(["quiet"]).build());
             list.append(&row);

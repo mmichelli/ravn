@@ -65,6 +65,7 @@ renaming a speaker and typing a letter are undone in the same way.
 | Key | Does |
 |---|---|
 | Tab, or Ctrl+Space | play and stop; stopping steps back 1.5 s (can be set, also to nothing) |
+| Click in the text | the recording goes to the start of that sentence; it plays on if it played, and stays stopped if it did not |
 | Ctrl+click on a word, Ctrl+J | play from that word |
 | Alt+← / Alt+→ | five seconds back or on |
 | Alt+− / Alt++ | slower, faster (0.5 to 2, same pitch) |
@@ -75,9 +76,35 @@ renaming a speaker and typing a letter are undone in the same way.
 | Ctrl+Enter / Ctrl+Shift+Enter | checked up to here, not checked from here on |
 | Ctrl+F / Ctrl+H | find, find and replace |
 | Ctrl+Shift+C | copy as a quote, with who said it and when |
+| Ctrl+T | timing: move the times, or tie them to the recording |
+| F9 | show or hide the video |
 
-The word being said is marked. The view follows it only until the user types, scrolls or clicks, and
-again when they press play. When the word is out of sight, "Back to the sound" is offered.
+The word being said is marked. The view follows it only until the user types or scrolls, and
+again when they press play or click in the text. Selecting with the mouse moves nothing. Those who click only to correct can
+turn the going off in the settings. A click never makes the text move under the pointer. When the word is out of sight, "Back to the sound" is offered.
+
+### Video
+
+A recording with a picture shows it: to the right of the text, above it when the window is narrower than 900. A click on it plays
+and stops. It is made small (at most 854 × 480) before it reaches the window, frames that come too late are dropped, and a hidden
+picture is not decoded at all, so that an old machine loses nothing by it. When the picture cannot be shown, the sound still plays.
+
+### Timing
+
+For a text whose times do not match: subtitles made for another cut, the sound from a recorder and the picture from a camera.
+A bar over the text (Ctrl+T), not a dialog, because one must play and click while it is open.
+
+- **Move** the times by 0.1 or 1 second, earlier or later: all of them, or the turns selected. Turns selected stop at their neighbours.
+- **"It is said now."** Stop where a word is heard, click the word, press the button. The first such point moves everything. One more, at
+  least a minute away, holds the first where it is and stretches what lies between and beyond: that is what drift needs. A new point near
+  an old one takes its place. Two points that would change the speed by more than a quarter are refused. The points are kept in the file.
+- **Find them in the recording**: Ravn listens and gives each word its time, as for a text without times. Also right when something is cut out in the middle.
+- While the bar is open a click does not move the recording, and stopping does not step back: "now" must stay now.
+- **Another recording** can be chosen for the text; then the bar opens by itself.
+
+It changes no letter. It can be undone like anything else; pressing the same button again and again is one step. How far it is checked
+follows the turns and not the clock. What falls before the start of the recording keeps its place in the text, reads 0:00, and is left out of
+subtitles. Times are moved only when all is written down: until then they are the recording's own.
 
 ### Sound waves
 

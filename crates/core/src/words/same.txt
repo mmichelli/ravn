@@ -19,3 +19,4 @@ Tab
 Ctrl+Shift+C
 Ctrl+,
 Zoom
+Ctrl+T

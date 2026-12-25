@@ -67,6 +67,8 @@ the **text** with its margin, and the **player**.
 
 - **Margin**: time in muted, name in the person's colour, only when somebody else begins. A quiet bar 3 wide beside what has been checked.
   All of it can be pressed: who is this?
+- **The video**, when there is one: corners as on cards, no frame, at least 320 wide beside the text or 150 high above it. The edge between can be dragged.
+- **The timing bar**, when asked for: under the title bar like the find bar; one sentence that says what to do next, one main button.
 - **The whole recording**: a slider as a line 3 high along the top edge of the player, heather as far as it has been played. Its handle shows
   when it is pointed at or has the focus.
 - **The controls**, one row: five seconds back, play, five seconds on, time, the sound close by, the length, speed.

@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 /// How sure a model was that does not say (NB-Whisper).  It is not the same as being sure.
 pub const UNKNOWN: f32 = -1.0;
 
+/// A player that was sent to where a word begins may stop a hair before it: that is still the word.
+pub const NEARLY: f64 = 0.02;
+
 /// A word: where it is in its turn's text, in characters, and when it was said, in seconds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "(usize, usize, f64, f64, f32)", into = "(usize, usize, f64, f64, f32)")]
@@ -84,7 +87,12 @@ struct Step {
     cursor_after: usize,
     /// Where typing would go on, while this step is a run of typing.
     typing: Option<usize>,
+    timing: Option<Timing>,
 }
+
+/// A step that moved the times: whether it was a small push that the next one goes on with, and the pins before and after.
+#[derive(Debug, Clone)]
+struct Timing { push: bool, before: Vec<f64>, after: Vec<f64> }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Doc {
@@ -94,6 +102,9 @@ pub struct Doc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     voices: Vec<usize>,
     pub turns: Vec<Turn>,
+    /// The moments the user has tied a word to: at most two, the times of today.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<f64>,
     /// Names for voices still to be heard, from those Ravn knows.
     #[serde(skip)]
     known: std::collections::BTreeMap<usize, String>,
@@ -294,6 +305,37 @@ impl Doc {
         t.words.iter().find(|w| c < w.at + w.len).map_or_else(|| t.ends(), |w| w.start)
     }
 
+    /// When the sentence at a character begins, within its turn.
+    pub fn sentence_at(&self, at: usize) -> f64 {
+        let (i, c) = self.place(at);
+        let Some(t) = self.turns.get(i) else { return 0.0 };
+        let Some(last) = t.words.len().checked_sub(1) else { return t.starts() };
+        let mut w = t.words.iter().position(|w| c < w.at + w.len).unwrap_or(last);
+        // "kl. ti" is no new sentence.
+        let begins = |w: usize| t.word(&t.words[w - 1]).trim_end_matches(['"', '”', '»', ')', '\'']).ends_with(['.', '?', '!', '…']) && !t.word(&t.words[w]).starts_with(char::is_lowercase);
+        while w > 0 && !begins(w) { w -= 1 }
+        t.words[w].start
+    }
+
+    /// Give these turns other times, and the pins with them.  No letter changes.  `push`: goes on with a push just before it.
+    pub(crate) fn retime(&mut self, turns: std::ops::RangeInclusive<usize>, push: bool, pins: Vec<f64>, cursor: usize, time: impl Fn(f64) -> f64) {
+        let (first, last) = (*turns.start(), *turns.end());
+        let before = self.turns[first..=last].to_vec();
+        for t in &mut self.turns[first..=last] {
+            (t.start, t.end) = (time(t.start), time(t.end));
+            for w in &mut t.words { (w.start, w.end) = (time(w.start), time(w.end)) }
+        }
+        let after = self.turns[first..=last].to_vec();
+        self.hole = None;
+        let was = std::mem::replace(&mut self.pins, pins.clone());
+        let same = push && self.redo.is_empty();
+        if let Some(s) = self.undo.last_mut().filter(|s| same && s.first == first && s.after.len() == after.len()) {
+            if let Some(t) = s.timing.as_mut().filter(|t| t.push) { (s.after, t.after) = (after, pins); return }
+        }
+        let speakers = self.speakers.clone();
+        self.push(Step { first, before, after, speakers_before: speakers.clone(), speakers_after: speakers, cursor_before: cursor, cursor_after: cursor, typing: None, timing: Some(Timing { push, before: was, after: pins }) });
+    }
+
     /// Where a word is in the text: its first character, and its length.
     pub fn span(&self, turn: usize, word: usize) -> Option<(usize, usize)> {
         let w = self.turns.get(turn)?.words.get(word)?;
@@ -354,13 +396,13 @@ impl Doc {
             step.cursor_after = cursor;
             step.typing = typing;
         } else {
-            self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing });
+            self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing, timing: None });
         }
         Change { cursor, ..difference(start, &old, &now) }
     }
 
     /// Nothing before this can be undone any more: the words have other times.
-    pub(crate) fn forget(&mut self) { self.undo.clear(); self.redo.clear() }
+    pub(crate) fn forget(&mut self) { self.undo.clear(); self.redo.clear(); self.pins.clear() }
     fn push(&mut self, step: Step) { self.undo.push(step); self.redo.clear() }
 
     /// Change turns `first..first + n` in one step that can be undone.
@@ -373,7 +415,7 @@ impl Doc {
         self.turns.splice(first..first + n, after.iter().cloned());
         let start = self.offset(first);
         let done = Change { cursor, ..difference(start, &joined(&before), &joined(&after)) };
-        self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None });
+        self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None, timing: None });
         done
     }
 
@@ -401,7 +443,7 @@ impl Doc {
     }
 
     /// What is kept in the file, without what can be undone.
-    pub(crate) fn plain(&self) -> Doc { Doc { speakers: self.speakers.clone(), voices: self.voices.clone(), turns: self.turns.clone(), ..Doc::default() } }
+    pub(crate) fn plain(&self) -> Doc { Doc { speakers: self.speakers.clone(), voices: self.voices.clone(), turns: self.turns.clone(), pins: self.pins.clone(), ..Doc::default() } }
 
     /// Just read from a file: false when it speaks of people who are not in it.
     pub(crate) fn mend(&mut self, finished: bool) -> bool {
@@ -475,6 +517,7 @@ impl Doc {
     pub fn undo(&mut self) -> Option<Change> {
         let mut step = self.undo.pop()?;
         step.typing = None;
+        if let Some(t) = &step.timing { self.pins = t.before.clone() }
         self.names(&step.speakers_before);
         let change = self.swap(step.first, step.after.len(), &step.before, step.cursor_before);
         self.redo.push(step);
@@ -483,6 +526,7 @@ impl Doc {
 
     pub fn redo(&mut self) -> Option<Change> {
         let step = self.redo.pop()?;
+        if let Some(t) = &step.timing { self.pins = t.after.clone() }
         self.names(&step.speakers_after);
         let change = self.swap(step.first, step.before.len(), &step.after, step.cursor_after);
         self.undo.push(step);

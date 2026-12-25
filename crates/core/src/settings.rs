@@ -12,12 +12,16 @@ pub struct Settings {
     /// The languages spoken in the last recording, for the next one.
     pub languages: Vec<String>,
     pub speed: f64,
+    /// A click in the text goes there in the recording.
+    pub click_goes: bool,
+    /// Show the picture of a recording that has one.
+    pub video: bool,
     /// Transcripts, the latest first.
     #[serde(with = "crate::path_text::all")]
     pub recent: Vec<PathBuf>,
 }
 impl Default for Settings {
-    fn default() -> Self { Settings { computer_colours: false, step_back: 1.5, languages: Vec::new(), speed: 1.0, recent: Vec::new() } }
+    fn default() -> Self { Settings { computer_colours: false, step_back: 1.5, languages: Vec::new(), speed: 1.0, click_goes: true, video: true, recent: Vec::new() } }
 }
 
 impl Settings {

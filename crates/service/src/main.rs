@@ -15,7 +15,7 @@
 //!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
 //!         by the same; "time" is "" as long as it is not known; "who" is the speaker's number from 0, or null; "doubts" are places in the line
 //!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"known":[true|false|null],"note","progress"|null,
-//!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved"}
+//!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved","pins":[seconds…],"not_timed": why the times cannot be moved | null}
 //!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them.
 //!         "known" is by the same numbers: true for those whose voice is known, null for one who has no name yet, only "Speaker 2"
 //!
@@ -36,7 +36,10 @@
 //!   doubt    at, back?                                        → "place": [at,len] | null, and a toast when there is none
 //!   check    at, on                                           → checked up to and with the turn at a place, or not from it
 //!   said     time                                             → "place": [at,len] | null: the word being said; "times": [start,end] | null: when
-//!   time     at                                               → "time"
+//!   time     at, sentence?                                    → "time": when the word there is said, or with sentence when its sentence begins: where a
+//!              click goes (unless something was selected, the timing bar is open, or "click_goes" is off); null while there are no times
+//!   shift    time (seconds, less than 0 for earlier), from?, to?  → moves the times of all, or of the turns from … to; a toast when they have no room
+//!   tie      at, time                                         → the word at a place is said at this moment.  "pins" in the state are the moments tied so far
 //!   place    at, time                                         → keeps where the user is
 //!   know     who, on                                          → learn a speaker's voice from what they say here, to be named by itself in later
 //!              recordings, or forget it.  Learning takes a moment: a toast and a new state say how it went.  Ask only for people with a name
@@ -54,7 +57,7 @@
 //!   recording path                                            → this is where the recording is
 //!   versions                                                  → "versions": [{"when" (seconds since 1970),"path"}]
 //!   restore  path                                             → "path": a copy beside the transcript, to open in another window
-//!   settings speed?, computer_colours?, step_back?            → kept
+//!   settings speed?, computer_colours?, step_back?, click_goes?, video?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
 use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
@@ -67,7 +70,7 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
@@ -196,7 +199,7 @@ impl App {
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path.to_string_lossy(), "recording": there.then(|| o.recording.to_string_lossy()), "duration": p.duration,
             "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "known": p.doc.speakers.iter().map(|s| voices::named(&s.name).then(|| self.voices.knows(&s.name))).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
-            "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(),
+            "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(), "pins": p.doc.pins, "not_timed": p.not_timed().map(t),
         })
     }
 
@@ -304,6 +307,8 @@ impl App {
                 Settings::change(&self.data, |s| {
                     if let Some(v) = r.speed { s.speed = v.clamp(0.5, 2.0) }
                     if let Some(v) = r.computer_colours { s.computer_colours = v }
+                    if let Some(v) = r.click_goes { s.click_goes = v }
+                    if let Some(v) = r.video { s.video = v }
                     if let Some(v) = r.step_back { s.step_back = v.clamp(0.0, 10.0) }
                 });
                 return Ok(());
@@ -316,8 +321,8 @@ impl App {
         let o = self.open.as_ref().expect("looked at above");
         match r.cmd.as_str() {
             "edit" => { let end = self.inn(r.at + r.removed); self.change(out, |p| Some(p.doc.edit(at, end - at, &r.text)), true); }
-            "undo" => { self.change(out, |p| p.doc.undo(), true); }
-            "redo" => { self.change(out, |p| p.doc.redo(), true); }
+            "undo" => { self.change(out, Project::undo, true); }
+            "redo" => { self.change(out, Project::redo, true); }
             "speaker" => {
                 if r.who >= o.project.doc.speakers.len() { out.insert("toast".into(), json!(fill("There is no speaker {n}. Click in the margin to add one.", &[("n", &(r.who + 1))]))); return Ok(()) }
                 let (turns, cursor) = (self.turns(r), self.inn(r.from));
@@ -365,11 +370,21 @@ impl App {
                 self.show(out);
             }
             "said" => {
-                let found = o.project.doc.word_at_time(r.time).filter(|_| !o.project.untimed).and_then(|(t, w)| Some((o.project.doc.span(t, w)?, &o.project.doc.turns[t].words[w])));
+                let found = o.project.doc.word_at_time(r.time + ravn_core::doc::NEARLY).filter(|_| !o.project.untimed).and_then(|(t, w)| Some((o.project.doc.span(t, w)?, &o.project.doc.turns[t].words[w])));
                 out.insert("place".into(), json!(found.map(|(p, _)| self.places(&[p])[0])));
                 out.insert("times".into(), json!(found.map(|(_, w)| (w.start, w.end))));
             }
-            "time" => { out.insert("time".into(), json!(o.project.doc.time_at(at))); }
+            "time" => { out.insert("time".into(), if o.project.untimed { Value::Null } else { json!(if r.sentence { o.project.doc.sentence_at(at) } else { o.project.doc.time_at(at) }) }); }
+            "shift" | "tie" => {
+                if let Some(why) = o.project.not_timed() { return Err(t(why)) }
+                let some = r.to.as_u64().filter(|&to| to as usize > r.from);
+                let (turns, cursor) = (some.map(|_| self.turns(r)), self.inn(r.from));
+                let o = self.open.as_mut().expect("looked at above");
+                let done = if r.cmd == "tie" { o.project.said_now(at, r.time) } else { o.project.shift(turns, r.time, cursor) != 0.0 };
+                if done { o.saver.changed(); self.show(out) }
+                else if r.cmd == "tie" { out.insert("toast".into(), json!(t("That does not fit with where the text is tied already. Is it the right word?"))); }
+                else if some.is_some() { out.insert("toast".into(), json!(t("There is no more room between the turns beside it."))); }
+            }
             "place" => {
                 let o = self.open.as_mut().expect("looked at above");
                 // Kept with the next change, or when the window closes: looking around is no reason to write to the disk.
@@ -404,6 +419,8 @@ impl App {
             "stop" => { self.fitting = None; self.stop(); self.show(out) }
             "recording" => {
                 let o = self.open.as_mut().expect("looked at above");
+                // Another one has a length of its own.  The waves tell it.
+                if o.recording.is_file() && o.recording != Path::new(&r.path) { o.project.duration = 0.0 }
                 (o.recording, o.project.media) = (r.path.clone().into(), r.path.clone().into());
                 self.there = o.recording.is_file();
                 o.saver.changed();

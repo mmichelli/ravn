@@ -108,7 +108,8 @@ pub fn cues(doc: &Doc) -> Vec<Cue> {
     let mut out: Vec<Cue> = Vec::new();
     for turn in &doc.turns {
         let who = name(doc, turn).to_string();
-        let words: Vec<(&str, f64, f64)> = turn.words.iter().map(|w| (turn.word(w), w.start, w.end)).collect();
+        // What was said before the recording begins cannot be shown in it.
+        let words: Vec<(&str, f64, f64)> = turn.words.iter().filter(|w| w.end > 0.0).map(|w| (turn.word(w), w.start, w.end)).collect();
         let mut i = 0;
         while i < words.len() {
             // As many words as fit, then back to the best place to break among them.
