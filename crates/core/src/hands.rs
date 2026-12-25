@@ -79,9 +79,9 @@ pub struct Hands {
 #[derive(Debug, Default)]
 struct Typing { begun: bool, coming: Option<(usize, usize)>, from: usize, to: usize, now: usize, runs: Vec<usize>, times: usize, keys: Vec<char> }
 
-/// What was yanked: where, over how many letters, which of what is kept, and how many changes are still to come of it.
+/// What was yanked: where, over how many letters, which of what is kept, how many changes are still to come of it, and how many steps there were before.
 #[derive(Debug, Clone, Copy)]
-struct Yank { at: usize, over: usize, which: usize, changes: usize }
+struct Yank { at: usize, over: usize, which: usize, changes: usize, steps: usize }
 
 /// Why there is nothing to do: more keys are to come, or it is no command.
 enum Stop { More, No }
@@ -352,7 +352,7 @@ impl Hands {
     /// Whether Emacs' mark is set.  While it is, each key is to be asked about.
     pub fn marked(&self) -> bool { self.mark.is_some() }
     /// The mark is where the selection begins; when it is not, the cursor went somewhere else.
-    fn region(&mut self, selected: (usize, usize)) -> bool { self.mark = self.mark.filter(|m| *m == selected.0); self.mark.is_some() }
+    pub fn region(&mut self, selected: (usize, usize)) -> bool { self.mark = self.mark.filter(|m| *m == selected.0); self.mark.is_some() }
 
     /// Emacs with the mark set: the arrows select, and what is typed takes the place of nothing.
     fn with_mark(&mut self, doc: &Doc, key: &Key, typed: Option<char>, selected: (usize, usize)) -> Option<Vec<Do>> {
@@ -685,7 +685,7 @@ impl Hands {
             let (from, to) = if self.keys == Keys::Emacs && self.region(selected) { (at, at) } else { (from, to) };
             if self.keys == Keys::Emacs {
                 if self.ring.last() != Some(&text) { self.ring.push(text.clone()) }
-                self.yanked = Some(Yank { at: from, over: to - from, which: self.ring.len() - 1, changes: 1 });
+                self.yanked = Some(Yank { at: from, over: to - from, which: self.ring.len() - 1, changes: 1, steps: doc.steps() });
             }
             return vec![Do::Edit(from, to - from, text)];
         }
@@ -753,7 +753,7 @@ impl Hands {
             }
             "paste" => return vec![Do::Paste(false, 1)],
             "paste-older" => {
-                let Some(y) = yanked else { return vec![] };
+                let Some(y) = yanked.filter(|y| doc.steps() == y.steps + 1) else { return vec![] };
                 let which = y.which.checked_sub(1).unwrap_or(self.ring.len() - 1);
                 let text = self.ring[which].clone();
                 self.kept = (text.clone(), false);
@@ -887,6 +887,7 @@ mod tests {
                     Do::Paste(after, n) => { let c = self.clipboard.clone(); let more = self.hands.paste(&self.doc, c.as_deref(), after, n, self.at); self.does(more, runs.clone()) }
                     Do::Run(id @ ("undo" | "redo")) => if let Some(c) = if id == "undo" { self.doc.undo() } else { self.doc.redo() } { let at = self.hands.undone(&c); self.at = (at, at) },
                     Do::Run(id) => self.ran.push(id),
+                    Do::Copy(_) => self.doc.copied(),
                     _ => {}
                 }
             }
@@ -1049,6 +1050,12 @@ mod tests {
         let mut e = Editor::new(Keys::Emacs, "|one\ntwo\nthree");
         e.run("delete-rest delete-rest text-end turn-start paste");
         assert_eq!((e.is().as_str(), who(&e)), ("two\none\n|three", vec![1, 0, 2]));
+        // The same words, but copied from somebody else; and what was taken out and is back.
+        for (keys, speakers) in [("ddGyyggp", vec![1, 1, 2]), ("dduGyyggp", vec![0, 0, 1, 2]), ("ddpujp", vec![1, 2, 0])] {
+            let mut e = Editor::new(Keys::Vim, "|ja\ntwo\nja");
+            e.keys(keys);
+            assert_eq!(who(&e), speakers, "{keys}");
+        }
         // Somebody turned out to be somebody else while their turn was away.
         let mut e = Editor::new(Keys::Vim, "|one\ntwo\nthree");
         e.keys("dd");
@@ -1125,6 +1132,16 @@ mod tests {
         e.run("delete-word-on letter-on delete-word-on paste paste-older");
         assert_eq!(e.is(), " abc| x");
         assert_eq!(e.run("paste-older").is(), " abd| x");
+        // Not when something else was done since.
+        let n = e.doc.speakers.len();
+        e.run("paste");
+        let who = e.doc.speaker_named("Somebody new");
+        assert_eq!(who, n);
+        e.doc.set_speaker(0..=0, Some(who), 0);
+        let now = e.is();
+        assert_eq!((e.run("paste-older").is(), e.doc.turns[0].speaker), (now, Some(who)));
+        let mut e = Editor::new(Keys::Emacs, "|abc abd x");
+        e.run("delete-word-on letter-on delete-word-on paste");
         e.clipboard = Some("\nnew".into());
         e.run("letter-on paste");
         e.clipboard = None;

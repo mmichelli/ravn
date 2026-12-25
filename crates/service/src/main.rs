@@ -73,6 +73,7 @@
 //!   run      text (a command in "keys" that "actions" does not have, as "word-back"), from, to → "do".  Only while the text has the focus; elsewhere
 //!              the key does what it does in a field, and "cancel" closes the find bar
 //!   paste    text (what is on the clipboard) or kept: true when that is what "copy" last put there, on, count (both as they came), from, to → "do"
+//!   copied                                                    → the system copied or cut something in the text, not a "copy" of ours.  Say it before the "edit" of a cut
 //!   rest     from, to          → "cursor": n | null, where it belongs instead.  Ask when all of a "do" is done, and when the selection has come to rest otherwise
 //!   go       to (the cursor), on (forward, not back)            → "cursor": n | null, where one was before a jump
 //!              All five say "block" (the cursor covers a letter, as in Vim outside insert), "waits" (for another key) and "mark" (Emacs' is set).  "do" is a list, to be done in order:
@@ -208,7 +209,7 @@ impl App {
                 Do::Run("redo") => self.undo(Project::redo).map(|c| json!(["change", c])),
                 Do::Run(id) => Some(json!(["run", id])),
                 Do::Select(a, z) => Some(json!(["select", self.out(a), self.out(z)])),
-                Do::Copy(text) => Some(json!(["copy", text])),
+                Do::Copy(text) => { if let Some(o) = &mut self.open { o.project.doc.copied() } Some(json!(["copy", text])) }
                 Do::Paste(after, n) => { self.pasting.clone_from(&runs); Some(json!(["paste", after, n])) }
                 Do::Rows(n, on) => Some(json!(["rows", n, on])),
                 Do::Halves(n, on) => Some(json!(["halves", n, on])),
@@ -465,6 +466,7 @@ impl App {
                 out.insert("change".into(), change);
                 self.show(out);
             },
+            "copied" => if let Some(o) = &mut self.open { o.project.doc.copied() },
             "press" | "run" | "paste" | "rest" | "go" => return self.hands(r, out),
             "put" => {
                 let (turns, cursor) = (self.turns(r), self.inn(r.from));

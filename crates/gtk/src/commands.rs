@@ -96,6 +96,10 @@ pub fn listen(win: &Win) {
         if on.current_event().and_then(|e| e.downcast::<gdk::KeyEvent>().ok()).is_some_and(|e| e.is_modifier()) { return glib::Propagation::Proceed }
         let (named, in_text) = (pressed(key, code, on.group() as i32, held), w.in_text());
         if in_text && !KEYMAP.with_borrow(|m| m.waits() || named.iter().flatten().any(|k| m.theirs(k))) {
+            // An accent, or the key that puts letters together: the letter comes after it.
+            let begins = key == gdk::Key::Multi_key || key.name().is_some_and(|n| n.starts_with("dead_"));
+            if w.letters_are_commands() { if begins && writes(key, held).is_none() { return glib::Propagation::Stop } }
+            else if KEYS.get() == Keys::Emacs && (begins || key == gdk::Key::Return || writes(key, held).is_some()) { w.let_go(); return glib::Propagation::Proceed }
             // "[" is on another key on many keyboards.
             let sign = key.to_unicode().filter(|c| c.is_ascii_punctuation()).map(String::from);
             if let Some(k) = &named[0] { if w.press(&Key { name: sign.unwrap_or(k.name.clone()), ..k.clone() }, writes(key, held)) { return glib::Propagation::Stop } }

@@ -56,6 +56,8 @@ pub struct Win {
     hands: RefCell<Hands>, stood: Cell<usize>,
     /// Whether what is on the clipboard was put there by the hands.
     ours: Cell<bool>, copying: Cell<bool>,
+    /// Whether whole words are looked for only because of the word that is looked for now.
+    only_this: Cell<bool>,
     /// How many doubtful words there are, and whether the window is too narrow to say so.
     doubts: Cell<usize>, narrow: Cell<bool>,
     /// The letter that wears Vim's cursor.
@@ -134,7 +136,7 @@ impl Win {
                 timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(1.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build(),
                 picked: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).build(), style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
                 fonts: ["Sans", "Serif", "Mono"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Normal", "Loose"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
-                hands: Default::default(), stood: Cell::default(), ours: Cell::default(), copying: Cell::default(), blocked: Cell::default(), doubts: Cell::default(), narrow: Cell::default(), laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
+                hands: Default::default(), stood: Cell::default(), ours: Cell::default(), copying: Cell::default(), only_this: Cell::default(), blocked: Cell::default(), doubts: Cell::default(), narrow: Cell::default(), laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
@@ -544,6 +546,16 @@ impl Win {
             let f = w.with(|w, ()| w.typed_over.set(None));
             glib::idle_add_local_full(glib::Priority::HIGH, move || { f(()); glib::ControlFlow::Break });
         });
+        // Pasting is one change, also over what is selected.
+        let w = self.weak();
+        self.view.connect_paste_clipboard(move |v| {
+            v.stop_signal_emission_by_name("paste-clipboard");
+            if let Some(w) = w.upgrade() { w.paste_text() }
+        });
+        let f = self.with(|w, ()| { w.doc(|p| p.doc.copied()); });
+        self.view.connect_copy_clipboard(move |_| f(()));
+        let f = self.with(|w, ()| { w.doc(|p| p.doc.copied()); });
+        self.view.connect_cut_clipboard(move |_| f(()));
         // The keys that a text view would otherwise take.
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
         let w = self.weak();
@@ -835,7 +847,7 @@ impl Win {
                     self.keep_in_sight();
                 }
                 Do::Edit(at, gone, new) => self.typed(at, gone, &new),
-                Do::Copy(text) => { self.copying.set(true); self.win.clipboard().set_text(&text); self.ours.set(true); self.copying.set(false) }
+                Do::Copy(text) => { self.doc(|p| p.doc.copied()); self.copying.set(true); self.win.clipboard().set_text(&text); self.ours.set(true); self.copying.set(false) }
                 Do::Paste(after, n) => self.paste(after, n, runs.clone()),
                 Do::Run("undo") => self.undo(Project::undo),
                 Do::Run("redo") => self.undo(Project::redo),
@@ -846,7 +858,7 @@ impl Win {
                     let rows = (self.view.visible_rect().height() - self.covered()) / row / 2;
                     self.rows(n * rows.max(1), on);
                 }
-                Do::Find(what, on) => { self.whole.set_active(true); self.find_text.set_text(&what); self.go_match(on) }
+                Do::Find(what, on) => { if !self.whole.is_active() { self.whole.set_active(true); self.only_this.set(true) } self.find_text.set_text(&what); self.go_match(on) }
                 Do::Middle => { self.view.scroll_to_mark(&b.get_insert(), 0.0, true, 0.0, 0.5); }
             }
         }
@@ -864,6 +876,26 @@ impl Win {
             if on { b.move_mark(&b.get_insert(), &at) } else { b.place_cursor(&at) }
         }
     }
+    /// What is on the clipboard, in the place of what is selected.
+    fn paste_text(&self) {
+        let f = self.with(|w, text: Option<String>| {
+            let Some(text) = text.filter(|t| !t.is_empty() && w.view.is_editable()) else { return };
+            let (a, b) = w.selected();
+            let (from, to) = (a.min(b), a.max(b));
+            w.by_hand(from, to - from);
+            w.doc(|p| p.doc.begin());
+            w.typed(from, to - from, &text);
+            w.doc(|p| p.doc.begin());
+            w.rest();
+        });
+        self.win.clipboard().read_text_async(gio::Cancellable::NONE, move |r| f(r.ok().flatten().map(Into::into)));
+    }
+    /// What writes a letter, also with an accent before it, is written at the cursor: in Emacs with the mark set the selection is let go of.
+    pub fn let_go(&self) {
+        let selected = self.selected();
+        if selected.0 != selected.1 && self.hands.borrow_mut().region(selected) { self.place_cursor(selected.1) }
+    }
+    pub fn letters_are_commands(&self) -> bool { self.hands.borrow().block() }
     fn paste(&self, after: bool, n: usize, runs: Vec<usize>) {
         let f = self.with(move |w, text: Option<String>| {
             let selected = w.selected();
@@ -1122,6 +1154,7 @@ impl Win {
         self.with_row.set_visible(replace);
         let b = self.view.buffer();
         if let Some((a, z)) = b.selection_bounds() { let s = b.text(&a, &z, false); if !s.contains('\n') && !s.is_empty() { self.find_text.set_text(&s) } }
+        if self.only_this.take() { self.whole.set_active(false) }
         self.find_bar.set_search_mode(true);
         self.find_text.grab_focus();
         // The bar puts the cursor where it was once it is there: what is typed next is to replace what stands.
