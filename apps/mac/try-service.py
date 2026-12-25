@@ -24,7 +24,7 @@ class Window:
         self.merged = False
         self.rebased = self.crossed = self.events = 0
         threading.Thread(target=lambda: [self.come.put(json.loads(l)) for l in self.p.stdout], daemon=True).start()
-        self.wait(self.ask("hello", data_dir=str(data), engine=str(engine), models=str(models), system="en-GB"))
+        self.hello = self.wait(self.ask("hello", data_dir=str(data), engine=str(engine), models=str(models), system="en-GB"))
 
     def ask(self, cmd, **with_):
         self.id += 1
@@ -139,14 +139,19 @@ class Window:
             for at, n in row["doubts"]: assert " " not in plain(wide(line)[at:at + n]) and at + n <= len(wide(line)), (row, line)
 
 
+def pretend_models(folder):
+    """Files as long as the real ones, with nothing in them."""
+    for name, size in re.findall(r'file\("([^"]+)", "[^"]+", (\d+)', (root / "crates/core/src/models.rs").read_text()):
+        f = folder / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        with f.open("wb") as x: x.truncate(int(size))
+
+
 total, merged = [0, 0, 0], 0
 for seed in range(rounds):
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
-        for name, size in re.findall(r'file\("([^"]+)", "[^"]+", (\d+)', (root / "crates/core/src/models.rs").read_text()):
-            f = t / "models" / name
-            f.parent.mkdir(parents=True, exist_ok=True)
-            with f.open("wb") as x: x.truncate(int(size))
+        pretend_models(t / "models")
         sound, engine = t / "talk.wav", t / "engine"
         sound.write_bytes(b"sound")
         engine.write_text("#!/usr/bin/env python3\nimport json, time\nsay = lambda **k: print(json.dumps(k), flush=True)\nsay(kind='opened', duration=400.0)\n"
@@ -194,5 +199,48 @@ with tempfile.TemporaryDirectory() as t:
     assert w.wait(w.ask("find", text="Isaksen", whole=False, also=[]))["also"] == []
     w.wait(w.ask("edit", at=0, removed=0, text="Hello! "))
     assert w.wait(w.ask("close"))["ok"] and "Hello! Thank you" in (t / "interview.ravn").read_text()
+    w.p.stdin.close()
+# A text without times, imported beside its recording: the waves come, the times are found, and no letter is changed.
+with tempfile.TemporaryDirectory() as t:
+    t = Path(t)
+    pretend_models(t / "models")
+    engine, words = t / "engine", "Thank you for coming Ola shall we start with the winter".split()
+    turn = {"speaker": 0, "text": " ".join(words), "words": [], "start": 1.0, "end": 1.0 + len(words) / 2 - 0.1, "lang": "en"}
+    at = 0
+    for i, word in enumerate(words):
+        turn["words"].append([at, len(word), 1 + i / 2, 1.4 + i / 2, 0.9])
+        at += len(word) + 1
+    engine.write_text(f"""#!/usr/bin/env python3
+import json, sys
+say = lambda **k: print(json.dumps(k), flush=True)
+if sys.argv[1] == "--waves":
+    say(kind="waves", at=0, letters="0" * 50 + "@" * 100); say(kind="waves", at=150, letters="O" * 400); sys.exit()
+say(kind="opened", duration=9.0); say(kind="turn", heard=9.0, turn={turn!r}); say(kind="done")
+""")
+    engine.chmod(0o755)
+    (t / "talk.wav").write_bytes(b"sound")
+    text = "Thank you for coming, Ola!\nShall we start with the winter?"
+    (t / "talk.txt").write_text(text)
+    w = Window(t / "data", engine, t / "models", 0)
+    assert "txt" in w.hello["imports"] and set(w.hello["folders"]) == {"models", "versions"}
+    assert w.wait(w.ask("open", path=str(t / "talk.txt")))["opened"]["text"] == text
+    assert w.state["recording"] == str(t / "talk.wav") and w.state["banner"]["does"] == "fit", w.state
+    steps, all_come = [], False
+    w.ask("waves")
+    while not all_come:
+        r = w.come.get(timeout=20)
+        w.take(r)
+        if r.get("event") == "waves":
+            assert r["from"] <= len(steps) and all("0" <= c <= "O" for c in r["heights"])
+            steps[r["from"]:], all_come = [ord(c) - 48 for c in r["heights"]], r["done"]
+    assert len(steps) == 550 and steps[0] == 0 < steps[60] < steps[200] == 31, steps
+    assert w.wait(w.ask("fit"))["ask"]["name"] == "talk.wav"
+    assert w.wait(w.ask("fit", languages=["en"]))["ok"]
+    while w.state["progress"] is not None or w.state["banner"]: w.take(w.come.get(timeout=20))
+    assert plain(w.text) == text and [r["start"] for r in w.rows] == [1.0, 3.5], w.rows
+    # The word being said, and what the strip asks to know when it is said: its place, and the place after it.
+    a, n = w.wait(w.ask("said", time=2.1))["place"]
+    assert plain(w.text[a:a + n]) == "for" and [w.wait(w.ask("time", at=p))["time"] for p in (a, a + n)] == [2.0, 2.5]
+    assert w.wait(w.ask("close"))["ok"] and (t / "talk.txt").read_text() == text
     w.p.stdin.close()
 print(f"{rounds} rounds: the same on screen and on disk.  {total[2]} events, {total[1]} of them while something typed was not answered; {total[0]} guesses were wrong; speakers became one in {merged}")

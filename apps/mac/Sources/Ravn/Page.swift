@@ -40,14 +40,14 @@ func units(_ text: NSString, _ range: NSRange) -> [unichar] {
 
 final class Page: NSTextView {
     weak var paper: Paper?
-    /// The margin and the column, as wide as on Linux.
-    static let margin: CGFloat = 176, right: CGFloat = 28, widest: CGFloat = 920
+    /// The margin, and a column of at most 740 beside it.
+    static let margin: CGFloat = 176, right: CGFloat = 28, widest: CGFloat = 944
     static let reading = NSFont.systemFont(ofSize: 17)
     static let small = NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .regular)
     static let named = NSFont.systemFont(ofSize: 14, weight: .semibold)
     private static let spaced: NSParagraphStyle = {
         let s = NSMutableParagraphStyle()
-        s.lineSpacing = 5
+        s.lineSpacing = 4.5   // 1.45 from line to line
         s.paragraphSpacing = 14
         return s
     }()
@@ -92,10 +92,18 @@ final class Page: NSTextView {
 
     /// Put on the colours, at the start and when others are chosen.
     func wear() {
-        backgroundColor = Theme.nsPage
+        backgroundColor = Theme.nsGround
+        showSelection()
         insertionPointColor = Theme.nsAccent
         typingAttributes = Page.style
         if let storage = textStorage, storage.length > 0 { storage.addAttribute(.foregroundColor, value: Theme.nsInk, range: NSRange(location: 0, length: storage.length)) }
+        needsDisplay = true
+    }
+
+    /// What is selected is the match one has gone to.
+    var isAtMatch = false { didSet { if isAtMatch != oldValue { showSelection() } } }
+    private func showSelection() {
+        selectedTextAttributes = [.backgroundColor: isAtMatch ? NSColor.clear : NSColor.selectedTextBackgroundColor]
         needsDisplay = true
     }
 
@@ -128,7 +136,7 @@ final class Page: NSTextView {
         let shown = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         let first = paper.lines.line(at: shown.location), last = paper.lines.line(at: NSMaxRange(shown))
 
-        for place in paper.matches where place.location < NSMaxRange(shown) && NSMaxRange(place) > shown.location { fill(place, Theme.match) }
+        for place in paper.matches where place.location < NSMaxRange(shown) && NSMaxRange(place) > shown.location { fill(place, isAtMatch && place == selectedRange() ? Theme.matchNow : Theme.match) }
         if let said = paper.said, said.location <= NSMaxRange(shown), NSMaxRange(said) >= shown.location { fill(said, Theme.said) }
 
         for i in first...max(first, last) where i < paper.rows.count && i < starts.count {
@@ -149,7 +157,7 @@ final class Page: NSTextView {
             if !row.name.isEmpty { write(row.name, Page.named, Theme.person(row.who ?? 0), x: aside + 72, foot: origin.y + foot, width: Page.margin - 82) }
             // A quiet line beside what has been checked.
             if row.checked {
-                Theme.nsMuted.withAlphaComponent(0.4).setFill()
+                Theme.nsQuiet.setFill()
                 NSRect(x: aside + 3, y: origin.y + top.minY, width: 3, height: bottom - top.minY).fill()
             }
             for d in row.doubts where d.count == 2 && start + d[0] + d[1] <= end { underline(NSRange(location: start + d[0], length: d[1])) }
@@ -183,12 +191,17 @@ final class Page: NSTextView {
     private func underline(_ range: NSRange) {
         Theme.doubt.setStroke()
         for box in boxes(range) {
-            let line = NSBezierPath()
-            line.move(to: NSPoint(x: box.minX, y: box.maxY - 1))
-            line.line(to: NSPoint(x: box.maxX, y: box.maxY - 1))
-            line.lineWidth = 1.5
-            line.setLineDash([3, 2], count: 2, phase: 0)
-            line.stroke()
+            let wave = NSBezierPath()
+            var x = box.minX, up = true
+            wave.move(to: NSPoint(x: x, y: box.maxY - 1))
+            while x < box.maxX {
+                x += 2
+                wave.line(to: NSPoint(x: x, y: up ? box.maxY - 3 : box.maxY - 1))
+                up.toggle()
+            }
+            wave.lineWidth = 1.2
+            wave.lineJoinStyle = .round
+            wave.stroke()
         }
     }
 
@@ -206,6 +219,9 @@ final class Page: NSTextView {
         }
         return rect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
+
+    /// Whether any of a place can be seen.
+    func sees(_ place: NSRange) -> Bool { box(at: place).intersects(visibleRect) }
 
     /// Bring a place to the upper part of the window, unless it can be read where it is.
     func reveal(_ place: NSRange, always: Bool = false) {
@@ -283,6 +299,7 @@ final class Page: NSTextView {
         if besideText(event) == nil { super.mouseMoved(with: event) } else { NSCursor.pointingHand.set() }
     }
     override func menu(for event: NSEvent) -> NSMenu? {
+        paper?.session?.stopFollowing()
         let menu = super.menu(for: event) ?? NSMenu()
         let ours: [(String, Selector)] = [("Play from the cursor", #selector(Session.playHere(_:))), ("Copy as a quote", #selector(Session.quote(_:))), ("Who says this?", #selector(Session.whoHere(_:)))]
         for (i, (title, action)) in ours.enumerated() {

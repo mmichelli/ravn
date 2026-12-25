@@ -7,7 +7,8 @@ struct Change: Decodable { let at: Int; let removed: Int; let text: String; let 
 /// What stands in the margin beside a line, and the places in the line the model was unsure of.
 struct Row: Decodable { let name: String; let who: Int?; let time: String; let start: Double; let checked: Bool; var doubts: [[Int]] }
 struct Rows: Decodable { let from: Int; let removed: Int; let rows: [Row] }
-struct Banner: Decodable, Equatable { let text: String; let button: String? }
+/// `does` is what the button asks for: "listen", "fit", or "recording".
+struct Banner: Decodable, Equatable { let text: String; let button: String?; let does: String? }
 /// Somebody who speaks: `who` is their number in the core.
 struct Person: Identifiable { let who: Int; let name: String; var id: Int { who } }
 /// The rest of the window, whole each time.
@@ -20,6 +21,8 @@ struct Shown: Decodable {
 struct Chosen: Decodable { let computer_colours: Bool; let step_back: Double; let speed: Double }
 struct Recent: Decodable, Identifiable { let path: String; let name: String; let folder: String?; var id: String { path } }
 struct Export: Decodable, Identifiable { let to: String; let name: String; let about: String; let `extension`: String; var id: String { to } }
+/// Where the core keeps what the user may want to look at, or delete.
+struct Folders: Decodable, Equatable { let models: String; let versions: String }
 struct Language: Decodable { let name: String; let codes: [String] }
 struct Ask: Decodable { let name: String; let languages: [String] }
 struct Opened: Decodable { let text: String; let cursor: Int; let time: Double; let speed: Double }
@@ -40,9 +43,11 @@ struct Also: Decodable {
 struct Reply: Decodable {
     var id: Int?; var ok: Bool?; var error: String?; var event: String?
     var change: Change?; var rows: Rows?; var state: Shown?; var toast: String?
-    var words: [String: String]?; var language: String?; var settings: Chosen?; var recent: [Recent]?; var exports: [Export]?; var media: [String]?; var languages: [Language]?
+    var words: [String: String]?; var language: String?; var settings: Chosen?; var recent: [Recent]?; var exports: [Export]?; var media: [String]?; var imports: [String]?; var folders: Folders?; var languages: [Language]?
     var ask: Ask?; var opened: Opened?; var download: Download?
     var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var text: String?; var versions: [Version]?; var path: String?
+    /// Of the waves: which letter these begin at, and whether it is all.
+    var from: Int?; var heights: String?; var done: Bool?
 }
 
 /// The words the app says.  The English text is the key; the core has the others.
@@ -69,8 +74,6 @@ enum Places {
     static let data = env["RAVN_DATA"] ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Ravn").path
     static let engine = env["RAVN_ENGINE"] ?? ""
     static let models = env["RAVN_MODELS"] ?? ""
-    static let versions = data + "/versions"
-    static var modelsShown: String { models.isEmpty ? data + "/models" : models }
     static var service: URL {
         env["RAVN_SERVICE"].map { URL(fileURLWithPath: $0) }
             ?? Bundle.main.url(forAuxiliaryExecutable: "ravn-service")
@@ -174,6 +177,7 @@ final class Service {
             if let words = r.words { Words.all = words }
             if let language = r.language { Words.language = language }
             if let chosen = r.settings { Look.shared.take(chosen) }
+            if let folders = r.folders { Look.shared.folders = folders }
             then(r)
         }
     }

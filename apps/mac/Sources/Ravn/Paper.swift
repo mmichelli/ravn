@@ -31,7 +31,7 @@ import AppKit
     private(set) var rows: [Row] = []
     /// The word being said, and what is looked for.
     var said: NSRange? { didSet { if said != oldValue { page.needsDisplay = true } } }
-    var matches: [NSRange] = [] { didSet { page.needsDisplay = true } }
+    var matches: [NSRange] = [] { didSet { page.needsDisplay = true; showMatch() } }
 
     private var sent: [Edit] = []
     /// The request that is waited for, and what is to be done after it.
@@ -55,7 +55,7 @@ import AppKit
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
-        scroll.backgroundColor = Theme.nsPage
+        scroll.backgroundColor = Theme.nsGround
         // Only what the user scrolls is told of here.
         for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(scrolled(_:)), name: name, object: scroll)
@@ -63,7 +63,7 @@ import AppKit
     }
     @objc private func scrolled(_ note: Notification) { session?.stopFollowing() }
 
-    func wear() { page.wear(); scroll.backgroundColor = Theme.nsPage }
+    func wear() { page.wear(); scroll.backgroundColor = Theme.nsGround }
     var cursor: NSRange { page.selectedRange() }
     /// The first and the last place of the selection, for the core.
     var span: [String: Any] { ["from": cursor.location, "to": NSMaxRange(cursor)] }
@@ -91,7 +91,12 @@ import AppKit
         return false
     }
 
-    func textViewDidChangeSelection(_ notification: Notification) { if !putting { session?.moved() } }
+    func textViewDidChangeSelection(_ notification: Notification) {
+        showMatch()
+        if !putting { session?.moved() }
+    }
+    /// The match one has gone to has a colour of its own, which the selection's would hide.
+    private func showMatch() { page.isAtMatch = !matches.isEmpty && matches.contains(cursor) }
 
     /// A change that neither makes nor takes away a line.
     private func within(_ range: NSRange, _ text: String) -> Bool { !breaks(text) && lines.line(at: range.location) == lines.line(at: NSMaxRange(range)) }

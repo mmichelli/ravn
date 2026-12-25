@@ -9,7 +9,8 @@ func types(_ ends: [String]) -> [UTType] { ends.compactMap { UTType(filenameExte
 
 /// What opens over the window.
 enum Sheet: Identifiable {
-    case ask(path: String, Ask), export, versions([Version])
+    /// What a recording needs to be asked about.  Without a path it is the one that is open, to find the times in.
+    case ask(path: String?, Ask), export, versions([Version])
     var id: String {
         switch self {
         case .ask: return "ask"
@@ -50,7 +51,20 @@ enum Sheet: Identifiable {
     /// A file is being opened here, or asked about.
     var taken: Bool { get { opening || sheet != nil } set { opening = newValue } }
     private var opening = false
-    private(set) var media: [String] = []
+    private(set) var media: [String] = [], imports: [String] = []
+    /// The sound as it is drawn, and when the word being said is said.
+    private(set) var waves = Waves()
+    @Published private(set) var hasWaves = false
+    private(set) var word: (from: Double, to: Double)?
+    /// The word that was asked about last.
+    private var wordPlace: NSRange?
+    private var wordTurn = 0
+    private(set) lazy var strip = Strip(session: self)
+    private(set) lazy var whole = Whole(session: self)
+    /// How long the recording is.
+    var length: Double { player.length > 0 ? player.length : state?.duration ?? 0 }
+    /// The word being said is out of sight, so the way back to it is offered.
+    @Published private(set) var isAway = false
     private(set) var window: NSWindow?
     /// Done once the sheet that is up has gone.
     var afterSheet: () -> Void = {}
@@ -88,6 +102,7 @@ enum Sheet: Identifiable {
             self.exports = r.exports ?? []
             self.languages = r.languages ?? []
             self.media = r.media ?? []
+            self.imports = r.imports ?? []
             self.paper.page.setAccessibilityLabel(t("Transcript"))
             then()
         }
@@ -108,6 +123,14 @@ enum Sheet: Identifiable {
     private func heard(_ r: Reply) {
         if let o = r.opened { opened(o) }
         paper.take(r)
+        if r.event == "waves", let from = r.from, let heights = r.heights {
+            waves.add(from, heights)
+            // The first of them: the word being said is to be seen in them too.
+            if !hasWaves, !waves.isEmpty { hasWaves = true; showSaid() }
+            drawWaves()
+        }
+        // The times may be others now.
+        if r.rows != nil, r.event != nil { wordPlace = nil; showSaid() }
         if let o = r.opened { showStart(o.cursor) }
         if let s = r.state { take(s) }
         if let text = r.toast { say(text) }
@@ -121,7 +144,15 @@ enum Sheet: Identifiable {
         window?.title = s.title
         window?.representedURL = FileManager.default.fileExists(atPath: s.path) ? URL(fileURLWithPath: s.path) : nil
         window?.isDocumentEdited = s.unsaved
-        if let path = s.recording, path != was?.recording { player.open(path, at: was == nil ? startAt : player.now) }
+        if let path = s.recording, path != was?.recording {
+            player.open(path, at: was == nil ? startAt : player.now)
+            waves = Waves()
+            hasWaves = false
+            wordPlace = nil
+            ask("waves", quiet: true)
+            showSaid()
+        }
+        if s.duration != was?.duration { drawWaves() }
     }
 
     private func died() {
@@ -173,10 +204,11 @@ enum Sheet: Identifiable {
         if here != keptPlace { keptPlace = here; ask("place", ["at": here.0, "time": here.1]) }
     }
 
-    func choose() {
+    /// Anything Ravn opens, or only transcripts made elsewhere.
+    func choose(toImport: Bool = false) {
         let panel = NSOpenPanel()
-        panel.message = t("Open a recording or a transcript")
-        panel.allowedContentTypes = types(media + ["ravn", "srt", "vtt"])
+        panel.message = t(toImport ? "Import a transcript" : "Open a recording or a transcript")
+        panel.allowedContentTypes = types(toImport ? imports : media + ["ravn"] + imports)
         if panel.runModal() == .OK, let url = panel.url { Delegate.shared.open(url.path, from: self) }
     }
 
@@ -194,10 +226,26 @@ enum Sheet: Identifiable {
         if sheet == nil && window.attachedSheet == nil { show() } else { afterSheet = { show() } }
     }
 
-    /// The banner's button: find the recording, or go on writing.
+    /// Have the core listen for when each word of the text is said.
+    @objc func findTimes(_ sender: Any?) { fit([]) }
+    func fit(_ codes: [String]) {
+        paper.calm { [weak self] in
+            self?.ask("fit", codes.isEmpty ? [:] : ["languages": codes]) { r in
+                if let ask = r.ask { self?.sheet = .ask(path: nil, ask) }
+            }
+        }
+    }
+
+    /// The banner's button does what the banner says it does.
     func bannerPressed() {
-        guard let state else { return }
-        if state.recording != nil { ask("listen"); return }
+        switch state?.banner?.does {
+        case "listen": ask("listen")
+        case "fit": fit([])
+        case "recording": findRecording()
+        default: break
+        }
+    }
+    private func findRecording() {
         let panel = NSOpenPanel()
         panel.message = t("Where is the recording?")
         panel.allowedContentTypes = types(media)
@@ -205,7 +253,7 @@ enum Sheet: Identifiable {
     }
 
     /// Other colours were chosen: the page and all that is around it take them on.
-    func wear() { paper.wear(); objectWillChange.send() }
+    func wear() { paper.wear(); drawWaves(); objectWillChange.send() }
 
     // ---- telling ----
 
@@ -264,7 +312,7 @@ enum Sheet: Identifiable {
     }
     @objc func fiveBack(_ sender: Any?) { skip(-5) }
     @objc func fiveOn(_ sender: Any?) { skip(5) }
-    private func skip(_ by: Double) { player.seek(player.now + by); showSaid() }
+    private func skip(_ by: Double) { player.seek(player.now + by); showSaid(); drawWaves() }
     @objc func slower(_ sender: Any?) { change(speed: -0.1) }
     @objc func faster(_ sender: Any?) { change(speed: 0.1) }
     private func change(speed by: Double) {
@@ -272,18 +320,56 @@ enum Sheet: Identifiable {
         ask("settings", ["speed": player.speed])
     }
     /// The user has taken hold of the place in the recording.
-    func go(to time: Double) { following = true; player.seek(time); showSaid(go: true) }
+    func go(to time: Double) {
+        following = true
+        player.seek(length > 0 ? min(time, length) : time)
+        showSaid(go: true)
+        drawWaves()
+    }
     @objc func backToSound(_ sender: Any?) { following = true; showSaid(go: true) }
-    func stopFollowing() { if following { following = false } }
+    func stopFollowing() { if following { following = false }; showAway() }
+    /// The way back is offered while something plays and the word being said cannot be seen.
+    private func showAway() {
+        let away = !following && player.playing && (paper.said.map { !paper.page.sees($0) } ?? false)
+        if away != isAway { withAnimation(Motion.animation) { isAway = away } }
+    }
+
+    /// The strip and the slider again.
+    private func drawWaves() {
+        strip.needsDisplay = true
+        whole.needsDisplay = true
+    }
+    /// When the word being said begins, and when the next one does.
+    private func askWord(_ place: NSRange?) {
+        guard hasWaves, place != wordPlace else { return }
+        wordTurn += 1
+        wordPlace = place
+        word = nil
+        guard let place else { return }
+        let turn = wordTurn
+        ask("time", ["at": place.location], quiet: true) { [weak self] first in
+            self?.ask("time", ["at": NSMaxRange(place)], quiet: true) { next in
+                guard let self, self.wordTurn == turn, let from = first.time, let to = next.time, to > from else { return }
+                self.word = (from, to)
+                self.strip.needsDisplay = true
+            }
+        }
+    }
 
     /// The clock runs only while something plays.
     private func showPlaying() {
         player.tick()
         if player.playing, beat == nil { beat = every(0.04, #selector(tick)) }
         if !player.playing { beat?.invalidate(); beat = nil }
+        strip.run(player.playing)
+        whole.needsDisplay = true
         showSaid()
     }
-    @objc private func tick() { player.tick(); showSaid() }
+    @objc private func tick() {
+        player.tick()
+        whole.moved()
+        showSaid()
+    }
 
     /// Mark the word that is being said, and keep it in sight while the view follows.
     private func showSaid(go: Bool = false) {
@@ -294,8 +380,10 @@ enum Sheet: Identifiable {
             guard let self else { return }
             self.asksSaid = false
             let place = r.place.flatMap { self.paper.now($0) }
-            if place == self.paper.said && !go { return }
+            self.askWord(place)
+            if place == self.paper.said && !go { self.showAway(); return }
             self.paper.said = place
+            self.showAway()
             if let place, self.following { self.paper.page.reveal(place, always: go) }
         }
     }
@@ -380,6 +468,7 @@ enum Sheet: Identifiable {
         guard paper.rows.indices.contains(line) else { return }
         let start = paper.lines.starts[line], who = paper.rows[line].who
         popover?.close()
+        stopFollowing()
         paper.page.setSelectedRange(NSRange(location: start, length: 0))
         let pop = NSPopover()
         pop.behavior = .transient
@@ -601,6 +690,7 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
         popover?.close()
         beat?.invalidate()
         slow?.invalidate()
+        strip.run(false)
         player.close()
         service.end()
         Delegate.shared.gone(self)
@@ -613,9 +703,9 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
         guard let action else { return false }
         if action == #selector(stepBack(_:)) { return elsewhere || state?.undo == true }
         if action == #selector(stepOn(_:)) { return elsewhere || state?.redo == true }
-        if [#selector(playStop(_:)), #selector(playHere(_:)), #selector(fiveBack(_:)), #selector(fiveOn(_:))].contains(action) { return isOpen && state?.recording != nil }
+        if [#selector(playStop(_:)), #selector(playHere(_:)), #selector(fiveBack(_:)), #selector(fiveOn(_:)), #selector(findTimes(_:))].contains(action) { return isOpen && state?.recording != nil }
         if action == #selector(findNext(_:)) || action == #selector(findBefore(_:)) { return finding }
-        if action == #selector(backToSound(_:)) { return player.playing && !following }
+        if action == #selector(backToSound(_:)) { return isAway }
         return isOpen && !broken
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

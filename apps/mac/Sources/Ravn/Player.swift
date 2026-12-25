@@ -51,7 +51,8 @@ import AVFoundation
         let at = player.currentTime().seconds
         return at.isFinite ? max(0, at) : 0
     }
-    func tick() { time = now }
+    /// What is read as a time changes once a second; the waves are drawn from `now`.
+    func tick() { let now = self.now; if clock(now) != clock(time) { time = now } }
 
     func seek(_ to: Double) {
         let to = max(0, length > 0 ? min(to, length) : to)

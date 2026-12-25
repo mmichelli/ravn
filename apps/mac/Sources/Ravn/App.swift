@@ -63,6 +63,9 @@ import SwiftUI
     @objc func choose(_ sender: Any?) {
         if let s = NSApp.keyWindow?.delegate as? Session { s.choose() } else if let s = sessions.first { s.choose() } else { session { $0.choose() } }
     }
+    @objc func importOne(_ sender: Any?) {
+        if let s = NSApp.keyWindow?.delegate as? Session { s.choose(toImport: true) } else { session { $0.choose(toImport: true) } }
+    }
     func place(_ window: NSWindow) { corner = window.cascadeTopLeft(from: corner) }
     func gone(_ session: Session) { sessions.removeAll { $0 === session } }
 
@@ -156,7 +159,7 @@ import SwiftUI
             item("Show all", #selector(NSApplication.unhideAllApplications(_:))), line(), item("Quit Ravn", #selector(NSApplication.terminate(_:)), "q"),
         ])
         let file = menu("File", [
-            item("New window", #selector(newWindow(_:)), "n"), item("Open…", #selector(choose(_:)), "o"), line(),
+            item("New window", #selector(newWindow(_:)), "n"), item("Open…", #selector(choose(_:)), "o"), item("Import a transcript…", #selector(importOne(_:)), "o", [.command, .shift]), line(),
             item("Export…", #selector(Session.showExport(_:)), "e"), item("Earlier versions", #selector(Session.earlier(_:))), line(), item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ])
         let edit = menu("Edit", [
@@ -180,6 +183,7 @@ import SwiftUI
             item("Next doubtful word", #selector(Session.nextDoubt(_:)), "d", hidden: true), item("The doubtful word before", #selector(Session.doubtBefore(_:)), "d", [.command, .shift], hidden: true), line(),
             item("Checked to here", #selector(Session.checkedHere(_:)), "\r"), item("Not checked from here", #selector(Session.notCheckedHere(_:)), "\r", [.command, .shift]),
             item("The first turn that is not checked", #selector(Session.firstUnchecked(_:)), f7, []), line(),
+            item("Find the time of each word", #selector(Session.findTimes(_:))), line(),
             item("Who says this?", #selector(Session.whoHere(_:)), "k"),
         ]
         let transcript = menu("Transcript", turns + speakers)

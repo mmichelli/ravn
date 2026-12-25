@@ -34,6 +34,12 @@ keys -e 'key code 53' -e 'delay 1' -e 'keystroke "?" using command down'; sleep 
 keys -e 'keystroke "w" using command down' -e 'delay 1' -e 'keystroke "," using command down'; sleep 2; shot settings
 keys -e 'keystroke "w" using command down'; sleep 1
 dark true; sleep 2; shot dark; dark false
+# A text from elsewhere, as if dropped on the app: it is saved beside itself, and is left as it was.
+printf 'Kari: We met in November.\nOla: It was dark.\nKari: And cold?\n' > "$TALK/notes.txt"
+open -a "$APP" "$TALK/notes.txt"; sleep 4; shot import
+keys -e 'keystroke "Imported "'; sleep 4
+grep -q 'Imported We met' "$TALK/notes.ravn"; grep -q '^Kari: We met' "$TALK/notes.txt"
+keys -e 'keystroke "w" using command down'; sleep 2
 # Quitting waits for what was typed last.
 keys -e 'keystroke "Last "' -e 'keystroke "q" using command down'; gone
 saved 'Last '
