@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.Windows.AppLifecycle;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -22,26 +23,30 @@ public sealed partial class MainWindow : Window
 {
     private readonly Grid root = new();
     private readonly TextPane pane = new();
-    private readonly TextBlock title = new() { Text = "Ravn", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly StackPanel recent = new() { Spacing = 2 };
+    private readonly TextBlock title = new() { Text = "Ravn", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly StackPanel recent = new() { Spacing = 4 };
     private readonly ScrollViewer start = new();
     private readonly Grid edit = new() { Visibility = Visibility.Collapsed };
-    private readonly InfoBar banner = new() { IsOpen = false, IsClosable = false, Severity = InfoBarSeverity.Warning };
+    private readonly InfoBar banner = new() { IsOpen = false, IsClosable = false, Severity = InfoBarSeverity.Informational };
     private readonly ProgressBar progress = new() { Maximum = 1, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top };
-    private readonly StackPanel finding = new() { Visibility = Visibility.Collapsed, Spacing = 6, MaxWidth = 720, Padding = new Thickness(12, 4, 12, 8) };
-    private readonly StackPanel also = new() { Orientation = Orientation.Horizontal, Spacing = 6, Visibility = Visibility.Collapsed };
-    private readonly Grid replacing = new() { ColumnSpacing = 6 };
+    private readonly StackPanel finding = new() { Visibility = Visibility.Collapsed, Spacing = 8, MaxWidth = 720, Padding = new Thickness(12, 4, 12, 8) };
+    private readonly StackPanel also = new() { Orientation = Orientation.Horizontal, Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly Grid replacing = new() { ColumnSpacing = 8 };
     private readonly TextBox findText = new(), withText = new();
-    private readonly TextBlock count = Quiet("", 14), time = Figures("0:00"), length = Figures(""), speed = Figures("1.0×"), note = Quiet("", 12);
+    private readonly TextBlock count = Quiet("", 14), time = Figures("0:00"), length = Figures(""), speed = Figures("1.0×"), note = Quiet("", 14);
     private readonly CheckBox whole = new() { MinWidth = 0 };
-    private readonly Slider place = new() { Minimum = 0, Maximum = 1, StepFrequency = 0.1, SmallChange = 5, LargeChange = 30, IsThumbToolTipEnabled = false, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Border toast = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(16, 8, 8, 8), Margin = new Thickness(24, 0, 24, 14),
-        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 640 };
+    private readonly Whole place = new();
+    private readonly Strip near = new() { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly Border toast = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Padding = new Thickness(16, 8, 8, 8),
+        HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 640 };
+    /// What lies over the text, or the start page, for a moment: under each other, and never over the player.
+    private readonly StackPanel foot = new() { Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 0, 24, 16) };
+    private readonly Grid page = new();
     private Button play = null!, follow = null!, undo = null!, redo = null!, doubt = null!, openButton = null!;
     private readonly List<Control> forText = new();   // what can be used only when there is a text
 
     private readonly Player? player;
-    private bool following = true, moving, asked, mayClose;
+    private bool following = true, moving, asked, showSaid, goThere, away, flowing, mayClose;
     private int closingId;
     private string? sound;   // the recording that is loaded
     private JsonNode? hello;
@@ -76,14 +81,14 @@ public sealed partial class MainWindow : Window
             hello = said.DeepClone();
             foreach (var (english, shown) in said["words"]!.AsObject()) words[english] = shown!.GetValue<string>();
             stepBack = said["settings"]?["step_back"]?.GetValue<double>() ?? stepBack;
-            Build(icon);
+            Build();
             if (file is not null) Open(file);
             Demo();
         });
-        if (!begun) { Build(icon); root.Loaded += (_, _) => Banner(T("A part of Ravn is missing, or something has blocked it. Install Ravn again."), null); }
+        if (!begun) { Build(); root.Loaded += (_, _) => Banner(T("A part of Ravn is missing, or something has blocked it. Install Ravn again."), null); }
 
         AppWindow.Closing += (_, e) => { if (mayClose || service is null || !IsOpen) return; e.Cancel = true; Leave(lose: false); };
-        Closed += (_, _) => { clock.Stop(); quiet.Stop(); soon.Stop(); player?.Close(); service?.Close(); mine?.UnregisterKey(); };
+        Closed += (_, _) => { clock.Stop(); Flow(false); quiet.Stop(); soon.Stop(); player?.Close(); service?.Close(); mine?.UnregisterKey(); };
     }
 
     // ---- how it is made ----
@@ -94,7 +99,7 @@ public sealed partial class MainWindow : Window
     /// A button with only a picture on it: its tip is also its name.  Clicking it leaves the cursor in the text.
     private Button Icon(string glyph, string tip, Action run, bool needsText = true)
     {
-        var b = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Width = 40, Height = 36, Padding = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+        var b = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Width = 40, Height = 34, Padding = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             BorderThickness = new Thickness(0), AllowFocusOnInteraction = false };
         Name(b, T(tip));
         b.Click += (_, _) => run();
@@ -132,16 +137,13 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void Build(string icon)
+    private void Build()
     {
         ExtendsContentIntoTitleBar = true;
-        var caption = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Height = 32, Padding = new Thickness(12, 0, 0, 0) };
-        if (File.Exists(icon)) caption.Children.Add(new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(icon)), Width = 16, Height = 16 });
-        caption.Children.Add(title);
-        // Something to take hold of, all the way across.
-        var bar = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        bar.Children.Add(caption);
-        SetTitleBar(bar);
+        AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
+        // The name is what the window is moved by; the buttons beside it are buttons.
+        var bar = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), MinWidth = 48 };
+        bar.Children.Add(title);
 
         var menu = new MenuFlyout();
         void Item(string text, Action run, string keys = "", bool needsText = true)
@@ -151,9 +153,12 @@ public sealed partial class MainWindow : Window
             if (needsText) forText.Add(item);
             menu.Items.Add(item);
         }
+        Item("Import a transcript…", () => _ = Import(), needsText: false);
+        menu.Items.Add(new MenuFlyoutSeparator());
         Item("Find and replace", () => ShowFind(true), "Ctrl+H");
         Item("Who says this?", WhoAtCursor);
         Item("Copy as a quote", Quote, "Ctrl+Shift+C");
+        Item("Find the time of each word", () => Fit());
         Item("Earlier versions", Earlier);
         menu.Items.Add(new MenuFlyoutSeparator());
         Item("Settings", () => _ = Settings(), "Ctrl+,", needsText: false);
@@ -166,17 +171,20 @@ public sealed partial class MainWindow : Window
         openButton = Icon("\uE8E5", "Open a recording or a transcript (Ctrl+O)", () => _ = Choose(), needsText: false);
         undo = Icon("\uE7A7", "Undo (Ctrl+Z)", () => Change("undo"));
         redo = Icon("\uE7A6", "Redo (Ctrl+Shift+Z)", () => Change("redo"));
-        var tools = Beside(new Grid { ColumnSpacing = 4, Padding = new Thickness(8, 2, 8, 4) }, 3, openButton, undo, redo, new Grid(), Icon("\uE721", "Find (Ctrl+F)", () => ShowFind(false)), export, more);
+        // As high as Windows' own three buttons, with room for them at the end.
+        var tools = Beside(new Grid { ColumnSpacing = 4, Height = 48, Padding = new Thickness(8, 0, 146, 0) }, 3, openButton, undo, redo, bar, Icon("\uE721", "Find (Ctrl+F)", () => ShowFind(false)), export, more);
 
         BuildStart();
         BuildEdit();
         var body = new Grid();
         body.Children.Add(start);
         body.Children.Add(edit);
-        Stack(root, 3, bar, tools, banner, body);
+        Stack(root, 2, tools, banner, body);
+        SetTitleBar(bar);
         toast.Style = Theme.Style("RavnToast");
-        Grid.SetRow(toast, 3);
-        root.Children.Add(toast);
+        foot.Children.Add(toast);
+        foot.Children.Add(follow);
+        body.Children.Add(foot);
 
         root.AllowDrop = true;
         root.DragOver += (_, e) => { if (e.DataView.Contains(StandardDataFormats.StorageItems)) e.AcceptedOperation = DataPackageOperation.Copy; };
@@ -188,7 +196,13 @@ public sealed partial class MainWindow : Window
         };
         root.PreviewKeyDown += (_, e) => { if (!e.Handled) e.Handled = Key(e.Key, Held(VirtualKey.Control), Held(VirtualKey.Shift), Held(VirtualKey.Menu)); };
         var ticks = 0;
-        clock.Tick += (_, _) => { if (player?.Playing == true) { ShowTime(); ShowSaid(); } if (++ticks % 50 == 0) KeepPlace(); };
+        clock.Tick += (_, _) =>
+        {
+            var on = player?.Playing == true;
+            if (on) ShowTime();
+            if (on || showSaid) ShowSaid();
+            if (++ticks % 50 == 0) KeepPlace();
+        };
         clock.Start();
         soon.Tick += (_, _) => FindAgain();
         quiet.Tick += (_, _) => { quiet.Stop(); toast.Visibility = Visibility.Collapsed; };
@@ -197,17 +211,21 @@ public sealed partial class MainWindow : Window
 
     private void BuildStart()
     {
-        var drop = new StackPanel { Spacing = 12, Padding = new Thickness(44, 36, 44, 36) };
-        var head = new TextBlock { Text = T("Drop a recording here"), Style = Theme.Style("TitleTextBlockStyle"), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        var drop = new StackPanel { Spacing = 12, Padding = new Thickness(36) };
+        var head = new TextBlock { Text = T("Drop a recording or a transcript"), FontFamily = new FontFamily("ms-appx:///SpaceGrotesk-Bold.ttf#Space Grotesk"), FontSize = 29, FontWeight = Microsoft.UI.Text.FontWeights.Bold, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetHeadingLevel(head, AutomationHeadingLevel.Level1);
         drop.Children.Add(head);
-        drop.Children.Add(new TextBlock { Text = T("Ravn writes down what is said, on this computer. Then you correct it while you listen."), FontSize = 16, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 400, Style = Theme.Style("RavnQuiet") });
-        var choose = new Button { Content = T("Choose a file…"), Style = Accent, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
-        choose.Click += (_, _) => _ = Choose();
-        drop.Children.Add(choose);
+        drop.Children.Add(new TextBlock { Text = T("Ravn writes down what is said, on this computer. Then you correct it while you listen."), FontSize = 17, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 400, Style = Theme.Style("RavnQuiet") });
+        var (choose, import) = (Worded("Open a recording…", () => _ = Choose()), Worded("Import a transcript…", () => _ = Import(), "Word, text, Markdown, subtitles or Whisper's JSON"));
+        // The one main button is round.
+        (choose.Style, choose.CornerRadius) = (Accent, new CornerRadius(16));
+        var both = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        both.Children.Add(choose);
+        both.Children.Add(import);
+        drop.Children.Add(both);
         var frame = new Grid();
         // A border cannot be dashed; the edge of a rectangle can.
-        frame.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { RadiusX = 8, RadiusY = 8, StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 3 }, Style = Theme.Style("RavnDrop"), Opacity = 0.6 });
+        frame.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { RadiusX = 12, RadiusY = 12, StrokeThickness = 2, StrokeDashArray = new DoubleCollection { 4, 3 }, Style = Theme.Style("RavnDrop") });
         frame.Children.Add(drop);
         foreach (var r in hello?["recent"]?.AsArray() ?? new JsonArray())
         {
@@ -216,7 +234,7 @@ public sealed partial class MainWindow : Window
             row.Click += (_, _) => Open(path);
             recent.Children.Add(row);
         }
-        var page = new StackPanel { Spacing = 22, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(24, 24, 24, 48) };
+        var page = new StackPanel { Spacing = 24, MaxWidth = 560, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(24, 24, 24, 48) };
         page.Children.Add(frame);
         page.Children.Add(recent);
         start.Content = page;
@@ -225,11 +243,11 @@ public sealed partial class MainWindow : Window
     /// A row that can be pressed: a name, what there is to say about it, and something at the end.
     private static Button Listed(string name, string about, string end)
     {
-        var both = new StackPanel { Spacing = 2 };
+        var both = new StackPanel { Spacing = 4 };
         both.Children.Add(new TextBlock { Text = name, TextWrapping = TextWrapping.Wrap });
-        if (about.Length > 0) both.Children.Add(Quiet(about, 12));
-        var row = Beside(new Grid { ColumnSpacing = 12 }, 0, both, end.Length > 0 ? Quiet(end, 12) : new FontIcon { Glyph = "\uE76C", FontSize = 12 });
-        var b = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(14, 10, 14, 10) };
+        if (about.Length > 0) both.Children.Add(Quiet(about, 14));
+        var row = Beside(new Grid { ColumnSpacing = 12 }, 0, both, end.Length > 0 ? Quiet(end, 14) : new FontIcon { Glyph = "\uE76C", FontSize = 12 });
+        var b = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(12, 8, 12, 8) };
         AutomationProperties.SetName(b, $"{name}. {about} {end}".Trim());
         return b;
     }
@@ -248,7 +266,7 @@ public sealed partial class MainWindow : Window
         AutomationProperties.SetLiveSetting(count, AutomationLiveSetting.Polite);
         whole.Content = T("Whole words");
         count.MinWidth = 70;
-        finding.Children.Add(Beside(new Grid { ColumnSpacing = 6 }, 0, findText, count, Icon("\uE70E", "The one before (Shift+Enter)", () => GoMatch(false)), Icon("\uE70D", "The next (Enter)", () => GoMatch(true)), whole));
+        finding.Children.Add(Beside(new Grid { ColumnSpacing = 8 }, 0, findText, count, Icon("\uE70E", "The one before (Shift+Enter)", () => GoMatch(false)), Icon("\uE70D", "The next (Enter)", () => GoMatch(true)), whole));
         finding.Children.Add(new ScrollViewer { Content = also, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto });
         finding.Children.Add(Beside(replacing, 0, withText, Worded("Replace", () => Replace(false)), Worded("Replace all", () => Replace(true))));
         findText.TextChanged += (_, _) => Sought();
@@ -257,10 +275,10 @@ public sealed partial class MainWindow : Window
         whole.Click += (_, _) => FindAgain(go: true);
 
         // The text.
-        var page = new Grid { Style = Theme.Style("RavnPage"), BorderThickness = new Thickness(0, 1, 0, 1) };
-        follow = Worded("Back to the sound", () => { following = true; ShowFollow(); ShowSaid(always: true); });
-        (follow.Style, follow.HorizontalAlignment, follow.VerticalAlignment, follow.Margin, follow.Visibility) = (Accent, HorizontalAlignment.Center, VerticalAlignment.Bottom, new Thickness(0, 0, 0, 14), Visibility.Collapsed);
-        foreach (var part in new FrameworkElement[] { pane, progress, follow }) page.Children.Add(part);
+        follow = Worded("Back to the sound", GoToSound);
+        (follow.Style, follow.HorizontalAlignment, follow.CornerRadius, follow.Visibility) = (Accent, HorizontalAlignment.Center, new CornerRadius(16), Visibility.Collapsed);
+        foreach (var part in new FrameworkElement[] { pane, progress }) page.Children.Add(part);
+        pane.Scrolls += ShowFollow;
         var box = pane.Box;
         pane.Edited += Look;
         pane.WhoAsked += Who;
@@ -280,19 +298,23 @@ public sealed partial class MainWindow : Window
             PlayFrom(at);
         }), true);
         box.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => StopFollowing()), true);
-        pane.Beside.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => StopFollowing()), true);
+        foreach (var how in new[] { UIElement.PointerWheelChangedEvent, UIElement.PointerPressedEvent }) pane.Beside.AddHandler(how, new PointerEventHandler((_, _) => StopFollowing()), true);
 
         // What plays it.
         doubt = Worded("Next doubtful word", () => GoDoubt(false), "Go to the next word the model was unsure of (F8)");
         doubt.Visibility = Visibility.Collapsed;
-        var line = Beside(new Grid { ColumnSpacing = 8, Padding = new Thickness(16, 8, 12, 0) }, 0, note, doubt, Worded("Checked to here", () => Checked(true), "Mark the text above the cursor as checked (Ctrl+Enter)"));
+        var line = Beside(new Grid { ColumnSpacing = 8, Padding = new Thickness(16, 0, 12, 8) }, 0, note, doubt, Worded("Checked to here", () => Checked(true), "Mark the text above the cursor as checked (Ctrl+Enter)"));
         play = Icon("\uE768", "Play (Tab)", Toggle);
         (play.Style, play.Width, play.Height, play.CornerRadius) = (Accent, 40, 40, new CornerRadius(20));
         play.ClearValue(Control.BackgroundProperty);
-        place.ValueChanged += (_, e) => { if (moving) return; Seek(e.NewValue); following = true; ShowSaid(always: true); };
-        var bar = Beside(new Grid { ColumnSpacing = 8, Padding = new Thickness(12, 4, 12, 10) }, 4, Icon("\uEB9E", "Five seconds back (Alt+←)", () => Skip(-5)), play, Icon("\uEB9D", "Five seconds on (Alt+→)", () => Skip(5)),
-            time, place, length, speed, Icon("\uE738", "Slower (Alt+−)", () => Faster(-0.1)), Icon("\uE710", "Faster (Alt++)", () => Faster(0.1)));
-        Stack(edit, 1, finding, page, line, bar);
+        place.ValueChanged += (_, e) => { if (moving) return; Seek(e.NewValue); GoToSound(); };
+        near.Go += to => { Seek(to); GoToSound(); };
+        ToolTipService.SetToolTip(near, T("Click to go there, drag to pull, scroll to see more or less"));
+        var (back, on, slower, faster) = (Icon("\uEB9E", "Five seconds back (Alt+←)", () => Skip(-5)), Icon("\uEB9D", "Five seconds on (Alt+→)", () => Skip(5)), Icon("\uE738", "Slower (Alt+−)", () => Faster(-0.1)), Icon("\uE710", "Faster (Alt++)", () => Faster(0.1)));
+        var bar = Beside(new Grid { ColumnSpacing = 8, MinHeight = 40, Padding = new Thickness(12, 4, 12, 8) }, 4, back, play, on, time, near, length, speed, slower, faster);
+        // A narrow window gives up what is on the keyboard anyway.
+        edit.SizeChanged += (_, e) => { foreach (var part in new FrameworkElement[] { back, on, length, speed, slower, faster }) part.Visibility = e.NewSize.Width < 640 ? Visibility.Collapsed : Visibility.Visible; };
+        Stack(edit, 1, finding, page, place, bar, line);
     }
 
     // ---- keys ----
@@ -346,7 +368,8 @@ public sealed partial class MainWindow : Window
             _ => null,
         };
         if (run is not null) { run(); return true; }
-        if (text && !ctrl && key is (VirtualKey.Up or VirtualKey.Down or VirtualKey.PageUp or VirtualKey.PageDown)) StopFollowing();
+        // Moving the cursor may scroll the text too.
+        if (text && key is >= VirtualKey.PageUp and <= VirtualKey.Down) StopFollowing();
         // Rich edit has keys for centring, bullets and raised letters.  Here there is only text.
         var sign = key is (>= VirtualKey.Number0 and <= VirtualKey.Z) or >= (VirtualKey)186;
         return text && ctrl && sign && key is not (VirtualKey.A or VirtualKey.C or VirtualKey.V or VirtualKey.X);
@@ -373,11 +396,6 @@ public sealed partial class MainWindow : Window
     {
         if (state is null) return;
         title.Text = Title = $"{state["title"]!.GetValue<string>()} – Ravn";
-        var many = state["duration"]!.GetValue<double>();
-        moving = true;
-        place.Maximum = Math.Max(0.1, many);
-        moving = false;
-        length.Text = Clock(many);
         note.Text = state["note"]!.GetValue<string>();
         ToolTipService.SetToolTip(note, note.Text);
         doubt.Visibility = state["doubtful"]!.GetValue<int>() > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -386,23 +404,37 @@ public sealed partial class MainWindow : Window
         foreach (var c in forText) c.IsEnabled = true;
         undo.IsEnabled = state["undo"]!.GetValue<bool>();
         redo.IsEnabled = state["redo"]!.GetValue<bool>();
-        Banner(state["banner"]?["text"]?.GetValue<string>(), state["banner"]?["button"]?.GetValue<string>());
-        if (state["recording"]?.GetValue<string>() is { } recording && recording != sound) FindSound(recording, startAt);
+        Banner(state["banner"]?["text"]?.GetValue<string>(), state["banner"]?["button"]?.GetValue<string>(), state["banner"]?["does"]?.GetValue<string>());
+        var recording = state["recording"]?.GetValue<string>();
+        if (recording is not null && recording != outlined) { outlined = recording; waves = new(); Ask("waves"); }
+        ShowLength();
+        if (recording is not null && recording != sound) FindSound(recording, startAt);
     }
 
     private string bannerSays = "";
     /// What is wrong or unfinished, and what can be done about it.
-    private void Banner(string? text, string? button)
+    private void Banner(string? text, string? button, string? does = null)
     {
-        if (bannerSays == text + "\n" + button) return;
-        bannerSays = text + "\n" + button;
+        if (bannerSays == $"{text}\n{button}\n{does}") return;
+        bannerSays = $"{text}\n{button}\n{does}";
+        if (text is not null && !banner.IsOpen && TextPane.Moves) SlideIn(banner);
         banner.IsOpen = text is not null;
         banner.Message = text ?? "";
         banner.ActionButton = null;
         if (button is null) return;
         var b = new Button { Content = button };
-        b.Click += (_, _) => { if (state?["recording"] is null) _ = ChooseSound(); else Ask("listen"); };
+        b.Click += (_, _) => { switch (does) { case "listen": Ask("listen"); break; case "fit": Fit(); break; case "recording": _ = ChooseSound(); break; } };
         banner.ActionButton = b;
+    }
+    private static void SlideIn(FrameworkElement what)
+    {
+        var (from, slide) = (new TranslateTransform(), new Storyboard());
+        var down = new DoubleAnimation { From = -12, To = 0, Duration = TimeSpan.FromMilliseconds(160) };
+        what.RenderTransform = from;
+        Storyboard.SetTarget(down, from);
+        Storyboard.SetTargetProperty(down, "Y");
+        slide.Children.Add(down);
+        slide.Begin();
     }
 
     /// Something to say for a moment, and perhaps something to do about it.
@@ -492,7 +524,7 @@ public sealed partial class MainWindow : Window
         for (var i = 0; i < people.Count; i++)
         {
             var (name, who) = people[i];
-            var row = Beside(new Grid { ColumnSpacing = 10 }, 1, new FontIcon { Glyph = "\uE73E", FontSize = 14, Opacity = who == now ? 1 : 0 }, new TextBlock { Text = name }, Quiet(i < 9 ? $"Ctrl+{i + 1}" : "", 12));
+            var row = Beside(new Grid { ColumnSpacing = 12 }, 1, new FontIcon { Glyph = "\uE73E", FontSize = 14, Opacity = who == now ? 1 : 0 }, new TextBlock { Text = name }, Quiet(i < 9 ? $"Ctrl+{i + 1}" : "", 14));
             var b = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
             AutomationProperties.SetName(b, who == now ? name + " ✓" : name);
             b.Click += (_, _) => { flyout.Hide(); At("speaker", () => { var h = Here(); h["who"] = who; return h; }); };
@@ -550,9 +582,9 @@ public sealed partial class MainWindow : Window
     /// What is looked for is another now.
     private void Sought() { alsoTaken.Clear(); FindSoon(go: true); }
 
-    /// When the typing pauses: a single letter stands in so many places that looking for it is slow in a long text.
+    /// When the typing pauses: a single letter stands in many places in a long text, and all of them are sent over.
     private void FindSoon(bool go = false) { goThen |= go; soon.Stop(); soon.Start(); }
-    private readonly DispatcherTimer soon = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer soon = new() { Interval = TimeSpan.FromMilliseconds(80) };
 
     private JsonObject LookedFor()
     {
@@ -656,6 +688,37 @@ public sealed partial class MainWindow : Window
     // ---- the sound ----
 
     private double startAt;
+    private string? outlined;   // the recording the waves are of
+    private Waves waves = new();
+    private readonly Steady steady = new();
+    private static double Now => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+
+    private void HearWaves(JsonNode said)
+    {
+        waves.Add(said["from"]!.GetValue<int>(), said["heights"]!.GetValue<string>(), said["done"]!.GetValue<bool>());
+        ShowLength();
+    }
+
+    /// How long the recording is.  A text from elsewhere does not say, until all the waves have come.
+    private void ShowLength()
+    {
+        var many = Math.Max(state?["duration"]?.GetValue<double>() ?? 0, waves.Seconds);
+        moving = true;
+        place.Maximum = Math.Max(0.1, many);
+        moving = false;
+        length.Text = Clock(many);
+        near.Visibility = waves.Seconds > 0 && state?["recording"] is not null ? Visibility.Visible : Visibility.Collapsed;
+        near.Show(waves, many);
+    }
+
+    /// While it plays, the strip moves with each picture on screen, and nothing else does.
+    private void Flow(bool on)
+    {
+        if (on == flowing) return;
+        flowing = on;
+        if (on) { steady.Is(player!.Time, Now); CompositionTarget.Rendering += Flows; } else CompositionTarget.Rendering -= Flows;
+    }
+    private void Flows(object? sender, object e) { if (player is not null) near.Now = steady.At(player.Time, player.Speed, Now); }
 
     private void FindSound(string recording, double at)
     {
@@ -701,6 +764,7 @@ public sealed partial class MainWindow : Window
     private void ShowPlay()
     {
         var on = player?.Playing == true;
+        Flow(on);
         ((FontIcon)play.Content).Glyph = on ? "\uE769" : "\uE768";
         Name(play, T(on ? "Stop (Tab)" : "Play (Tab)"));
         ShowTime();
@@ -714,18 +778,55 @@ public sealed partial class MainWindow : Window
         place.Value = now;
         moving = false;
         time.Text = Clock(now);
+        if (!flowing) near.Now = now;
     }
 
     private void StopFollowing() { following = false; ShowFollow(); }
-    private void ShowFollow() => follow.Visibility = !following && player?.Playing == true ? Visibility.Visible : Visibility.Collapsed;
+    /// Show the text where the sound is, and follow it from there.
+    private void GoToSound() { following = goThere = true; ShowFollow(); ShowSaid(); }
 
-    /// Mark the word that is being said, and keep it in sight while the view follows.  Asked for again at the next
-    /// tick, so an answer about a text that has just been typed in is let go.
-    private void ShowSaid(bool always = false)
+    /// The way back to the sound is offered when the word being said is out of sight.
+    private void ShowFollow()
     {
-        if (!IsOpen || (asked && !always) || !sheet.Settled) return;
-        asked = true;
-        Ask("said", new JsonObject { ["time"] = player?.Time ?? 0 }, said => { asked = false; if (sheet.Settled) pane.Say(Spot(said["place"]), following, always); });
+        // The mark is taken off for a moment while there is typing: it is still where it was.
+        away = pane.Away ?? away;
+        follow.Visibility = !following && away && player?.Playing == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// Mark the word that is being said, and keep it in sight while the view follows.  Until the core has the text that is on
+    /// screen its places are of no use, so the next tick asks again.
+    private void ShowSaid()
+    {
+        showSaid = true;
+        if (!IsOpen || asked || !sheet.Settled) return;
+        (asked, showSaid) = (true, false);
+        Ask("said", new JsonObject { ["time"] = player?.Time ?? 0 }, said =>
+        {
+            asked = false;
+            if (!sheet.Settled) { showSaid = true; return; }
+            var word = Spot(said["place"]);
+            // More has been asked for meanwhile: that answer is the one to go to.
+            var go = goThere && !showSaid;
+            pane.Say(word, following, go);
+            goThere &= !go;
+            if (word is null) away = false;
+            ShowFollow();
+            if (word != timed) TimeWord(word);
+        });
+    }
+
+    private (int At, int Length)? timed;
+    /// When the word begins and ends, for the waves: the core tells the time of a place, so it is asked for this word's and the next one's.
+    private void TimeWord((int At, int Length)? word)
+    {
+        timed = word;
+        if (word is not { } w) { near.Word = null; return; }
+        Ask("time", new JsonObject { ["at"] = w.At }, a => Ask("time", new JsonObject { ["at"] = w.At + w.Length }, z =>
+        {
+            if (timed != word) return;
+            var (from, to) = (a["time"]!.GetValue<double>(), z["time"]!.GetValue<double>());
+            near.Word = (from, waves.End(from, to));
+        }));
     }
 
     private static string Clock(double seconds)
@@ -741,6 +842,7 @@ public sealed partial class MainWindow : Window
     {
         // One transcript, one window.
         if (IsOpen) { App.Another(path); return; }
+        if (Path.GetExtension(path).ToLowerInvariant() is ".doc" or ".odt" or ".rtf" or ".pdf" or ".pages" or ".html" or ".htm") { Toast(T("Ravn cannot read this kind of file. Save it as Word (.docx) or plain text, and import that.")); return; }
         Ask("open", new JsonObject { ["path"] = path }, said =>
         {
             if (said["ask"] is { } ask) _ = AskRecording(path, ask.DeepClone());
@@ -756,7 +858,8 @@ public sealed partial class MainWindow : Window
         ShowSpeed();
         pane.Open(whole);
         (start.Visibility, edit.Visibility) = (Visibility.Collapsed, Visibility.Visible);
-        toast.Margin = new Thickness(24, 0, 24, 118);   // over what plays it
+        ((Grid)foot.Parent).Children.Remove(foot);
+        page.Children.Add(foot);   // over the text, and not over what plays it
         // Once the lines have been laid out, where the user was can be shown.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { pane.Box.Focus(FocusState.Programmatic); pane.Select(Math.Min(cursor, whole.Length)); pane.Draw(); Measure("opened"); });
         await OnlyHere(state?["path"]?.GetValue<string>());

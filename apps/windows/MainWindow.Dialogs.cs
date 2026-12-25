@@ -58,8 +58,8 @@ public sealed partial class MainWindow
 
     // ---- questions ----
 
-    /// What a new recording needs to be asked about: the language, and how many people there are.
-    private async Task AskRecording(string path, JsonNode ask)
+    /// What must be known before Ravn listens: the language, and for a new recording how many people there are.  Null: do not.
+    private async Task<JsonObject?> AskSpoken(JsonNode ask, string button, bool many)
     {
         var choices = hello!["languages"]!.AsArray().Select(l => (Name: l!["name"]!.GetValue<string>(), Codes: l["codes"]!.AsArray().Select(c => c!.GetValue<string>()).ToArray())).ToList();
         var before = ask["languages"]?.AsArray().Select(c => c!.GetValue<string>()).ToArray() ?? Array.Empty<string>();
@@ -71,12 +71,24 @@ public sealed partial class MainWindow
             SelectedIndex = likely };
         var people = new ComboBox { Header = T("People speaking"), HorizontalAlignment = HorizontalAlignment.Stretch, ItemsSource = new List<string> { T("Find out"), "1", "2", "3", "4", "5", "6" }, SelectedIndex = 0 };
         var name = new TextBlock { Text = ask["name"]!.GetValue<string>(), TextWrapping = TextWrapping.Wrap, MaxWidth = 440, HorizontalAlignment = HorizontalAlignment.Left };
-        var dialog = new ContentDialog { Title = T("What is spoken here?"), Content = Page(14, name, language, people), PrimaryButtonText = T("Write it down"), CloseButtonText = T("Cancel"), DefaultButton = ContentDialogButton.Primary };
-        if (await Ask(dialog) != ContentDialogResult.Primary) return;
+        var dialog = new ContentDialog { Title = T("What is spoken here?"), Content = many ? Page(16, name, language, people) : Page(16, name, language), PrimaryButtonText = T(button), CloseButtonText = T("Cancel"), DefaultButton = ContentDialogButton.Primary };
+        if (await Ask(dialog) != ContentDialogResult.Primary) return null;
         var codes = new JsonArray();
         foreach (var code in choices[language.SelectedIndex].Codes) codes.Add(code);
-        Ask("begin", new JsonObject { ["path"] = path, ["languages"] = codes, ["people"] = people.SelectedIndex }, said => { if (said["opened"] is { } opened) _ = Opened(opened); });
+        var with = new JsonObject { ["languages"] = codes };
+        if (many) with["people"] = people.SelectedIndex;
+        return with;
     }
+    private async Task AskRecording(string path, JsonNode ask)
+    {
+        if (await AskSpoken(ask, "Write it down", many: true) is not { } with) return;
+        with["path"] = path;
+        Ask("begin", with, said => { if (said["opened"] is { } opened) _ = Opened(opened); });
+    }
+
+    /// Listen to the recording to give each word of the text the time it was said.
+    private void Fit(JsonObject? with = null) => At("fit", () => with ?? new JsonObject(), said => { if (said["ask"] is { } ask) _ = AskFit(ask.DeepClone()); });
+    private async Task AskFit(JsonNode ask) { if (await AskSpoken(ask, "Find the times", many: false) is { } with) Fit(with); }
 
     private async Task AskDownload(string size)
     {
@@ -101,8 +113,11 @@ public sealed partial class MainWindow
         return (await picker.PickSingleFileAsync())?.Path;
     }
     private IEnumerable<string> Media => hello?["media"]?.AsArray().Select(m => m!.GetValue<string>()) ?? new[] { "mp3", "m4a", "wav" };
+    /// Transcripts made elsewhere.
+    private IEnumerable<string> Imports => hello?["imports"]?.AsArray().Select(m => m!.GetValue<string>()) ?? new[] { "docx", "txt", "srt", "vtt" };
 
-    private async Task Choose() { if (await PickFile(Media.Concat(new[] { "ravn", "srt", "vtt" })) is { } path) Open(path); }
+    private async Task Choose() { if (await PickFile(Media.Concat(Imports).Append("ravn")) is { } path) Open(path); }
+    private async Task Import() { if (await PickFile(Imports) is { } path) Open(path); }
     private async Task ChooseSound() { if (await PickFile(Media) is { } path) Ask("recording", new JsonObject { ["path"] = path }); }
 
     private Task Export() => !IsOpen ? Task.CompletedTask : Pick("Where is the text going?", (hello?["exports"]?.AsArray() ?? new JsonArray()).Select(e =>
@@ -158,15 +173,15 @@ public sealed partial class MainWindow
         back.ValueChanged += (_, e) => { if (double.IsNaN(e.NewValue)) { back.Value = stepBack; return; } stepBack = e.NewValue; Ask("settings", new JsonObject { ["step_back"] = stepBack }); };
         var own = new ToggleSwitch { Header = T("The computer's colours"), IsOn = !Theme.Own };
         own.Toggled += (_, _) => Ask("settings", new JsonObject { ["computer_colours"] = own.IsOn });
-        var parts = new List<UIElement> { back, own, Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 12), Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
+        var parts = new List<UIElement> { back, own, Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14), Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
         foreach (var (name, folder) in new[] { ("Earlier versions", "versions"), ("Speech models", "models") })
         {
-            var path = Path.Combine(App.Data, folder);
+            var path = hello?["folders"]?[folder]?.GetValue<string>() ?? Path.Combine(App.Data, folder);
             var row = Listed(T(name), path, "");
             row.Click += (_, _) => { Directory.CreateDirectory(path); Explorer($"\"{path}\""); };
             parts.Add(row);
         }
-        await Ask(new ContentDialog { Title = T("Settings"), Content = Page(14, parts.ToArray()), CloseButtonText = T("Close") });
+        await Ask(new ContentDialog { Title = T("Settings"), Content = Page(16, parts.ToArray()), CloseButtonText = T("Close") });
     }
 
     private async Task Keys()

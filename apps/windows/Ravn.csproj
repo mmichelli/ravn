@@ -20,6 +20,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="..\..\packaging\windows\ravn.ico" Link="ravn.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\packaging\fonts\SpaceGrotesk-Bold.ttf" Link="SpaceGrotesk-Bold.ttf" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\packaging\fonts\OFL.txt" Link="SpaceGrotesk-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- Programs of their own, which try parts of this one. -->
     <Compile Remove="check\**" />
   </ItemGroup>

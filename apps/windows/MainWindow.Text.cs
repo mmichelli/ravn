@@ -39,6 +39,7 @@ public sealed partial class MainWindow
     private void Take(JsonNode said)
     {
         if (composing) { held.Add(said); return; }
+        if (said["event"]?.GetValue<string>() == "waves") { HearWaves(said); return; }
         var id = said["id"]?.GetValue<int>() ?? 0;
         var change = said["change"] is { } c ? new Edit(c["at"]!.GetValue<int>(), c["removed"]!.GetValue<int>(), c["text"]!.GetValue<string>(), c["cursor"]?.GetValue<int>()) : null;
         if (said["rows"] is { } r)
@@ -89,8 +90,10 @@ public sealed partial class MainWindow
         var now = pane.Read();
         if (sheet.Typed(now, pane.Cursor) is not { } edit) return;
         pane.Has(now);
-        pane.Say(null, false);
         StopFollowing();
+        // The places of the words are others now.
+        pane.Say(null, false);
+        (timed, showSaid) = (null, true);
         var id = Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text });
         if (sheet.Waiting) waited = id; else edits.Add(id);
         if (finding.Visibility == Microsoft.UI.Xaml.Visibility.Visible) FindSoon();
@@ -136,6 +139,7 @@ public sealed partial class MainWindow
         if (!Start(_ => { if (path is not null) Ask("open", new JsonObject { ["path"] = path }, said => { if (said["opened"] is null) Lost(); }); })) { Lost(); return; }
         edits.Clear(); held.Clear(); pane.Rows.Clear();
         (waited, closingId, asked, lookingFor) = (0, 0, false, false);
+        if (!waves.Done) outlined = null;
         // Until the file is open again nothing is sent, and what is asked for waits.
         sheet.Wait(-1);
     }

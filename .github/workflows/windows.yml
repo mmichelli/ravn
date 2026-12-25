@@ -34,12 +34,19 @@ jobs:
             }
             [IO.File]::WriteAllText("C:\talk\$name.srt", $text, $utf8)
           }
-          # Silence, but as long as the text: the player has something to open.
+          # A tone that is louder and softer, with a pause in each second: something to play, and waves to see.
           function Sound($name, $seconds) {
             $rate = 8000; $w = New-Object IO.BinaryWriter ([IO.File]::Create("C:\talk\$name.wav")); $n = $rate * 2 * $seconds
             $w.Write([Text.Encoding]::ASCII.GetBytes("RIFF")); $w.Write([int](36 + $n)); $w.Write([Text.Encoding]::ASCII.GetBytes("WAVEfmt ")); $w.Write([int]16)
             $w.Write([int16]1); $w.Write([int16]1); $w.Write([int]$rate); $w.Write([int]($rate * 2)); $w.Write([int16]2); $w.Write([int16]16)
-            $w.Write([Text.Encoding]::ASCII.GetBytes("data")); $w.Write([int]$n); $w.Write((New-Object byte[] $n)); $w.Close()
+            $w.Write([Text.Encoding]::ASCII.GetBytes("data")); $w.Write([int]$n); 
+            $parts = foreach ($loud in 3000, 12000, 6000, 9000) {
+              $part = New-Object byte[] ($rate * 2)
+              for ($i = 0; $i -lt $rate * 0.7; $i++) { [BitConverter]::GetBytes([int16]($loud * [math]::Sin($i * 0.2) * [math]::Sin($i * 0.002))).CopyTo($part, $i * 2) }
+              , $part
+            }
+            for ($s = 0; $s -lt $seconds; $s++) { $w.Write([byte[]]$parts[$s % 4]) }
+            $w.Close()
           }
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -69,6 +76,11 @@ jobs:
           Keys "^{HOME}", "{TAB}"; Start-Sleep 2; Shot "playing"; Keys "x"; Start-Sleep 1; Shot "playing-typed"; Keys "{TAB}"
           Fine $p "playing"; Shut $p
           if (-not (Turns "talk")[0].StartsWith("xWell")) { throw "closing did not save" }
+          # A text from elsewhere, without times: it is left as it was, and the transcript is saved beside it.
+          [IO.File]::WriteAllText("C:\talk\notes.txt", "Kari: We met last year.`nOla: So we did.`nKari: It was cold.`n", $utf8); Sound "notes" 20
+          $p = Open "C:\talk\notes.txt"; Shot "import"; Keys "^{END}", " Very."; Start-Sleep 3; Fine $p "import"; Shut $p
+          if ((Turns "notes")[-1] -ne "It was cold. Very.") { throw "the import is not as typed: $(Turns "notes")" }
+          if ((Get-Content -Raw "C:\talk\notes.txt") -match "Very") { throw "the imported file was changed" }
           foreach ($show in "find", "who", "export", "keys", "settings") { $p = Open "C:\talk\talk.ravn" $show; Shot $show; Stop-Process -Id $p.Id; Start-Sleep 1 }
 
           # Ten hours.  What docs/product/jobs.md promises is printed; only far worse is a failure, as this computer has no graphics card.

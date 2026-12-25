@@ -8,6 +8,8 @@
 // The box holds plain text and nothing else.  Who speaks, the time, the words the model was unsure of,
 // what was found and the word being said are drawn on a canvas behind it, and only for the lines on screen.
 // So nothing that is shown can get in the way of typing, or of an input method in the middle of a word.
+using System.Globalization;
+using System.Text;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -49,7 +51,7 @@ public sealed partial class TextPane : Grid
 
     public readonly TextBoxOfAll Box = new()
     {
-        TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, BorderThickness = new Thickness(0), Padding = new Thickness(6, 12, 28, 12), FontSize = Letters,
+        TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, BorderThickness = new Thickness(0), Padding = new Thickness(8, 12, 24, 12), FontSize = Letters,
         VerticalAlignment = VerticalAlignment.Stretch, IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, AllowDrop = false,
         DisabledFormattingAccelerators = DisabledFormattingAccelerators.All, ClipboardCopyFormat = RichEditClipboardFormat.PlainText,
     };
@@ -61,6 +63,8 @@ public sealed partial class TextPane : Grid
     /// The words were changed by the user, as far as the box knows; and the user clicked in the margin beside a line.
     public event Action? Edited;
     public event Action<int, Point>? WhoAsked;
+    /// The text has been scrolled.
+    public event Action? Scrolls;
 
     public List<Row> Rows { get; } = new();
     public IReadOnlyList<(int At, int Length)> Found { get; set; } = Array.Empty<(int, int)>();
@@ -74,7 +78,7 @@ public sealed partial class TextPane : Grid
 
     public TextPane()
     {
-        MaxWidth = 920;
+        MaxWidth = Margins + Box.Padding.Left + 740 + Box.Padding.Right;
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Margins) });
         ColumnDefinitions.Add(new ColumnDefinition());
         // It is the page, not a field on it: nothing changes under the mouse, or when it is written on.
@@ -95,7 +99,7 @@ public sealed partial class TextPane : Grid
 
         Box.TextChanging += (_, e) => { if (e.IsContentChanging) changed = true; };
         Box.TextChanged += (_, _) => { if (!changed) return; changed = false; Edited?.Invoke(); };
-        Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, _) => Follow(); Later(Dress); };
+        Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, _) => { Follow(); Scrolls?.Invoke(); }; Later(Dress); };
         Box.SizeChanged += (_, _) => Draw();
         Box.ActualThemeChanged += (_, _) => Dress();
         // A contrast theme, or a larger text, chosen while the window is open.
@@ -215,12 +219,12 @@ public sealed partial class TextPane : Grid
         return Math.Max(0, Last(row + 1, i => { var at = Foot(i); return at.Y < foot - 2 || at.X <= x; }));
     }
 
-    /// See that a place is on screen, with some of what comes after it.
-    public void Reveal(int at, bool always = false)
+    /// See that a place is on screen, with some of what comes after it.  It glides only when the text follows the sound.
+    public void Reveal(int at, bool always = false, bool glide = false)
     {
         if (Box.Scroll is not { } scroll) return;
         var y = Foot(Math.Min(at, text.Length)).Y;
-        if (always || y - Rise < Scrolled + 10 || y > Scrolled + Seen * 0.75) scroll.ChangeView(null, Math.Max(0, y - Rise - Seen * 0.25), null, !Moves);
+        if (always || y - Rise < Scrolled + 10 || y > Scrolled + Seen * 0.75) scroll.ChangeView(null, Math.Max(0, y - Rise - Seen * 0.25), null, !(glide && Moves));
     }
 
     /// Mark the word being said, or nothing.
@@ -229,8 +233,11 @@ public sealed partial class TextPane : Grid
         if (word == saying && !always) return;
         saying = word;
         PlaceSaid();
-        if (follow && word is { } w) Reveal(w.At, always);
+        if (follow && word is { } w) Reveal(w.At, always, glide: true);
     }
+
+    /// Whether the word being said is out of sight.  Null when none is marked.
+    public bool? Away => saying is { } word && word.At <= text.Length ? Foot(word.At).Y is var foot && (foot < Scrolled || foot - Rise > Scrolled + Seen) : null;
 
     // ---- what is drawn ----
 
@@ -238,9 +245,10 @@ public sealed partial class TextPane : Grid
     {
         var all = Box.Document.GetRange(0, text.Length + 1);
         // The box draws only in whole colours, and forgets that they follow the theme.
-        all.CharacterFormat.ForegroundColor = ((SolidColorBrush)Theme.Of("TextFillColorPrimaryBrush")).Color;
-        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.Multiple, 1.2f);
-        all.ParagraphFormat.SpaceAfter = 10;
+        all.CharacterFormat.ForegroundColor = ((SolidColorBrush)Theme.Of("RavnInkBrush")).Color;
+        // Segoe UI is 1.33 high by itself, and this makes it 1.45.  Then 14 pixels between the turns, in points.
+        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.Multiple, 1.09f);
+        all.ParagraphFormat.SpaceAfter = 10.5f;
         changed = false;
         Draw();
     }
@@ -270,6 +278,7 @@ public sealed partial class TextPane : Grid
         // The core may not have said yet how a line that was just made is.
         var count = Math.Min(starts.Length, Rows.Count);
         var line = Math.Max(0, Last(count, i => Foot(starts[i]).Y <= from));
+        var waves = new StringBuilder();   // under the words the model was unsure of, all of them in one
         var found = Last(Found.Count, i => Found[i].At < starts[line]) + 1;
         for (; line < count; line++)
         {
@@ -277,11 +286,14 @@ public sealed partial class TextPane : Grid
             var end = line + 1 < starts.Length ? starts[line + 1] - 1 : text.Length;
             var foot = Foot(start).Y;
             if (foot - Rise > to) break;
-            Write(row.Time, 14, foot, 56, 14, Theme.Of("TextFillColorSecondaryBrush"), false);
+            Write(row.Time, 16, foot, 54, 14, Theme.Of("RavnMutedBrush"), false);
             if (row.Name.Length > 0) Write(row.Name, 72, foot, Margins - 82, 14, Theme.Person(row.Who ?? 0), true);
-            if (row.Checked) Lay(new Rectangle { Width = 3, Height = Math.Max(Tall, Foot(end).Y - foot + Tall), Fill = Theme.Of("ControlStrongStrokeColorDefaultBrush"), Opacity = 0.6 }, 3, foot - Rise);
+            if (row.Checked) Lay(new Rectangle { Width = 3, Height = Math.Max(Tall, Foot(end).Y - foot + Tall), Fill = Theme.Of("RavnStillBrush") }, 4, foot - Rise);
             foreach (var (at, length) in row.Doubts) if (at + length <= end - start) foreach (var part in Parts(start + at, length))
-                Lay(new Line { X2 = part.Width, StrokeThickness = 2, Stroke = Theme.Of("RavnDoubtBrush"), StrokeDashArray = new DoubleCollection { 1, 1 } }, part.X, part.Bottom - 1);
+            {
+                waves.Append(CultureInfo.InvariantCulture, $"M{part.X:0.#} {part.Bottom - 1 - from:0.#}q1 -2.5 2 0");
+                for (var x = 4.0; x <= part.Width; x += 2) waves.Append("t2 0");
+            }
             for (; found < Found.Count && Found[found].At <= end; found++)
             {
                 var now = Found[found].At == Gone;
@@ -289,6 +301,7 @@ public sealed partial class TextPane : Grid
                     Lay(new Border { Width = part.Width, Height = part.Height, CornerRadius = new CornerRadius(3), Background = Theme.Of(now ? "RavnNowBrush" : "RavnMatchBrush"), BorderBrush = Theme.Of("RavnMatchEdgeBrush"), BorderThickness = new Thickness(now ? 3 : 1) }, part.X, part.Y);
             }
         }
+        if (waves.Length > 0) Lay(Strip.Drawn(waves.ToString(), "RavnDoubtBrush", 1.5), 0, from);
     }
 
     private void PlaceSaid()

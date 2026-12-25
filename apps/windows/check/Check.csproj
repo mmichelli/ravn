@@ -9,5 +9,5 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
-  <ItemGroup><Compile Include="Check.cs;../Service.cs;../Sheet.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="Check.cs;../Service.cs;../Sheet.cs;../Waves.cs" /></ItemGroup>
 </Project>
