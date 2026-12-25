@@ -11,13 +11,15 @@
 
 <p align="center">
   <a href="https://ravn.michelli.no/download/"><b>Download</b></a> ·
-  <a href="https://ravn.michelli.no/guide/">Guide</a> ·
+  <a href="https://ravn.michelli.no/guide/">How it works</a> ·
+  <a href="https://ravn.michelli.no/handbook/">Handbook</a> ·
   <a href="https://ravn.michelli.no/privacy/">Privacy</a> ·
+  <a href="https://ravn.michelli.no/for-it/">For IT</a> ·
   <a href="https://ravn.michelli.no/no/">Norsk</a>
 </p>
 
-Ravn turns a long recording into a text you can vouch for. It writes a first draft on your own
-computer, with who said what and when. Then you correct it while the sound plays, without taking
+Ravn turns a long recording into a text you can vouch for. It transcribes the recording on your own
+computer, with who said what and when. Then you correct the text while the sound plays, without taking
 your hands off the keyboard. For interviews, oral history, meetings and subtitles. Ravn is
 Norwegian for raven.
 
@@ -46,7 +48,7 @@ The first draft has mistakes in it, also where Ravn does not mark any. That is w
 | | |
 |---|---|
 | Linux | works; GTK 4.14 and libadwaita 1.5 or later, as on Ubuntu 24.04 |
-| Mac, Windows | written, and not yet built or tried on a real machine |
+| Mac, Windows | being made: built and started on GitHub's machines at every change, and not yet used by anybody on their own computer |
 
 ## Build it
 

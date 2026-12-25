@@ -10,7 +10,7 @@
 | `crates/gtk` | the Linux window, straight on the core |
 | `crates/service` | the core as a helper process, for the other two. The protocol is at the top of `main.rs` |
 | `apps/mac`, `apps/windows` | SwiftUI with AppKit's text view; WinUI 3 |
-| `site`, `web` | the website. Edit `web/build.py` and `site/style.css`, not the pages |
+| `site`, `web` | the website. Edit the files in `web` (`build.py` says which) and `site/style.css`, not the pages |
 
 Read the [design](docs/superpowers/specs/2026-12-25-ravn-design.md) first, and the
 [jobs](docs/product/jobs.md) it is there for. A change to a rule about saving or about what the engine

@@ -3,56 +3,57 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Correct a transcript from Word, Teams or Whisper</title>
-<meta name="description" content="Open Word, text, subtitles or Whisper's JSON with the recording, find the time of each word, and put the text and the speakers right.">
+<title>Correct a transcript from Autotekst, Teams or Whisper</title>
+<meta name="description" content="Open a Word file, plain text, subtitles or Whisper's JSON together with the recording, find the time of each word, and put the text and the speakers right.">
 <link rel="canonical" href="https://ravn.michelli.no/existing-transcripts/">
 <link rel="alternate" hreflang="en" href="https://ravn.michelli.no/existing-transcripts/">
-<link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/utskrift-fra-for/">
+<link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/transkripsjon-fra-for/">
 <link rel="alternate" hreflang="x-default" href="https://ravn.michelli.no/existing-transcripts/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ravn">
 <meta property="og:locale" content="en_GB">
-<meta property="og:title" content="Correct a transcript from Word, Teams or Whisper">
-<meta property="og:description" content="Open Word, text, subtitles or Whisper's JSON with the recording, find the time of each word, and put the text and the speakers right.">
+<meta property="og:title" content="Correct a transcript from Autotekst, Teams or Whisper">
+<meta property="og:description" content="Open a Word file, plain text, subtitles or Whisper's JSON together with the recording, find the time of each word, and put the text and the speakers right.">
 <meta property="og:url" content="https://ravn.michelli.no/existing-transcripts/">
-<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=4">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=6">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Ravn: correct the text while you listen">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/img/ravn-mark.svg?v=4" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=4">
+<link rel="icon" href="/img/ravn-mark.svg?v=6" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=6">
 <link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=6">
 </head>
 <body>
-<a class="skip" href="#main">To the text</a>
+<a class="skip" href="#main">Skip to the text</a>
 <header class="bar">
-  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=4" alt="" width="42" height="42"><span>Ravn</span></a>
+  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=6" alt="" width="42" height="42"><span>Ravn</span></a>
   <nav aria-label="Pages">
-    <span class="pages"><a href="/use-cases/" class="within">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a></span>
-    <a class="lang-switch" href="/no/utskrift-fra-for/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
+    <span class="pages"><a href="/use-cases/" class="within">Uses</a><a href="/guide/">The app</a><a href="/handbook/">Handbook</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a></span>
+    <a class="lang-switch" href="/no/transkripsjon-fra-for/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
     <a class="nav-get" href="/download/">Download</a>
   </nav>
 </header>
 
 <main id="main">
-<section class="page-head"><div><h1>A transcript you already have</h1><p class="lede">Somebody, or something, has written it out. Now it only has to be right.</p></div><picture class="scene"><source srcset="/img/scene-books-evening.svg?v=4" media="(prefers-color-scheme: dark)"><img src="/img/scene-books-day.svg?v=4" alt="The raven on a pile of books at a desk, a pencil in its beak and an open book in front of it." width="1200" height="896"></picture></section><p class="said">“Teams made a transcript, but it says that Kari said what Ola said.”</p><section class="watch"><figure class="shot"><picture><source srcset="/img/app/import-narrow-en-dark.webp?v=4" media="(max-width: 40rem) and (prefers-color-scheme: dark)" width="1260" height="1780"><source srcset="/img/app/import-narrow-en-light.webp?v=4" media="(max-width: 40rem)" width="1260" height="1780"><source srcset="/img/app/import-en-dark.webp?v=4" media="(prefers-color-scheme: dark)"><img src="/img/app/import-en-light.webp?v=4" alt="A transcript just brought into Ravn. It has names, but no times yet, and there is a button: Auto-sync." width="2080" height="1400" loading="lazy"></picture></figure></section>
-<section class="split"><h2>What Ravn can open</h2><div><div class="table"><table><thead><tr><th>You have</th><th>What comes along</th></tr></thead><tbody><tr><td data-label="You have">Word (.docx)</td><td data-label="What comes along">The text, and names and times where they are written in a usual way</td></tr><tr><td data-label="You have">Plain text or Markdown</td><td data-label="What comes along">The same: <code>Kari: …</code>, or <code>[00:01:02] Kari: …</code></td></tr><tr><td data-label="You have">Subtitles (.srt, .vtt)</td><td data-label="What comes along">Text, times and places on the picture, and names from VTT</td></tr><tr><td data-label="You have">Whisper's JSON</td><td data-label="What comes along">The text, and the time of each word if it is there</td></tr></tbody></table></div><p class="fine after">Save an old .doc or a PDF as .docx or plain text first.</p></div></section>
-<section class="split"><h2>Then what?</h2><div><ul class="rows"><li><h3>No times in it</h3><p>Press <b>Auto-sync</b>. Ravn listens to the recording and finds when each word is said. It changes no letter. If the text and the recording don't belong together, it says so and leaves the text alone.</p></li><li><h3>The wrong person</h3><p><kbd>Enter</kbd> where the other one starts, and <kbd>Ctrl</kbd>+<kbd>2</kbd> for speaker 2.</p></li><li><h3>Times that are off</h3><p><kbd>Ctrl</kbd>+<kbd>T</kbd>, and move them all, or tie them to two places you can hear.</p></li><li><h3>A mess</h3><p>If every other word is wrong, it is quicker to let Ravn write a new draft from the recording. Keep the old one beside it for the names.</p></li></ul></div></section>
-<section class="split"><h2>Your own file is left alone</h2><div><div class="prose"><p>Ravn saves its work in a <code>.ravn</code> file beside it. When you are done, you export to Word or whatever it came from.</p></div></div></section>
+<section class="page-head"><div><h1>Correct a transcript you already have</h1><p class="lede">Somebody, or something, has transcribed the recording. Open the file together with the recording, and put it right while you listen.</p><p class="get"><a class="button" href="/download/">Download Ravn</a><span class="fine">Free, and no account needed. For Linux today; versions for Mac and Windows are being made. <a href="/alternatives/">What you can use meanwhile</a></span></p></div><picture class="scene"><source srcset="/img/scene-books-evening.svg?v=6" media="(prefers-color-scheme: dark)"><img src="/img/scene-books-day.svg?v=6" alt="The raven on a pile of books at a desk, a pencil in its beak and an open book in front of it." width="1200" height="896"></picture></section><p class="said">“Teams made a transcript, but it says that Kari said what Ola said.”</p><section class="watch"><figure class="shot"><picture><source srcset="/img/app/import-narrow-en-dark.webp?v=6" media="(max-width: 40rem) and (prefers-color-scheme: dark)" width="1260" height="1780"><source srcset="/img/app/import-narrow-en-light.webp?v=6" media="(max-width: 40rem)" width="1260" height="1780"><source srcset="/img/app/import-en-dark.webp?v=6" media="(prefers-color-scheme: dark)"><img src="/img/app/import-en-light.webp?v=6" alt="A transcript just brought into Ravn. It has names, but no times yet, and there is a button: Auto-sync." width="2080" height="1400" loading="lazy"></picture></figure></section>
+<section class="split"><h2>What Ravn can open</h2><div><div class="table"><table><thead><tr><th>You have</th><th>What Ravn takes from it</th></tr></thead><tbody><tr><td data-label="You have">Word (.docx)</td><td data-label="What Ravn takes from it">The text, and names and times where they are written in one of the usual ways</td></tr><tr><td data-label="You have">Plain text or Markdown</td><td data-label="What Ravn takes from it">The same: <code>Kari: …</code>, or <code>[00:01:02] Kari: …</code></td></tr><tr><td data-label="You have">Subtitles (.srt, .vtt)</td><td data-label="What Ravn takes from it">Text, times and places on the picture, and names from VTT</td></tr><tr><td data-label="You have">Whisper’s JSON</td><td data-label="What Ravn takes from it">The text, and the time of each word if it is there</td></tr></tbody></table></div><p class="fine after"><a href="https://www.uio.no/tjenester/it/lyd-video/autotekst/">Autotekst</a> from the University of Oslo gives text, SRT or VTT. We have tried files of each kind that we made ourselves, and none that came from Autotekst or Teams, so begin with a short one. Save an old .doc or a PDF as .docx or plain text first.</p></div></section>
+<section class="split"><h2>Then what?</h2><div><ul class="rows"><li><h3>No times in it</h3><p>Press <b>Auto-sync</b>. Ravn listens to the recording and finds when each word is said. It does not change a letter. If the text and the recording don’t belong together, it says so and leaves the text alone.</p></li><li><h3>The wrong person</h3><p><kbd>Enter</kbd> where the other person starts, and <kbd>Ctrl</kbd>+<kbd>2</kbd> for speaker 2.</p></li><li><h3>Times that are off</h3><p>Press <kbd>Ctrl</kbd>+<kbd>T</kbd>. Move all the times by the same amount, or tie them to two places where you hear the word clearly.</p></li><li><h3>A mess</h3><p>If every other word is wrong, it is quicker to let Ravn write a new draft from the recording. Keep the old one beside it for the names.</p></li></ul></div></section>
+<section class="split"><h2>Your own file is left alone</h2><div><div class="prose"><p>Ravn saves its work in a <code>.ravn</code> file beside it. When you are done, you export to Word, or to SRT or VTT if the text is going back onto a film.</p></div></div></section>
 <section class="split"><h2>Read on</h2><div><ul class="rows"><li><h3><a href="/handbook/what-the-model-gets-wrong/">What the model gets wrong</a></h3><p>Names, a lost “not”, missing words, the wrong speaker, and sentences nobody said. Which mistakes you see, and which you have to hear.</p></li><li><h3><a href="/handbook/listening-through/">Listening through</a></h3><p>Six steps from the first five minutes to the last sample, in an order that saves you from doing it twice.</p></li><li><h3><a href="/handbook/how-exact/">How exact should it be?</a></h3><p>Every sound, every word, or a text that reads well: the same sentence in three ways, and how to choose before you start.</p></li></ul></div></section>
 <section class="get-it">
   <h2>Try it on the recording you are dreading</h2>
   <p><a class="button" href="/download/">Download Ravn</a></p>
+  <p class="fine">Free, and no account needed. For Linux today; versions for Mac and Windows are being made.</p>
 </section>
 </main>
 
 <footer>
   <p class="motto">Every word, once more.</p>
-  <div class="footer-cols"><div><p class="footer-h">What do you have to write out?</p><a href="/research-interviews/">Interviews for research</a><a href="/oral-history/">Oral history</a><a href="/journalism/">An interview for an article</a><a href="/subtitles/">Subtitles for a film</a><a href="/long-recordings/">Something very long</a><a href="/existing-transcripts/">A transcript you already have</a></div><div><p class="footer-h">Ravn</p><a href="/use-cases/">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/languages/">Languages</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a><a href="/download/">Download</a></div><div><p class="footer-h">Good to know</p><a href="/limits/">What it can't do</a><a href="/alternatives/">Ravn and the others</a><a href="/credits/">Thanks to</a><a href="/terms/">Terms</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></div></div>
+  <div class="footer-cols"><div><p class="footer-h">What brings you here?</p><a href="/research-interviews/">Interviews for research</a><a href="/universities/">At a university</a><a href="/existing-transcripts/">A transcript you already have</a><a href="/journalism/">An interview for an article</a><a href="/oral-history/">Oral history</a><a href="/subtitles/">Subtitles for a film or a lecture</a><a href="/long-recordings/">Something very long</a></div><div><p class="footer-h">Ravn</p><a href="/use-cases/">Uses</a><a href="/guide/">The app</a><a href="/handbook/">Handbook</a><a href="/languages/">Languages</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a><a href="/download/">Download</a></div><div><p class="footer-h">Good to know</p><a href="/limits/">What it can’t do</a><a href="/alternatives/">Ravn and the others</a><a href="/for-it/">For IT and research support</a><a href="/credits/">Thanks</a><a href="/terms/">Terms</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></div></div>
   <p class="fine">Ravn is free and open source, under the MIT licence. This site has no cookies and no tracking.</p>
 </footer>
 </body>

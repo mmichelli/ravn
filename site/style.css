@@ -87,6 +87,10 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 .lede { font-size: 1.2rem; line-height: 1.55; color: var(--muted); max-width: 32rem; margin: 1.5rem 0 0; }
 .page-head.plain .lede { max-width: 38rem; }
 .get { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1.4rem; margin: 2rem 0 0; font-weight: 600; }
+/* Who can use it today, beside the button: somebody who came from a search has not seen the front page. */
+.get .fine { flex: 1 1 15rem; max-width: 27rem; font-weight: 400; }
+.for { max-width: 32rem; margin: 1.2rem 0 0; }
+.crumb { margin: 0 0 .9rem; color: var(--muted); font-size: .95rem; font-weight: 600; }
 .scene img { display: block; width: 100%; height: auto; border-radius: 28px; background: var(--mist); }
 
 /* The app, in real pictures of it. */
@@ -114,6 +118,8 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 .entry p { max-width: var(--measure); font-size: 1.1rem; }
 .entry.flip > :first-child { order: 2; }
 .more-link { margin: 1.4rem 0 0; font-weight: 600; }
+.more-link + .more-link { margin-top: .5rem; }
+.more-link a + a { margin-left: 1.4rem; }
 
 /* Bands across the page.  The scenery is along the bottom, and the words stand on plain sky. */
 .band, .get-it { margin-inline: calc(50% - 50vw); padding-inline: calc(50vw - 50%); }
@@ -127,6 +133,7 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 .get-it { text-align: center; padding-block: clamp(4.5rem, 9vw, 8rem) clamp(9rem, 16vw, 15rem); margin-top: clamp(2.5rem, 5vw, 4.5rem); }
 .get-it h2 { font-size: clamp(2.2rem, 4.5vw, 3.4rem); max-width: 18em; margin: 0 auto 1.8rem; }
 .get-it p { margin: 0; }
+.get-it .fine { margin-top: 1.3rem; color: inherit; opacity: .8; }
 .get-it .button { background: var(--on-night); color: var(--night); }
 .get-it .button:hover { background: #E4E9CF; color: var(--night); }
 .get-it a:focus-visible { outline-color: var(--on-night); }
@@ -157,6 +164,7 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 pre { margin: .3rem 0; padding: .9rem 1.1rem; background: var(--mist); border-radius: 12px; overflow-x: auto; line-height: 1.6; }
 pre:focus-visible { outline: 3px solid var(--heather); outline-offset: 3px; }
 p code { white-space: nowrap; }
+p code.long { white-space: normal; }
 pre code { background: none; padding: 0; overflow-wrap: normal; }
 
 /* What somebody might say who has this recording in front of them. */
@@ -188,6 +196,7 @@ article .steps { list-style: decimal; }
 article li { padding-left: .2rem; margin-bottom: .5rem; }
 article li::marker { color: var(--heather); }
 article .table { margin-bottom: 1.4rem; }
+.table + .prose { margin-top: 1.4rem; }
 aside { margin-top: 3rem; padding: 1.6rem 1.8rem; background: var(--lichen); color: var(--lichen-ink); border-radius: 22px; }
 aside h2 { font-size: 1.25rem; margin: 0 0 .8rem; }
 aside ul { margin: 0; }

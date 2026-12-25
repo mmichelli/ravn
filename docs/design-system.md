@@ -108,7 +108,8 @@ clicks, and "Back to the sound" is offered when the word being said is out of si
 ## Words
 
 Plain, short, sentence case, no exclamation marks. The user "writes", "corrects" and "checks"; Ravn "listens" and "writes down". *Transcript*, *recording*,
-*speaker*, *turn* and *doubtful word*, and no other names for them. Buttons are verbs.
+*speaker*, *turn* and *doubtful word*, and no other names for them. Buttons are verbs. In Norwegian: *transkripsjon*, *opptak*, *taler*, *replikk* and
+*usikkert ord*. The verb is *transkribere*, as at the universities, and never *skrive ut*, which also means to print.
 
 **No instructions in the window.** A label is the word people already use for the thing (*Sync*, *Line spacing*, *Rewind on pause*), never a sentence about
 how Ravn works. When something seems to need explaining, change what it does until it does not: the buttons for styling need no "for what is
@@ -124,4 +125,13 @@ app with an invented interview. A thing is drawn with one clear outline and two 
 around it. What cannot be seen when the picture is small is left out.
 
 The pages go into depth: what brings people here, a handbook that is useful with any program, and plain pages about limits and alternatives. What others have
-found out has a link; what we have not tried is said. `web/draw.py` makes the drawings; `web/build.py`, with `web/pages.py` and `web/parts.py`, the pages.
+found out has a link; what we have not tried is said.
+
+**Any page can be the first one somebody sees.** They came from a search with a job, and have not seen the front page. So the heading is the job or the
+question in their own words, the first paragraph answers it, and under it stands who can use Ravn today: free, for Linux, Mac and Windows being made, and
+where to go if that is not you. A page for a situation then has what they might say, what to do, where Ravn stops, and where to read on. The front page
+follows the jobs in `docs/product/jobs.md` in the order they matter. A page for another reader, such as the one who decides at a university, says who it is
+for in its first line and only states what can be checked. The last band of a page fits what the page was about.
+
+`web/draw.py` makes the drawings. `web/build.py` writes the pages from `front.py`, `pages.py` (the situations), `handbook.py`, `known.py` (limits, alternatives,
+for IT and the small print), `parts.py` (the pieces) and `sources.py` (the links to where things are from).

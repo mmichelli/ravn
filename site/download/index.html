@@ -15,55 +15,55 @@
 <meta property="og:title" content="Download Ravn for Linux">
 <meta property="og:description" content="Where to get Ravn, how to install it on Linux, how to start, and how much it downloads for the language you need.">
 <meta property="og:url" content="https://ravn.michelli.no/download/">
-<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=4">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=6">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Ravn: correct the text while you listen">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/img/ravn-mark.svg?v=4" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=4">
+<link rel="icon" href="/img/ravn-mark.svg?v=6" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=6">
 <link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=6">
 </head>
 <body>
-<a class="skip" href="#main">To the text</a>
+<a class="skip" href="#main">Skip to the text</a>
 <header class="bar">
-  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=4" alt="" width="42" height="42"><span>Ravn</span></a>
+  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=6" alt="" width="42" height="42"><span>Ravn</span></a>
   <nav aria-label="Pages">
-    <span class="pages"><a href="/use-cases/">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a></span>
+    <span class="pages"><a href="/use-cases/">Uses</a><a href="/guide/">The app</a><a href="/handbook/">Handbook</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a></span>
     <a class="lang-switch" href="/no/last-ned/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
     <a class="nav-get" href="/download/" aria-current="page">Download</a>
   </nav>
 </header>
 
 <main id="main">
-<section class="page-head plain"><div><h1>Download Ravn</h1><p class="lede">Ravn is ready for Linux. The Mac and Windows versions are still being made.</p></div></section>
+<section class="page-head plain"><div><h1>Download Ravn</h1><p class="lede">Ravn is free, and ready for Linux. The Mac and Windows versions are still being made. <a href="/alternatives/">What you can use meanwhile</a>.</p></div></section>
 <ul class="platforms">
   <li><h2>Linux</h2><p>For 64-bit PCs (x86_64), with GTK 4.14 and libadwaita 1.5 or later, as on Ubuntu 24.04.</p><a class="button" href="https://github.com/mmichelli/ravn/releases/latest">Get it on GitHub</a></li>
-  <li><h2>Mac</h2><p>Being made. Nobody has run it on a real machine yet, so there is nothing to download.</p></li>
-  <li><h2>Windows</h2><p>Being made. Nobody has run it on a real machine yet, so there is nothing to download.</p></li>
+  <li><h2>Mac</h2><p>Being made, and we can’t say when. Nobody has used it on a computer of their own yet, so there is nothing to download.</p></li>
+  <li><h2>Windows</h2><p>Being made, and we can’t say when. Nobody has used it on a computer of their own yet, so there is nothing to download.</p></li>
 </ul>
 <section class="split">
   <h2>Install it on Linux</h2>
   <ul class="rows"><li><h3>Unpack and install</h3><p>Download <code>ravn-linux-x86_64.tar.gz</code>, and in the folder it is in, run:</p><pre tabindex="0"><code>tar xf ravn-linux-x86_64.tar.gz
-ravn-linux-x86_64/install.sh</code></pre><p>It installs for you alone and needs no administrator password. If this computer lacks something Ravn uses, it says what.</p></li><li><h3>On Arch Linux</h3><p><a href="https://github.com/mmichelli/ravn">The source</a> has a package you build yourself: <code>cd packaging/arch</code>, then <code>makepkg -si</code>.</p></li><li><h3>To remove it</h3><p>Run <code>~/.local/lib/ravn/uninstall.sh</code>. Your transcripts are left alone, and it says where the speech models and earlier versions are.</p></li></ul>
+ravn-linux-x86_64/install.sh</code></pre><p>It installs for you alone and needs no administrator password. Then start Ravn from your applications, or run <code>~/.local/bin/ravn</code>. If this computer lacks something Ravn uses, the script names it, and whoever looks after the computer has to install that.</p></li><li><h3>Check the file first, if you like</h3><p>The page on GitHub shows the SHA-256 of the file. Compare it with what <code>sha256sum ravn-linux-x86_64.tar.gz</code> says.</p></li><li><h3>On Arch Linux</h3><p><a href="https://github.com/mmichelli/ravn">The source</a> has a package you build yourself: <code>cd packaging/arch</code>, then <code>makepkg -si</code>.</p></li><li><h3>To remove it</h3><p>Run <code>~/.local/lib/ravn/uninstall.sh</code>. Your transcripts are left alone, and it says where the speech models and earlier versions are.</p></li></ul>
 </section>
 <section class="split">
   <h2>The first time</h2>
-  <dl class="facts"><div><dt>Drop a recording or a transcript on the window</dt><dd>For a recording, Ravn asks what language is spoken.</dd></div><div><dt>Say yes to the speech models</dt><dd>They are downloaded once for each language. After that Ravn needs no connection.</dd></div><div><dt>Start correcting</dt><dd>The text comes in from the beginning, and you don't have to wait for all of it. The <a href="/guide/">guide</a> has the keys.</dd></div></dl>
+  <dl class="facts"><div><dt>Drop a recording or a transcript on the window</dt><dd>For a recording, Ravn asks what language is spoken.</dd></div><div><dt>Say yes to the speech models</dt><dd>They are downloaded once for each language. After that Ravn needs no connection.</dd></div><div><dt>Start correcting</dt><dd>The beginning of the text comes first, and you don’t have to wait for all of it. The <a href="/guide/">guide</a> has the keys.</dd></div></dl>
 </section>
 <section class="split">
   <h2>How much it downloads</h2>
-  <div><ul class="rows"><li><h3>Norwegian</h3><p>About 410 MB. The model is NB-Whisper, from the National Library of Norway.</p></li><li><h3>English and other European languages</h3><p>About 710 MB. The model is NVIDIA's Parakeet, for 25 languages.</p></li><li><h3>Norwegian and English together</h3><p>About 1.2 GB.</p></li></ul>
+  <div><ul class="rows"><li><h3>Norwegian</h3><p>About 410 MB. The model is NB-Whisper, from the National Library of Norway.</p></li><li><h3>English and 24 other languages</h3><p>About 710 MB. The model is NVIDIA’s Parakeet, for 25 languages.</p></li><li><h3>Norwegian and English together</h3><p>About 1.2 GB, with a small model that hears which language is spoken.</p></li></ul>
   <p class="fine after">If you have <a href="https://elg.michelli.no/">Elg</a>, Ravn uses the models it already has.</p></div>
 </section>
 </main>
 
 <footer>
   <p class="motto">Every word, once more.</p>
-  <div class="footer-cols"><div><p class="footer-h">What do you have to write out?</p><a href="/research-interviews/">Interviews for research</a><a href="/oral-history/">Oral history</a><a href="/journalism/">An interview for an article</a><a href="/subtitles/">Subtitles for a film</a><a href="/long-recordings/">Something very long</a><a href="/existing-transcripts/">A transcript you already have</a></div><div><p class="footer-h">Ravn</p><a href="/use-cases/">Uses</a><a href="/guide/">Guide</a><a href="/handbook/">Handbook</a><a href="/languages/">Languages</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a><a href="/download/">Download</a></div><div><p class="footer-h">Good to know</p><a href="/limits/">What it can't do</a><a href="/alternatives/">Ravn and the others</a><a href="/credits/">Thanks to</a><a href="/terms/">Terms</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></div></div>
+  <div class="footer-cols"><div><p class="footer-h">What brings you here?</p><a href="/research-interviews/">Interviews for research</a><a href="/universities/">At a university</a><a href="/existing-transcripts/">A transcript you already have</a><a href="/journalism/">An interview for an article</a><a href="/oral-history/">Oral history</a><a href="/subtitles/">Subtitles for a film or a lecture</a><a href="/long-recordings/">Something very long</a></div><div><p class="footer-h">Ravn</p><a href="/use-cases/">Uses</a><a href="/guide/">The app</a><a href="/handbook/">Handbook</a><a href="/languages/">Languages</a><a href="/privacy/">Privacy</a><a href="/questions/">Questions</a><a href="/download/">Download</a></div><div><p class="footer-h">Good to know</p><a href="/limits/">What it can’t do</a><a href="/alternatives/">Ravn and the others</a><a href="/for-it/">For IT and research support</a><a href="/credits/">Thanks</a><a href="/terms/">Terms</a><a href="https://github.com/mmichelli/ravn">Source</a><a href="https://elg.michelli.no/">Elg, for meetings</a></div></div>
   <p class="fine">Ravn is free and open source, under the MIT licence. This site has no cookies and no tracking.</p>
 </footer>
 </body>

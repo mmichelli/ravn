@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Last ned Ravn for Linux</title>
-<meta name="description" content="Her får du tak i Ravn, og her står det hvordan du installerer den på Linux, kommer i gang, og hvor mye som lastes ned for språket du trenger.">
+<meta name="description" content="Her får du tak i Ravn. Her står det også hvordan du installerer den på Linux og kommer i gang, og hvor mye som lastes ned for språket du trenger.">
 <link rel="canonical" href="https://ravn.michelli.no/no/last-ned/">
 <link rel="alternate" hreflang="en" href="https://ravn.michelli.no/download/">
 <link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/last-ned/">
@@ -13,57 +13,57 @@
 <meta property="og:site_name" content="Ravn">
 <meta property="og:locale" content="nb_NO">
 <meta property="og:title" content="Last ned Ravn for Linux">
-<meta property="og:description" content="Her får du tak i Ravn, og her står det hvordan du installerer den på Linux, kommer i gang, og hvor mye som lastes ned for språket du trenger.">
+<meta property="og:description" content="Her får du tak i Ravn. Her står det også hvordan du installerer den på Linux og kommer i gang, og hvor mye som lastes ned for språket du trenger.">
 <meta property="og:url" content="https://ravn.michelli.no/no/last-ned/">
-<meta property="og:image" content="https://ravn.michelli.no/img/share/nb.jpg?v=4">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/nb.jpg?v=6">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Ravn: rett teksten mens du lytter">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/img/ravn-mark.svg?v=4" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=4">
+<link rel="icon" href="/img/ravn-mark.svg?v=6" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=6">
 <link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css?v=4">
+<link rel="stylesheet" href="/style.css?v=6">
 </head>
 <body>
-<a class="skip" href="#main">Til innholdet</a>
+<a class="skip" href="#main">Hopp til innholdet</a>
 <header class="bar">
-  <a class="brand" href="/no/"><img src="/img/ravn-mark.svg?v=4" alt="" width="42" height="42"><span>Ravn</span></a>
+  <a class="brand" href="/no/"><img src="/img/ravn-mark.svg?v=6" alt="" width="42" height="42"><span>Ravn</span></a>
   <nav aria-label="Sider">
-    <span class="pages"><a href="/no/bruk/">Bruk</a><a href="/no/veiledning/">Veiledning</a><a href="/no/handbok/">Håndbok</a><a href="/no/personvern/">Personvern</a><a href="/no/sporsmal/">Spørsmål</a></span>
+    <span class="pages"><a href="/no/bruk/">Bruk</a><a href="/no/veiledning/">Appen</a><a href="/no/handbok/">Håndbok</a><a href="/no/personvern/">Personvern</a><a href="/no/sporsmal/">Spørsmål</a></span>
     <a class="lang-switch" href="/download/" hreflang="en" lang="en"><img class="flag" src="/img/flag-gb.svg" alt="" width="22" height="16">English</a>
     <a class="nav-get" href="/no/last-ned/" aria-current="page">Last ned</a>
   </nav>
 </header>
 
 <main id="main">
-<section class="page-head plain"><div><h1>Last ned Ravn</h1><p class="lede">Ravn er klar for Linux. Versjonene for Mac og Windows er fortsatt under arbeid.</p></div></section>
+<section class="page-head plain"><div><h1>Last ned Ravn</h1><p class="lede">Ravn er gratis og klar for Linux. Versjonene for Mac og Windows er fortsatt under arbeid. <a href="/no/alternativer/">Hva du kan bruke i mellomtiden</a>.</p></div></section>
 <ul class="platforms">
   <li><h2>Linux</h2><p>For 64-bits PC-er (x86_64), med GTK 4.14 og libadwaita 1.5 eller nyere, som på Ubuntu 24.04.</p><a class="button" href="https://github.com/mmichelli/ravn/releases/latest">Hent på GitHub</a></li>
-  <li><h2>Mac</h2><p>Under arbeid. Ingen har kjørt den på en ordentlig maskin ennå, så det er ingenting å laste ned.</p></li>
-  <li><h2>Windows</h2><p>Under arbeid. Ingen har kjørt den på en ordentlig maskin ennå, så det er ingenting å laste ned.</p></li>
+  <li><h2>Mac</h2><p>Under arbeid, og vi kan ikke si når. Ingen har brukt den på sin egen maskin ennå, så det er ingenting å laste ned.</p></li>
+  <li><h2>Windows</h2><p>Under arbeid, og vi kan ikke si når. Ingen har brukt den på sin egen maskin ennå, så det er ingenting å laste ned.</p></li>
 </ul>
 <section class="split">
   <h2>Installer på Linux</h2>
   <ul class="rows"><li><h3>Pakk ut og installer</h3><p>Last ned <code>ravn-linux-x86_64.tar.gz</code>, og kjør dette i mappen den ligger i:</p><pre tabindex="0"><code>tar xf ravn-linux-x86_64.tar.gz
-ravn-linux-x86_64/install.sh</code></pre><p>Den installerer bare for deg og trenger ikke administratorpassord. Mangler maskinen noe Ravn bruker, sier den hva.</p></li><li><h3>På Arch Linux</h3><p>I <a href="https://github.com/mmichelli/ravn">kildekoden</a> ligger en pakke du bygger selv: <code>cd packaging/arch</code>, så <code>makepkg -si</code>.</p></li><li><h3>Slik fjerner du den</h3><p>Kjør <code>~/.local/lib/ravn/uninstall.sh</code>. Utskriftene får ligge, og den sier hvor talemodellene og de tidligere versjonene er.</p></li></ul>
+ravn-linux-x86_64/install.sh</code></pre><p>Den installerer bare for deg og trenger ikke administratorpassord. Start så Ravn fra programmene dine, eller kjør <code>~/.local/bin/ravn</code>. Mangler maskinen noe Ravn bruker, sier skriptet hva, og det må den som drifter maskinen, installere.</p></li><li><h3>Kontroller filen først, om du vil</h3><p>Siden på GitHub viser SHA-256-summen til filen. Sammenlign den med det <code>sha256sum ravn-linux-x86_64.tar.gz</code> sier.</p></li><li><h3>På Arch Linux</h3><p>I <a href="https://github.com/mmichelli/ravn">kildekoden</a> ligger en pakke du bygger selv: <code>cd packaging/arch</code>, så <code>makepkg -si</code>.</p></li><li><h3>Slik fjerner du den</h3><p>Kjør <code>~/.local/lib/ravn/uninstall.sh</code>. Transkripsjonene får ligge, og den sier hvor talemodellene og de tidligere versjonene er.</p></li></ul>
 </section>
 <section class="split">
   <h2>Den første gangen</h2>
-  <dl class="facts"><div><dt>Slipp et opptak eller en utskrift på vinduet</dt><dd>For et opptak spør Ravn hvilket språk som snakkes.</dd></div><div><dt>Si ja til talemodellene</dt><dd>De lastes ned én gang for hvert språk. Etter det trenger ikke Ravn nett.</dd></div><div><dt>Begynn å rette</dt><dd>Teksten kommer fra begynnelsen av, og du trenger ikke vente på alt. Tastene står i <a href="/no/veiledning/">veiledningen</a>.</dd></div></dl>
+  <dl class="facts"><div><dt>Slipp et opptak eller en transkripsjon i vinduet</dt><dd>For et opptak spør Ravn hvilket språk som snakkes.</dd></div><div><dt>Si ja til talemodellene</dt><dd>De lastes ned én gang for hvert språk. Etter det trenger ikke Ravn nett.</dd></div><div><dt>Begynn å rette</dt><dd>Begynnelsen av teksten kommer først, og du trenger ikke vente på alt. Tastene står i <a href="/no/veiledning/">veiledningen</a>.</dd></div></dl>
 </section>
 <section class="split">
   <h2>Hvor mye som lastes ned</h2>
-  <div><ul class="rows"><li><h3>Norsk</h3><p>Rundt 410 MB. Modellen er NB-Whisper, fra Nasjonalbiblioteket.</p></li><li><h3>Engelsk og andre europeiske språk</h3><p>Rundt 710 MB. Modellen er Parakeet fra NVIDIA, for 25 språk.</p></li><li><h3>Norsk og engelsk sammen</h3><p>Rundt 1,2 GB.</p></li></ul>
+  <div><ul class="rows"><li><h3>Norsk</h3><p>Rundt 410 MB. Modellen er NB-Whisper, fra Nasjonalbiblioteket.</p></li><li><h3>Engelsk og 24 andre språk</h3><p>Rundt 710 MB. Modellen er Parakeet fra NVIDIA, for 25 språk.</p></li><li><h3>Norsk og engelsk sammen</h3><p>Rundt 1,2 GB, med en liten modell som hører hvilket språk som snakkes.</p></li></ul>
   <p class="fine after">Har du <a href="https://elg.michelli.no/no/">Elg</a>, bruker Ravn modellene som alt er der.</p></div>
 </section>
 </main>
 
 <footer>
   <p class="motto">Hvert ord, én gang til.</p>
-  <div class="footer-cols"><div><p class="footer-h">Hva skal du skrive ut?</p><a href="/no/forskningsintervjuer/">Intervjuer til forskning</a><a href="/no/muntlig-historie/">Muntlig historie</a><a href="/no/journalistikk/">Et intervju til en sak</a><a href="/no/undertekster/">Undertekster til en film</a><a href="/no/lange-opptak/">Noe veldig langt</a><a href="/no/utskrift-fra-for/">En utskrift du alt har</a></div><div><p class="footer-h">Ravn</p><a href="/no/bruk/">Bruk</a><a href="/no/veiledning/">Veiledning</a><a href="/no/handbok/">Håndbok</a><a href="/no/sprak/">Språk</a><a href="/no/personvern/">Personvern</a><a href="/no/sporsmal/">Spørsmål</a><a href="/no/last-ned/">Last ned</a></div><div><p class="footer-h">Godt å vite</p><a href="/no/grenser/">Hva den ikke kan</a><a href="/no/alternativer/">Ravn og de andre</a><a href="/no/takk/">Takk til</a><a href="/no/vilkar/">Vilkår</a><a href="https://github.com/mmichelli/ravn">Kildekode</a><a href="https://elg.michelli.no/no/">Elg, for møter</a></div></div>
+  <div class="footer-cols"><div><p class="footer-h">Hva bringer deg hit?</p><a href="/no/forskningsintervjuer/">Intervjuer til forskning</a><a href="/no/universitet/">Ved et universitet</a><a href="/no/transkripsjon-fra-for/">En transkripsjon du har fra før</a><a href="/no/journalistikk/">Et intervju til en sak</a><a href="/no/muntlig-historie/">Muntlig historie</a><a href="/no/undertekster/">Undertekster til film og forelesning</a><a href="/no/lange-opptak/">Noe veldig langt</a></div><div><p class="footer-h">Ravn</p><a href="/no/bruk/">Bruk</a><a href="/no/veiledning/">Appen</a><a href="/no/handbok/">Håndbok</a><a href="/no/sprak/">Språk</a><a href="/no/personvern/">Personvern</a><a href="/no/sporsmal/">Spørsmål</a><a href="/no/last-ned/">Last ned</a></div><div><p class="footer-h">Godt å vite</p><a href="/no/grenser/">Hva den ikke kan</a><a href="/no/alternativer/">Ravn og de andre</a><a href="/no/for-it/">For IT og forskerstøtte</a><a href="/no/takk/">Takk</a><a href="/no/vilkar/">Vilkår</a><a href="https://github.com/mmichelli/ravn">Kildekode</a><a href="https://elg.michelli.no/no/">Elg, for møter</a></div></div>
   <p class="fine">Ravn er gratis og har åpen kildekode, med MIT-lisens. Nettstedet har ingen informasjonskapsler og ingen sporing.</p>
 </footer>
 </body>

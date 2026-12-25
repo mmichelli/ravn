@@ -212,6 +212,76 @@ What follows from it (Inferred):
 I found no Sikt page that rules on speech recognition run on one's own computer. **(Unverified)** Ask
 Sikt before claiming anything.
 
+## Universities as a way in
+
+Read on 25 December 2026. Three people arrive from a university, each with a job of their own.
+
+- **The student or researcher asks "may I?" before "how?".** *Get permission* is a step of the main job, and
+  the answer is about the computer more than the program.
+  - UiO: a recording that holds confidential information, or may come to, is red data, and "Røde data skal
+    ikke lastes ned på privat PC eller telefon."
+    ([UiO, the Nettskjema recorder](https://www.uio.no/tjenester/it/adm-app/nettskjema/hjelp/diktafon.html))
+    The storage guide allows red data on a computer UiO runs, with a fully encrypted disk, and open (green)
+    data on a private one. "Gule data skal som hovedregel ikke behandles på privat maskin."
+    ([UiO, storage guide](https://www.uio.no/tjenester/it/sikkerhet/lsis/tillegg/lagringsguide.html))
+  - OsloMet: "Privat laptop er ikke godkjent for å behandle eller oppbevare lydfiler til forskning."
+    ([OsloMet, for staff](https://ansatt.oslomet.no/transkribering))
+  - Nord: yellow or red data cannot, as a starting point, be processed on private devices. An exception needs
+    written approval from the faculty and an encrypted device.
+    ([Nord](https://www.nord.no/en/about/privacy/privacy-protection-in-writing-assignments))
+  - USN's library: "Det tryggeste alternativet for dine data er Nettskjema, som også tilbyr automatisk
+    transkribering." ([USN](https://bibliotek.usn.no/aktuelt/skal-du-utfore-intervjuer-les-her-forst))
+
+  So for most students with a private laptop the honest answer is the university's own service. Ravn's place
+  is on a computer the university runs (Linux today), or with recordings that are open. (Inferred)
+- **The one who decides** (IT, research support, the data protection officer) needs facts that can be checked:
+  what is sent and when, what is written where, how to run it with no network, who is behind it, and what is
+  missing. `site/for-it` is written for them, from the code. One university that lists Ravn among its tools
+  would bring more people than a search result does. (Inferred)
+- **The lecturer** has to caption video. Uutilsynet says that prerecorded video with sound on a website must
+  be captioned, in the public and the private sector, and that automatic captions have to be checked and
+  corrected, with who is speaking and the sounds that matter.
+  ([Uutilsynet](https://www.uutilsynet.no/veiledning/122-teksting-forhandsinnspilt/1233)) A lecture that anybody
+  may see is open data, so the storage rules stand less in the way.
+- **The correcting is the part nobody serves.** Autotekst writes the draft on UiO's servers and gives text, SRT
+  or VTT ([UiO](https://www.uio.no/tjenester/it/lyd-video/autotekst/)). For larger changes its own help points
+  to an outside service for editing subtitles
+  ([UiO](https://www.uio.no/tjenester/it/lyd-video/autotekst/hjelp/rediger.html)). A draft from the
+  university's service, corrected in Ravn where the recording may be, is where the two meet. Not tried with
+  a file from Autotekst itself.
+
+What follows (Inferred): the site answers "may I?" before it offers the download, sends students to their
+university first, gives them a page to send on, and never says *approved*. The handbook is the door for those
+who cannot use Ravn at all, and for those who teach. Universities say *transkribere*, *transkribering* and
+*transkripsjon*, and never *skrive ut* (which also means to print), so the site and the app do the same.
+
+Tried on 25 December 2026: with the models in place and the network taken away (`unshare -rn`), the engine
+transcribed 90 seconds of English and 90 seconds of Norwegian to the end.
+
+What four hypothesised visitors showed (25 December 2026; made-up people walking the site, so each point is a
+question to put to a real one):
+
+- **A student who recorded with Nettskjema has the draft already, and may correct it there.** UiO transcribes
+  what is delivered to Nettskjema with Autotekst
+  ([UiO](https://www.uio.no/tjenester/it/adm-app/nettskjema/hjelp/diktafon.html)), and OsloMet says the recording
+  can be heard there while the text is proofread, without downloading
+  ([OsloMet](https://ansatt.oslomet.no/transkribering)). The university page says this before it says anything
+  about Ravn.
+- **"Ask first" needs a name.** A student starts with the supervisor, staff with research support or IT.
+- **The one who decides reads past "nothing is sent" to what is written.** Earlier versions are copies of the
+  text outside the folder of the recording, and on a managed Linux machine the home folder is often a network
+  share. `RAVN_DATA` moves them, and nothing turns them off. Voice memory is the other thing they stop at.
+  Both are on the page for IT, and both are things the app could do better (see below).
+- **The lecturer has captions already, and Windows.** Their job is correcting a caption file, not making one,
+  and the first answer is the video system itself (Panopto, or where the video is published). Ravn is the
+  answer on Linux only.
+- **A researcher on Linux wants the whole way to NVivo, and a version to cite.** The exports are untried in
+  the programs, and the page now says so where it first names them.
+
+What the app could do about it (not done): a way to turn earlier versions off or keep them beside the
+recording, a way to take the voice switch away for an installation, a private place to report a security
+hole, and a signed or attested download.
+
 ## What the next tool reads
 
 | Next tool | What its own help says | What Ravn should write |
@@ -338,3 +408,7 @@ What can wait: pseudonyms, a pedal of its own, shot changes, and sharing between
 - How good the models are on Norwegian dialects, and whether marking uncertain words helps or only gives
   false comfort.
 - Whether podcasters need this, or stay in the program where they cut the sound.
+- Whether files from Autotekst, Teams and Panopto open as they should. Only files of the same kinds have been tried.
+- What it takes for one university to list Ravn among its tools: ask one research-support group.
+- Most computers a university runs are Windows and Mac, so the university way in is narrow until those versions
+  have been used on real machines.
