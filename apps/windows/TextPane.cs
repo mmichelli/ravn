@@ -10,9 +10,9 @@
 // given others as they are scrolled to, and the scroll bar is one of our own, for all of it.  Outside this file, and in what is
 // public here, places are counted in the whole text; `In` makes them the box's.
 //
-// The box holds plain text and nothing else.  Who speaks, the time, the words the model was unsure of,
-// what was found and the word being said are drawn on a canvas behind it, and only for the lines on screen.
-// So nothing that is shown can get in the way of typing, or of an input method in the middle of a word.
+// The box holds the letters, bold, italic or underlined as the core says.  Who speaks, the time, the words the model was unsure
+// of, what is marked or was found and the word being said are drawn on a canvas behind it, and only for the lines on screen.
+// So nothing of that can get in the way of typing, or of an input method in the middle of a word.
 using System.Globalization;
 using System.Text;
 using Microsoft.UI.Input;
@@ -30,7 +30,7 @@ using Windows.Foundation;
 namespace Ravn;
 
 /// What stands beside a line, as the core says it.
-public sealed record Row(string Name, int? Who, string Time, double Start, bool Checked, (int At, int Length)[] Doubts);
+public sealed record Row(string Name, int? Who, string Time, double Start, bool Checked, (int At, int Length)[] Doubts, Look[] Looks, int Spot);
 
 /// The box itself, for what only a box's own class may ask it.
 public sealed partial class TextBoxOfAll : RichEditBox
@@ -51,7 +51,7 @@ public sealed partial class TextPane : Grid
     private sealed partial class Edge : Grid { public Edge() => ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand); }
 
     public const double Margins = 176;
-    private const double Letters = 17;
+    private const double Letters = 17;   // what the box itself is set to; `Worn` says how the text is
     private static readonly Windows.UI.ViewManagement.UISettings Windows11 = new();
     public static bool Moves => Windows11.AnimationsEnabled;
 
@@ -97,6 +97,8 @@ public sealed partial class TextPane : Grid
     private readonly ScrollBar bar = new() { Orientation = Orientation.Vertical, IndicatorMode = ScrollingIndicatorMode.MouseIndicator, HorizontalAlignment = HorizontalAlignment.Right, SmallChange = 200, IsTabStop = false };
     /// Everything typed has been sent and answered, and the box may be given another part.  The window says so.
     public Func<bool> Still = () => true;
+    /// The same, for each time something is drawn: the box is not looked at.
+    public Func<bool> Calm = () => true;
 
     public TextPane(Sheet sheet)
     {
@@ -132,6 +134,7 @@ public sealed partial class TextPane : Grid
         Box.TextChanging += (_, e) => { if (e.IsContentChanging) changed = true; };
         Box.TextChanged += (_, _) => { if (!changed) return; changed = false; Edited?.Invoke(); };
         Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, e) => { Slide(resting: !e.IsIntermediate); Follow(); Scrolls?.Invoke(); }; Later(Dress); };
+        SizeChanged += (_, _) => Draw();
         Box.SizeChanged += (_, _) => Draw();
         Box.ActualThemeChanged += (_, _) => Dress();
         // A contrast theme, or a larger text, chosen while the window is open.
@@ -142,7 +145,7 @@ public sealed partial class TextPane : Grid
         // What is selected may go on outside the box.
         Box.CopyingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Copy(); };
         Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (!e.Handled || !Copy() || !Home()) return; Box.Document.Selection.SetText(TextSetOptions.None, ""); };
-        edge.PointerWheelChanged += (_, e) => { Box.Scroll?.ChangeView(null, Scrolled - e.GetCurrentPoint(edge).Properties.MouseWheelDelta, null); e.Handled = true; };
+        edge.PointerWheelChanged += (_, e) => { ScrollTo(Scrolled - e.GetCurrentPoint(edge).Properties.MouseWheelDelta, still: false); e.Handled = true; };
     }
     public FrameworkElement Beside => edge;
 
@@ -214,7 +217,7 @@ public sealed partial class TextPane : Grid
     /// Scroll to where something is, when the box has laid out what it was given.
     private void Put(Func<double> to)
     {
-        void Go() { if (Box.Scroll is { } s && Math.Abs(s.VerticalOffset - Math.Max(0, to())) > 0.5) s.ChangeView(null, Math.Max(0, to()), null, true); }
+        void Go() { if (Math.Abs(Scrolled - Math.Max(0, to())) > 0.5) ScrollTo(to()); }
         loading = true;
         Box.UpdateLayout();
         Go();
@@ -243,7 +246,7 @@ public sealed partial class TextPane : Grid
         {
             Bring(line);
             var at = Ends.Active;
-            if (Holds(at) && Foot(In(at)).Y is var y && (y - Rise < Scrolled || y > Scrolled + Seen)) Reveal(at);
+            if (Holds(at) && Foot(In(at)).Y is var y && (y - Rise < Scrolled || y > Scrolled + Clear)) Reveal(at);
         }
         Over = still && Crossing ? Selected : null;
         return Holds(Ends.Active);
@@ -284,6 +287,9 @@ public sealed partial class TextPane : Grid
         catch (System.Runtime.InteropServices.COMException) { return false; }
     }
 
+    /// All of a turn, and not only its row on the screen.
+    public void SelectLine(int line) => Ends = (Start(line), line + 1 < Lines ? Start(line + 1) - 1 : Length);
+
     public void Select(int at, int length = 0, bool show = true)
     {
         if (show) Reveal(at);
@@ -313,11 +319,48 @@ public sealed partial class TextPane : Grid
 
     /// How far the text is scrolled.  It tells its places as if it never was.
     public double Scrolled => Box.Scroll?.VerticalOffset ?? 0;
-    private double Seen => Box.Scroll?.ViewportHeight ?? Box.ActualHeight;
+    private double Seen => Math.Max(1, ActualHeight - Box.Padding.Top - Box.Padding.Bottom);
+    /// What of it the bar and its cards do not stand over.
+    private double Clear => Math.Max(80, Seen - covered);
+
+    /// How much of the text, from below, there is something over.  The text goes on behind it, but its end has to come clear of it: the
+    /// box ends above it once the end is near.
+    public double Covered { get => covered; set { if (covered == value) return; var more = value > covered; covered = value; bar.Margin = new Thickness(0, 0, 0, value); Room(Scrolled); if (more) KeepClear(); } }
+    private double covered;
+    private void Room(double top)
+    {
+        if (Box.Scroll is not { } scroll) return;
+        // Once it is so, it takes more to undo it, or the two could take turns.
+        var (rest, now) = (scroll.ExtentHeight - top, Box.Margin.Bottom > 0);
+        var end = !sheet.MoreAfter && rest < Seen + covered * (now ? 2 : 1) ? covered : 0;
+        if (end == Box.Margin.Bottom) return;
+        Box.Margin = new Thickness(0, 0, 0, end);
+        Box.UpdateLayout();
+    }
+    private void ScrollTo(double y, bool still = true)
+    {
+        Room(Math.Max(0, y));
+        Box.Scroll?.ChangeView(null, Math.Max(0, y), null, still);
+    }
+    /// The line being worked on is never behind the bar: the box itself only sees to it that it is in the box.
+    public void KeepClear()
+    {
+        if (clearing) return;
+        clearing = true;
+        Later(() =>
+        {
+            clearing = false;
+            if (Box.Scroll is null || IsEmpty || !Holds(Ends.Active)) return;
+            var hidden = Foot(In(Ends.Active)).Y - Rise + Tall - Scrolled - Clear;
+            // Much further down, and the user has scrolled away from it.
+            if (hidden > 0 && hidden < covered + 80) ScrollTo(Scrolled + hidden);
+        });
+    }
+    private bool clearing;
     private static double Larger => Windows11.TextScaleFactor;
     /// From the line the letters stand on up to the top of its row, and the height of what is marked.
-    private static double Rise => 18 * Larger;
-    private static double Tall => 23 * Larger;
+    private double Rise => 18 * Larger * Worn.Size / Letters;
+    private double Tall => Larger * Worn.Size * Math.Min(23 / Letters, Worn.Apart / 100.0);
 
     /// The foot of a character of the box's, from the top left of its text.
     private Point Foot(int at)
@@ -358,9 +401,9 @@ public sealed partial class TextPane : Grid
     private void ShowBar()
     {
         if (dragging || Box.Scroll is null) return;
-        var (a, z) = (PlaceAt(Scrolled), PlaceAt(Scrolled + Seen));
+        var (a, z) = (PlaceAt(Scrolled), PlaceAt(Scrolled + Box.Scroll.ViewportHeight));
         (bar.Maximum, bar.ViewportSize, bar.LargeChange) = (Math.Max(0, Length - (z - a)), z - a, Math.Max(1, z - a));
-        bar.Value = !sheet.MoreAfter && Scrolled + Seen >= Box.Scroll.ExtentHeight - 1 ? bar.Maximum : a;
+        bar.Value = !sheet.MoreAfter && Scrolled + Box.Scroll.ViewportHeight >= Box.Scroll.ExtentHeight - 1 ? bar.Maximum : a;
         bar.Visibility = bar.Maximum < 1 ? Visibility.Collapsed : Visibility.Visible;
     }
     private double goal;
@@ -390,20 +433,20 @@ public sealed partial class TextPane : Grid
 
     private int? late;
     /// Go where it was not possible to go while something was on its way.
-    public void Settled() { if (late is { } at) Reveal(at); }
+    public void Settled() { if (late is { } at) Reveal(at); if (unworn) Draw(); }
 
     /// See that a place is on screen, with some of what comes after it.  It glides only when the text follows the sound.
     public void Reveal(int at, bool always = false, bool glide = false)
     {
-        if (Box.Scroll is not { } scroll) return;
+        if (Box.Scroll is null) return;
         var there = Near(Line(at));
         late = null;
         if (!there && !Bring(Line(at))) { late = at; return; }
         if (!Holds(at)) return;
         // Another part of the text: there is nothing to glide over.
-        if (!there) { Put(() => Foot(In(at)).Y - Rise - Seen * 0.25); return; }
+        if (!there) { Put(() => Foot(In(at)).Y - Rise - Clear * 0.25); return; }
         var y = Foot(In(at)).Y;
-        if (always || y - Rise < Scrolled + 10 || y > Scrolled + Seen * 0.75) scroll.ChangeView(null, Math.Max(0, y - Rise - Seen * 0.25), null, !(glide && Moves));
+        if (always || y - Rise < Scrolled + 10 || y > Scrolled + Clear * 0.75) ScrollTo(y - Rise - Clear * 0.25, still: !(glide && Moves));
     }
 
     /// Mark the word being said, or nothing.
@@ -416,7 +459,7 @@ public sealed partial class TextPane : Grid
     }
 
     /// Whether the word being said is out of sight.  Null when none is marked.
-    public bool? Away => saying is { } word ? !Holds(word.At) || (Foot(In(word.At)).Y is var foot && (foot < Scrolled || foot - Rise > Scrolled + Seen)) : null;
+    public bool? Away => saying is { } word ? !Holds(word.At) || (Foot(In(word.At)).Y is var foot && (foot < Scrolled || foot - Rise > Scrolled + Clear)) : null;
 
     // ---- what is drawn ----
 
@@ -425,12 +468,58 @@ public sealed partial class TextPane : Grid
         var all = Box.Document.GetRange(0, text.Length + 1);
         // The box draws only in whole colours, and forgets that they follow the theme.
         all.CharacterFormat.ForegroundColor = ((SolidColorBrush)Theme.Of("RavnInkBrush")).Color;
-        // Segoe UI is 1.33 high by itself, and this makes it 1.45.  Then 14 pixels between the turns, in points.
-        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.Multiple, 1.09f);
+        // The box says how large its own letters are to it, in points and with what the PC makes larger.
+        var (own, name) = (Box.Document.GetDefaultCharacterFormat().Size, Box.Document.GetDefaultCharacterFormat().Name);
+        all.CharacterFormat.Size = (float)((own > 0 ? own / Letters : 0.75) * Worn.Size);
+        // How high a line of each is by itself, so that they are as far apart whichever it is.
+        var (font, high) = Worn.Font switch { "serif" => ("Georgia", 1.136), "typewriter" => ("Consolas", 1.17), _ => (string.IsNullOrEmpty(name) ? "Segoe UI" : name, 1.33) };
+        if (all.CharacterFormat.Name != font) all.CharacterFormat.Name = font;
+        // What was in the box before may have lent this its style.
+        if (all.CharacterFormat.Bold != FormatEffect.Off) all.CharacterFormat.Bold = FormatEffect.Off;
+        if (all.CharacterFormat.Italic != FormatEffect.Off) all.CharacterFormat.Italic = FormatEffect.Off;
+        if (all.CharacterFormat.Underline != UnderlineType.None) all.CharacterFormat.Underline = UnderlineType.None;
+        for (var i = 0; i < starts.Length && sheet.First + i < Rows.Count; i++) if (Rows[sheet.First + i].Looks.Length > 0) Wear(i);
+        // Then 14 pixels between the turns, in points.
+        all.ParagraphFormat.SetLineSpacing(LineSpacingRule.Multiple, (float)(Worn.Apart / 100.0 / high));
         all.ParagraphFormat.SpaceAfter = 10.5f;
         changed = false;
         Draw();
     }
+
+    /// How the whole text is set.  What was in sight stays there.
+    public Dress Worn
+    {
+        get => worn;
+        set
+        {
+            if (worn == value) return;
+            worn = value;
+            if (IsEmpty) return;
+            var top = Top;
+            var height = Foot(In(top)).Y - Rise - Scrolled;
+            Box.Document.BatchDisplayUpdates();
+            try { Dress(); } finally { Box.Document.ApplyDisplayUpdates(); }
+            Put(() => Foot(In(top)).Y - Rise - height);
+        }
+    }
+    private Dress worn = new("plain", 17, 145);
+
+    /// Have the letters of a line in the box look as the core says.  What is typed looks to the box as the letter before it, and to
+    /// the core that depends, so what is there is compared, and only what is otherwise is changed.
+    private void Wear(int line)
+    {
+        var (start, looks) = (starts[line], Rows[sheet.First + line].Looks);
+        var length = (line + 1 < starts.Length ? starts[line + 1] - 1 : text.Length) - start;
+        foreach (var (at, n, bold, italic, under) in Look.Cut(looks, length))
+        {
+            var now = Box.Document.GetRange(start + at, start + at + n).CharacterFormat;
+            FormatEffect On(bool on) => on ? FormatEffect.On : FormatEffect.Off;
+            if (now.Bold != On(bold)) now.Bold = On(bold);
+            if (now.Italic != On(italic)) now.Italic = On(italic);
+            if (now.Underline != (under ? UnderlineType.Single : UnderlineType.None)) now.Underline = under ? UnderlineType.Single : UnderlineType.None;
+        }
+    }
+    private bool unworn;   // there was typing on its way when it was drawn
 
     /// Draw it once more, when the text has found its place.
     public void Draw()
@@ -443,6 +532,7 @@ public sealed partial class TextPane : Grid
     /// What is drawn moves with the text, and is drawn further on when the text comes near the end of it.
     private void Follow()
     {
+        Room(Scrolled);
         shift.Y = -Scrolled;
         ShowBar();
         if (Scrolled < from || Scrolled + Seen > to) Fill();
@@ -450,6 +540,7 @@ public sealed partial class TextPane : Grid
 
     private void Fill()
     {
+        Room(Scrolled);
         shift.Y = -Scrolled;
         (from, to) = (Scrolled - Seen / 2, Scrolled + Seen * 1.5);
         lines.Children.Clear();
@@ -461,16 +552,22 @@ public sealed partial class TextPane : Grid
         if (count <= 0) return;
         var line = Math.Max(0, Last(count, i => Foot(starts[i]).Y <= from));
         var waves = new StringBuilder();   // under the words the model was unsure of, all of them in one
+        var calm = !changed && Calm();
+        unworn = !calm;
         var match = Last(found.Count, i => Match(i).From < sheet.From + starts[line]) + 1;
         for (; line < count; line++)
         {
             var (row, start) = (Rows[sheet.First + line], starts[line]);
             var end = line + 1 < starts.Length ? starts[line + 1] - 1 : text.Length;
+            // Before anything is asked about where it is: it may wrap otherwise then.
+            if (calm) Wear(line);
             var foot = Foot(start).Y;
             if (foot - Rise > to) break;
             if (row.Time.Length > 0) Write(row.Time, 16, foot, 54, 14, Theme.Of("RavnMutedBrush"), false);
             if (row.Name.Length > 0) Write(row.Name, 72, foot, Margins - 82, 14, Theme.Person(row.Who ?? 0), true);
             if (row.Checked) Lay(new Rectangle { Width = 3, Height = Math.Max(Tall, Foot(end).Y - foot + Tall), Fill = Theme.Of("RavnStillBrush") }, 4, foot - Rise);
+            foreach (var look in row.Looks) if (look.IsMark && look.At + look.Length <= end - start) foreach (var part in Parts(start + look.At, look.Length))
+                Lay(new Border { Width = part.Width, Height = part.Height, Background = Theme.Of(Theme.Mark(look.Style)), BorderBrush = Theme.Of("RavnMatchEdgeBrush"), BorderThickness = new Thickness(0, 0, 0, 2) }, part.X, part.Y);
             foreach (var (at, length) in row.Doubts) if (at + length <= end - start) foreach (var part in Parts(start + at, length))
             {
                 waves.Append(CultureInfo.InvariantCulture, $"M{part.X:0.#} {part.Bottom - 1 - from:0.#}q1 -2.5 2 0");
@@ -496,7 +593,7 @@ public sealed partial class TextPane : Grid
         Canvas.SetTop(said, part.Y);
     }
 
-    /// Where some words are: one place, or one for each row when they do not end on the row they begin on.
+    /// Where some words are: one place, or the row they begin on, the one they end on, and what lies between.
     private IEnumerable<Rect> Parts(int at, int length)
     {
         var (a, z) = (Foot(at), Foot(at + length));
@@ -504,7 +601,9 @@ public sealed partial class TextPane : Grid
         if (z.Y <= a.Y + 2) { yield return On(a.Y, a.X, z.X); yield break; }
         var edgeOfText = Margins + Box.ActualWidth - Box.Padding.Right;
         yield return On(a.Y, a.X, edgeOfText);
-        yield return On(z.Y, Margins + Box.Padding.Left, z.X);
+        var left = Margins + Box.Padding.Left;
+        if (z.Y - a.Y > Larger * Worn.Size * Worn.Apart / 100 * 1.5) yield return new Rect(left, a.Y - Rise + Tall, edgeOfText - left, z.Y - a.Y - Tall);
+        yield return On(z.Y, left, z.X);
     }
 
     private void Lay(FrameworkElement what, double x, double y) { Canvas.SetLeft(what, x); Canvas.SetTop(what, y); lines.Children.Add(what); }

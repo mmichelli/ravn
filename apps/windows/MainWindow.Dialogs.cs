@@ -42,13 +42,14 @@ public sealed partial class MainWindow
     private TextBlock Said(string text, params (string, object)[] with) => new() { Text = T(text, with), TextWrapping = TextWrapping.Wrap, MaxWidth = 440, HorizontalAlignment = HorizontalAlignment.Left };
 
     /// A list to choose one thing from.  Choosing it shuts the list.
-    private async Task Pick(string head, IEnumerable<(string Name, string About, string End, Action Run)> all)
+    private async Task Pick(string head, IEnumerable<(string Name, string About, string End, bool Can, Action Run)> all)
     {
         var dialog = new ContentDialog { Title = T(head), CloseButtonText = T("Cancel") };
         Action? chosen = null;
         dialog.Content = Page(4, all.Select(one =>
         {
             var row = Listed(one.Name, one.About, one.End);
+            row.IsEnabled = one.Can;
             row.Click += (_, _) => { chosen = one.Run; dialog.Hide(); };
             return (UIElement)row;
         }).ToArray());
@@ -118,12 +119,26 @@ public sealed partial class MainWindow
 
     private async Task Choose() { if (await PickFile(Media.Concat(Imports).Append("ravn")) is { } path) Open(path); }
     private async Task Import() { if (await PickFile(Imports) is { } path) Open(path); }
-    private async Task ChooseSound() { if (await PickFile(Media) is { } path) Ask("recording", new JsonObject { ["path"] = path }); }
+
+    /// The recording is somewhere else, or it is another one of the same: the camera's, and not the recorder's.
+    private void Another()
+    {
+        if (state?["progress"] is not null) Toast(T("Ravn is still writing. Choose another recording when it is done.")); else _ = ChooseSound();
+    }
+    private async Task ChooseSound()
+    {
+        if (await PickFile(Media) is not { } path) return;
+        var other = state?["recording"]?.GetValue<string>() is { } was && was != path;
+        if (other) startAt = 0;
+        // Another one may begin at another moment.
+        Ask("recording", new JsonObject { ["path"] = path }, _ => { if (other && state?["not_timed"] is null && !IsShown(timing)) ShowTiming(); });
+    }
 
     private Task Export() => !IsOpen ? Task.CompletedTask : Pick("Export", (hello?["exports"]?.AsArray() ?? new JsonArray()).Select(e =>
     {
         var (to, name, end) = (e!["to"]!.GetValue<string>(), e["name"]!.GetValue<string>(), e["extension"]!.GetValue<string>());
-        return (name, e["about"]!.GetValue<string>(), "." + end, (Action)(() => _ = ExportTo(to, name, end)));
+        var can = !(Untimed && e["needs_times"]?.GetValue<bool>() == true);
+        return (name, can ? e["about"]!.GetValue<string>() : T("Needs the time of each word"), "." + end, can, (Action)(() => _ = ExportTo(to, name, end)));
     }));
 
     private async Task ExportTo(string to, string name, string end)
@@ -160,7 +175,7 @@ public sealed partial class MainWindow
         _ = Pick("Earlier versions", all.Select(v =>
         {
             var (when, path) = (DateTimeOffset.FromUnixTimeSeconds(v!["when"]!.GetValue<long>()).LocalDateTime, v["path"]!.GetValue<string>());
-            return (when.ToString("g"), T("Opens as a copy"), "", (Action)(() => Ask("restore", new JsonObject { ["path"] = path }, made => { if (made["path"]?.GetValue<string>() is { } copy) App.Another(copy); })));
+            return (when.ToString("g"), T("Opens as a copy"), "", true, (Action)(() => Ask("restore", new JsonObject { ["path"] = path }, made => { if (made["path"]?.GetValue<string>() is { } copy) App.Another(copy); })));
         }).ToList());
     });
 
@@ -168,20 +183,23 @@ public sealed partial class MainWindow
 
     private async Task Settings()
     {
-        var back = new NumberBox { Header = T("Rewind on pause"), Description = T("In seconds. It starts again a little before where you stopped."), Minimum = 0, Maximum = 10, SmallChange = 0.5, Value = stepBack, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var back = new NumberBox { Header = T("Rewind on pause"), Description = T("Seconds"), Minimum = 0, Maximum = 10, SmallChange = 0.5, Value = stepBack, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
         // An empty field is not a number.
         back.ValueChanged += (_, e) => { if (double.IsNaN(e.NewValue)) { back.Value = stepBack; return; } stepBack = e.NewValue; Ask("settings", new JsonObject { ["step_back"] = stepBack }); };
+        var goes = new ToggleSwitch { Header = T("Click text to jump in the recording"), IsOn = clickGoes };
+        goes.Toggled += (_, _) => Ask("settings", new JsonObject { ["click_goes"] = clickGoes = goes.IsOn });
         var own = new ToggleSwitch { Header = T("Use system colours"), IsOn = !Theme.Own };
-        own.Toggled += (_, _) => Ask("settings", new JsonObject { ["computer_colours"] = own.IsOn });
-        var voices = new StackPanel { Spacing = 8 };
+        // WinUI takes its colours as it starts.  That is said when it matters, and not before.
+        var later = Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14);
+        later.Visibility = Visibility.Collapsed;
+        own.Toggled += (_, _) => { Ask("settings", new JsonObject { ["computer_colours"] = own.IsOn }); later.Visibility = own.IsOn == Theme.Own ? Visibility.Visible : Visibility.Collapsed; };
+        var voices = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         void ShowVoices(JsonNode said)
         {
             var names = said["voices"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
             voices.Children.Clear();
+            voices.Visibility = names.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             voices.Children.Add(new TextBlock { Text = T("Saved voices") });
-            var about = Quiet(T(names.Count == 0 ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer."), 14);
-            (about.TextWrapping, about.MaxWidth, about.HorizontalAlignment) = (TextWrapping.Wrap, 440, HorizontalAlignment.Left);
-            voices.Children.Add(about);
             foreach (var name in names)
             {
                 var forget = Worded("Forget", () => Ask("voices", new JsonObject { ["forget"] = name }, ShowVoices));
@@ -190,7 +208,7 @@ public sealed partial class MainWindow
             }
         }
         Ask("voices", null, ShowVoices);
-        var parts = new List<UIElement> { back, voices, own, Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14), Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
+        var parts = new List<UIElement> { back, goes, voices, own, later, Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
         foreach (var (name, folder) in new[] { ("Earlier versions", "versions"), ("Speech models", "models") })
         {
             var path = hello?["folders"]?[folder]?.GetValue<string>() ?? Path.Combine(App.Data, folder);
@@ -199,15 +217,6 @@ public sealed partial class MainWindow
             parts.Add(row);
         }
         await Ask(new ContentDialog { Title = T("Settings"), Content = Page(16, parts.ToArray()), CloseButtonText = T("Close") });
-    }
-
-    private async Task Keys()
-    {
-        var rows = new[] { ("Play and stop", "Tab"), ("Play from the cursor", "Ctrl+J"), ("Play from a word", "Ctrl+click"), ("Five seconds back, or on", "Alt+← →"), ("Slower, or faster", "Alt+− +"),
-            ("Previous or next turn", "Ctrl+↑ ↓"), ("Give this to speaker 1 to 9", "Ctrl+1 … 9"), ("Split a turn, or join two", "Enter, Backspace"), ("Next doubtful word", "F8"), ("Checked to here", "Ctrl+Enter"),
-            ("First unchecked turn", "F7"), ("Find", "Ctrl+F"), ("Find and replace", "Ctrl+H"), ("Undo, or redo", "Ctrl+Z, Ctrl+Shift+Z"), ("Copy with name and time", "Ctrl+Shift+C"), ("Export", "Ctrl+E"), ("From the text to what plays it", "F6") }
-            .Select(k => (UIElement)Beside(new Grid { ColumnSpacing = 24 }, 0, new TextBlock { Text = T(k.Item1), TextWrapping = TextWrapping.Wrap }, Quiet(T(k.Item2), 14)));
-        await Ask(new ContentDialog { Title = T("Keyboard shortcuts"), Content = Page(12, rows.ToArray()), CloseButtonText = T("Close") });
     }
 
     private async Task About()

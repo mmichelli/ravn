@@ -13,6 +13,13 @@ public static class Theme
     /// Colours for people, told apart in light and in dark, and by those who mix up red and green.
     private static readonly (int Light, int Dark)[] People = { (0x2F63B0, 0x8FB1EA), (0x9A4A12, 0xE8A667), (0x1B7461, 0x6CCDB4), (0xB0342C, 0xF2958C), (0x7A6200, 0xD9C24F), (0x4F5B6B, 0xB4BECB) };
 
+    /// What the user marks with, on the page in light and in dark.
+    private static readonly (string Name, int LightAlpha, int Light, int DarkAlpha, int Dark)[] Marks =
+        { ("RavnYellowBrush", 0x80, 0xFAD63C, 0x5C, 0xE6BE28), ("RavnGreenBrush", 0x73, 0x6ECD82, 0x66, 0x50B46E), ("RavnBlueBrush", 0x73, 0x6EB9F0, 0x6B, 0x5096DC) };
+    public static string Mark(string style) => $"Ravn{char.ToUpperInvariant(style[0])}{style[1..]}Brush";
+    /// The same colour in full, for the button that gives it.
+    public static Brush Swatch(string style) => Tint(0xFF, Marks.First(m => m.Name == Mark(style)).Light);
+
     /// WinUI reads the accent as the first window is made, so another choice is worn from the next start.
     public static void Wear(Application app)
     {
@@ -43,6 +50,9 @@ public static class Theme
                 <SolidColorBrush x:Key="RavnMatchEdgeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                 <SolidColorBrush x:Key="RavnNowBrush" Color="Transparent" />
                 <SolidColorBrush x:Key="RavnDoubtBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                <SolidColorBrush x:Key="RavnCardBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                <SolidColorBrush x:Key="RavnCardEdgeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                {{string.Concat(Marks.Select(m => $"<SolidColorBrush x:Key=\"{m.Name}\" Color=\"Transparent\" />"))}}
                 {{string.Concat(People.Select((_, i) => $"<SolidColorBrush x:Key=\"RavnPerson{i}Brush\" Color=\"{{ThemeResource SystemColorWindowTextColor}}\" />"))}}
             </ResourceDictionary>
             """);
@@ -52,9 +62,11 @@ public static class Theme
             <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
                 <Style x:Key="RavnQuiet" TargetType="TextBlock"><Setter Property="Foreground" Value="{ThemeResource RavnMutedBrush}" /></Style>
                 <Style x:Key="RavnGround" TargetType="Grid">{{(own ? "<Setter Property=\"Background\" Value=\"{ThemeResource RavnGroundBrush}\" />" : "")}}</Style>
-                <Style x:Key="RavnToast" TargetType="Border">
-                    <Setter Property="Background" Value="{ThemeResource FlyoutPresenterBackground}" />
-                    <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorFlyoutBrush}" />
+                <Style x:Key="RavnCard" TargetType="Border">
+                    <Setter Property="Background" Value="{ThemeResource RavnCardBrush}" />
+                    <Setter Property="BorderBrush" Value="{ThemeResource RavnCardEdgeBrush}" />
+                    <Setter Property="BorderThickness" Value="1" />
+                    <Setter Property="CornerRadius" Value="12" />
                 </Style>
                 <Style x:Key="RavnDrop" TargetType="Rectangle">
                     <Setter Property="Stroke" Value="{ThemeResource RavnStillBrush}" />
@@ -125,8 +137,11 @@ public static class Theme
             // The one gone to: the field has the keyboard, so the selection is hardly seen.
             ["RavnNowBrush"] = Tint(dark ? 0xB3 : 0xCC, 0xE0961E),
             ["RavnDoubtBrush"] = Tint(0xFF, 0xCC8C26),
+            // What floats lies over text that is scrolled, so nothing shines through it: that would be worked out anew for each picture.
+            ["RavnCardBrush"] = Tint(0xFF, own ? raised : dark ? 0x2C2C2C : 0xFFFFFF), ["RavnCardEdgeBrush"] = Tint(0x1F, ink),
         };
         for (var i = 0; i < People.Length; i++) colours[$"RavnPerson{i}Brush"] = new SolidColorBrush(Hex(dark ? People[i].Dark : People[i].Light));
+        foreach (var m in Marks) colours[m.Name] = dark ? Tint(m.DarkAlpha, m.Dark) : Tint(m.LightAlpha, m.Light);
         if (!own) return colours;
         colours["RavnGroundBrush"] = Tint(0xFF, ground);
         colours["SystemControlFocusVisualPrimaryBrush"] = Tint(0xFF, accent);

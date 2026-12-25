@@ -23,7 +23,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly Grid root = new();
     private readonly TextPane pane;
-    private readonly TextBlock title = new() { Text = "Ravn", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock title = new() { Text = "Ravn", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly StackPanel recent = new() { Spacing = 4 };
     private readonly ScrollViewer start = new();
     private readonly Grid edit = new() { Visibility = Visibility.Collapsed };
@@ -37,12 +37,14 @@ public sealed partial class MainWindow : Window
     private readonly CheckBox whole = new() { MinWidth = 0 };
     private readonly Whole place = new();
     private readonly Strip near = new() { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-    private readonly Border toast = new() { Visibility = Visibility.Collapsed, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), Padding = new Thickness(16, 8, 8, 8),
+    private readonly Border toast = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(16, 8, 8, 8),
         HorizontalAlignment = HorizontalAlignment.Center, MaxWidth = 640 };
-    /// What lies over the text, or the start page, for a moment: under each other, and never over the player.
-    private readonly StackPanel foot = new() { Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(24, 0, 24, 16) };
+    /// What lies over the text, or the start page: under each other, and never over the bar, which is the lowest.
+    private readonly StackPanel foot = new() { Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 14) };
     private readonly Grid page = new();
     private Button play = null!, follow = null!, undo = null!, redo = null!, doubt = null!, openButton = null!;
+    private Film film = null!;
+    private Stage stage = null!;
     private readonly List<Control> forText = new();   // what can be used only when there is a text
 
     private readonly Player? player;
@@ -52,6 +54,7 @@ public sealed partial class MainWindow : Window
     private JsonNode? hello;
     private readonly Dictionary<string, string> words = new();
     private double stepBack = 1.5;
+    private bool clickGoes = true, video = true, subtitles = true;
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(40) }, quiet = new();
     private AppInstance? mine;
 
@@ -65,7 +68,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? file)
     {
         Title = "Ravn";
-        pane = new TextPane(sheet) { Still = () => { Look(); return sheet.Settled && !composing; } };
+        pane = new TextPane(sheet) { Still = () => { Look(); return sheet.Settled && !composing; }, Calm = () => sheet.Settled && !composing };
         Content = root;
         SystemBackdrop = new MicaBackdrop();
         root.Style = Theme.Style("RavnGround");
@@ -73,7 +76,17 @@ public sealed partial class MainWindow : Window
         var icon = Path.Combine(AppContext.BaseDirectory, "ravn.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
         try { player = new Player(DispatcherQueue); } catch (Exception e) { App.Note(e); }
-        if (player is not null) player.Ended += whole => { ShowPlay(); if (!whole) Toast(T("This computer cannot play the recording. The text can still be corrected.")); };
+        if (player is not null)
+        {
+            player.Pictured += ShowFilm;
+            player.Ended += whole =>
+            {
+                ShowPlay();
+                if (whole) return;
+                ShowFilm();
+                Toast(T("This computer cannot play the recording. The text can still be corrected."));
+            };
+        }
 
         // The words come from the core, so the page is made when it has answered.
         var begun = Start(said =>
@@ -81,15 +94,18 @@ public sealed partial class MainWindow : Window
             if (hello is not null) return;
             hello = said.DeepClone();
             foreach (var (english, shown) in said["words"]!.AsObject()) words[english] = shown!.GetValue<string>();
-            stepBack = said["settings"]?["step_back"]?.GetValue<double>() ?? stepBack;
+            var set = said["settings"];
+            stepBack = set?["step_back"]?.GetValue<double>() ?? stepBack;
+            (clickGoes, video, subtitles) = (set?["click_goes"]?.GetValue<bool>() ?? true, set?["video"]?.GetValue<bool>() ?? true, set?["subtitles"]?.GetValue<bool>() ?? true);
             Build();
+            ReadKeys();
             if (file is not null) Open(file);
             Demo();
         });
         if (!begun) { Build(); root.Loaded += (_, _) => Banner(T("A part of Ravn is missing, or something has blocked it. Install Ravn again."), null); }
 
         AppWindow.Closing += (_, e) => { if (mayClose || service is null || !IsOpen) return; e.Cancel = true; Leave(lose: false); };
-        Closed += (_, _) => { clock.Stop(); Flow(false); quiet.Stop(); soon.Stop(); player?.Close(); service?.Close(); mine?.UnregisterKey(); };
+        Closed += (_, _) => { clock.Stop(); Flow(false); quiet.Stop(); soon.Stop(); rest.Stop(); player?.Close(); service?.Close(); mine?.UnregisterKey(); };
     }
 
     // ---- how it is made ----
@@ -107,6 +123,8 @@ public sealed partial class MainWindow : Window
         if (needsText) forText.Add(b);
         return b;
     }
+    /// One that does something from the list of actions: its tip has the key.
+    private Button Icon(string glyph, string tip, string id, bool needsText = true) { var b = Icon(glyph, tip, () => Do(id), needsText); Tip(b, T(tip), id); return b; }
     private Button Worded(string text, Action run, string? tip = null)
     {
         var b = new Button { Content = T(text), AllowFocusOnInteraction = false };
@@ -142,38 +160,56 @@ public sealed partial class MainWindow : Window
     {
         ExtendsContentIntoTitleBar = true;
         AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
-        // The name is what the window is moved by; the buttons beside it are buttons.
+        // The name is what the window is moved by, with what Ravn is doing under it; the buttons beside it are buttons.
         var bar = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), MinWidth = 48 };
-        bar.Children.Add(title);
+        var called = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        (note.HorizontalAlignment, note.Visibility) = (HorizontalAlignment.Center, Visibility.Collapsed);
+        called.Children.Add(title);
+        called.Children.Add(note);
+        bar.Children.Add(called);
 
         var menu = new MenuFlyout();
-        void Item(string text, Action run, string keys = "", bool needsText = true)
+        void Item(string text, string id, bool needsText = true, Action? run = null) => Add(new MenuFlyoutItem(), text, id, needsText, run);
+        void Add(MenuFlyoutItem item, string text, string id, bool needsText = true, Action? run = null)
         {
-            var item = new MenuFlyoutItem { Text = T(text), KeyboardAcceleratorTextOverride = keys };
-            item.Click += (_, _) => run();
+            item.Text = T(text);
+            item.Click += (_, _) => { if (run is not null) run(); else Do(id); };
             if (needsText) forText.Add(item);
+            keyed.Add(() => item.KeyboardAcceleratorTextOverride = KeyOf(id));
             menu.Items.Add(item);
         }
-        Item("Import a transcript…", () => _ = Import(), needsText: false);
+        Item("Show all commands", "palette", needsText: false);
+        Item("Import a transcript…", "import", needsText: false);
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item("Find and replace", () => ShowFind(true), "Ctrl+H");
-        Item("Speaker", WhoAtCursor);
-        Item("Copy as a quote", Quote, "Ctrl+Shift+C");
-        Item("Find the time of each word", () => Fit());
-        Item("Earlier versions", Earlier);
+        Item("Find and replace", "replace");
+        Item("Speaker", "", run: WhoAtCursor);
+        Item("Copy as a quote", "quote");
+        Item("Text style", "style");
         menu.Items.Add(new MenuFlyoutSeparator());
-        Item("Settings", () => _ = Settings(), "Ctrl+,", needsText: false);
-        Item("Keyboard shortcuts", () => _ = Keys(), "F1", needsText: false);
-        Item("About Ravn", () => _ = About(), needsText: false);
+        Item("Timing", "timing");
+        Item("Find the time of each word", "fit");
+        Item("Change recording…", "another");
+        var shows = new ToggleMenuFlyoutItem();
+        Add(shows, "Show the video", "video");
+        menu.Opening += (_, _) => shows.IsChecked = video;
+        Item("Earlier versions", "earlier");
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item("Settings", "settings", needsText: false);
+        Item("Keyboard shortcuts", "keys", needsText: false);
+        Item("About Ravn", "about", needsText: false);
         var more = Icon("\uE712", "Menu", () => { }, needsText: false);
         more.Flyout = menu;
-        var export = Worded("Export", () => _ = Export(), "Export (Ctrl+E)");
+        var export = Worded("Export", () => Do("export"));
+        Tip(export, T("Export"), "export");
         forText.Add(export);
-        openButton = Icon("\uE8E5", "Open a recording or a transcript (Ctrl+O)", () => _ = Choose(), needsText: false);
-        undo = Icon("\uE7A7", "Undo (Ctrl+Z)", () => Change("undo"));
-        redo = Icon("\uE7A6", "Redo (Ctrl+Shift+Z)", () => Change("redo"));
+        openButton = Icon("\uE8E5", "Open a recording or a transcript", "open", needsText: false);
+        undo = Icon("\uE7A7", "Undo", "undo");
+        redo = Icon("\uE7A6", "Redo", "redo");
+        doubt = new Button { CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 2, 12, 2), MinHeight = 28, AllowFocusOnInteraction = false, Visibility = Visibility.Collapsed };
+        doubt.Click += (_, _) => Do("doubt");
+        Tip(doubt, T("Next doubtful word"), "doubt");
         // As high as Windows' own three buttons, with room for them at the end.
-        var tools = Beside(new Grid { ColumnSpacing = 4, Height = 48, Padding = new Thickness(8, 0, 146, 0) }, 3, openButton, undo, redo, bar, Icon("\uE721", "Find (Ctrl+F)", () => ShowFind(false)), export, more);
+        var tools = Beside(new Grid { ColumnSpacing = 4, Height = 48, Padding = new Thickness(8, 0, 146, 0) }, 3, openButton, undo, redo, bar, doubt, Icon("\uE721", "Find", "find"), export, more);
 
         BuildStart();
         BuildEdit();
@@ -182,9 +218,8 @@ public sealed partial class MainWindow : Window
         body.Children.Add(edit);
         Stack(root, 2, tools, banner, body);
         SetTitleBar(bar);
-        toast.Style = Theme.Style("RavnToast");
-        foot.Children.Add(toast);
-        foot.Children.Add(follow);
+        toast.Style = Theme.Style("RavnCard");
+        foreach (var part in new UIElement[] { toast, follow, low }) foot.Children.Add(part);
         body.Children.Add(foot);
 
         root.AllowDrop = true;
@@ -202,10 +237,11 @@ public sealed partial class MainWindow : Window
             var on = player?.Playing == true;
             if (on) ShowTime();
             if (on || showSaid) ShowSaid();
-            if (++ticks % 50 == 0) KeepPlace();
+            if (++ticks % 50 == 0) { KeepPlace(); if (KeysChanged() != keysRead) ReadKeys(); }
         };
         clock.Start();
         soon.Tick += (_, _) => FindAgain();
+        rest.Tick += (_, _) => { rest.Stop(); PickedUp(); };
         quiet.Tick += (_, _) => { quiet.Stop(); toast.Visibility = Visibility.Collapsed; };
         foreach (var c in forText) c.IsEnabled = false;
     }
@@ -279,6 +315,10 @@ public sealed partial class MainWindow : Window
         follow = Worded("Back to the sound", GoToSound);
         (follow.Style, follow.HorizontalAlignment, follow.CornerRadius, follow.Visibility) = (Accent, HorizontalAlignment.Center, new CornerRadius(16), Visibility.Collapsed);
         foreach (var part in new FrameworkElement[] { pane, progress }) page.Children.Add(part);
+        film = new Film(T("The video"));
+        film.Clicked += Toggle;
+        film.Put += PutSubtitle;
+        stage = new Stage(page, film);
         pane.Scrolls += ShowFollow;
         pane.UserScrolls += StopFollowing;
         var box = pane.Box;
@@ -288,36 +328,46 @@ public sealed partial class MainWindow : Window
         box.TextCompositionEnded += (_, _) => Composing(false);
         box.LostFocus += (_, _) => { if (composing) Composing(false); };
         box.Paste += (_, e) => { e.Handled = true; _ = Paste(); };
+        // The styling comes with a selection, once the pointer rests, so that nothing comes and goes while something is being selected.
+        box.SelectionChanged += (_, _) => { rest.Stop(); rest.Start(); };
+        box.LostFocus += (_, _) => rest.Start();
         // The box handles these itself, so it has to be asked to pass them on.
-        var playing = false;
-        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { pane.Over = null; playing = Held(VirtualKey.Control); if (!playing) StopFollowing(); }), true);
+        var (playing, clicks, pressed, last) = (false, 0, (Windows.Foundation.Point?)null, (At: 0L, new Windows.Foundation.Point()));
+        static bool Close(Windows.Foundation.Point a, Windows.Foundation.Point b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y) < 5;
+        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            pane.Over = null;
+            var point = e.GetCurrentPoint(box);
+            playing = Held(VirtualKey.Control);
+            clicks = Close(last.Item2, point.Position) && Environment.TickCount64 - last.At < GetDoubleClickTime() ? clicks + 1 : 1;
+            last = (Environment.TickCount64, point.Position);
+            pressed = !playing && !point.Properties.IsRightButtonPressed && !Held(VirtualKey.Shift) ? point.Position : null;
+            if (!playing) StopFollowing();
+        }), true);
         box.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
-            if (!playing) return;
-            playing = false;
-            var at = pane.CharacterAt(e.GetCurrentPoint(box).Position);
-            pane.Select(at, show: false);
-            PlayFrom(at);
+            var there = e.GetCurrentPoint(box).Position;
+            if (playing)
+            {
+                playing = false;
+                var at = pane.CharacterAt(there);
+                pane.Select(at, show: false);
+                PlayFrom(at);
+                return;
+            }
+            if (pressed is not { } from || !Close(from, there)) return;
+            pressed = null;
+            // Once the box has done with it: then it is known whether something is selected.
+            if (clicks == 1) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, GoSentence);
+            if (clicks == 3) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => pane.SelectLine(pane.Line(pane.Selected.From)));
         }), true);
         box.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => StopFollowing()), true);
         foreach (var how in new[] { UIElement.PointerWheelChangedEvent, UIElement.PointerPressedEvent }) pane.Beside.AddHandler(how, new PointerEventHandler((_, _) => StopFollowing()), true);
 
-        // What plays it.
-        doubt = Worded("Next doubtful word", () => GoDoubt(false), "Next doubtful word (F8)");
-        doubt.Visibility = Visibility.Collapsed;
-        var line = Beside(new Grid { ColumnSpacing = 8, Padding = new Thickness(16, 0, 12, 8) }, 0, note, doubt, Worded("Checked to here", () => Checked(true), "Mark the text above the cursor as checked (Ctrl+Enter)"));
-        play = Icon("\uE768", "Play (Tab)", Toggle);
-        (play.Style, play.Width, play.Height, play.CornerRadius) = (Accent, 40, 40, new CornerRadius(20));
-        play.ClearValue(Control.BackgroundProperty);
-        place.ValueChanged += (_, e) => { if (moving) return; Seek(e.NewValue); GoToSound(); };
-        near.Go += to => { Seek(to); GoToSound(); };
-        ToolTipService.SetToolTip(near, T("Click to go there, drag to pull, scroll to see more or less"));
-        var (back, on, slower, faster) = (Icon("\uEB9E", "Back 5 seconds (Alt+←)", () => Skip(-5)), Icon("\uEB9D", "Forward 5 seconds (Alt+→)", () => Skip(5)), Icon("\uE738", "Slower (Alt+−)", () => Faster(-0.1)), Icon("\uE710", "Faster (Alt++)", () => Faster(0.1)));
-        var bar = Beside(new Grid { ColumnSpacing = 8, MinHeight = 40, Padding = new Thickness(12, 4, 12, 8) }, 4, back, play, on, time, near, length, speed, slower, faster);
-        // A narrow window gives up what is on the keyboard anyway.
-        edit.SizeChanged += (_, e) => { foreach (var part in new FrameworkElement[] { back, on, length, speed, slower, faster }) part.Visibility = e.NewSize.Width < 640 ? Visibility.Collapsed : Visibility.Visible; };
-        Stack(edit, 1, finding, page, place, bar, line);
+        BuildBar();
+        Stack(edit, 1, finding, stage);
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
 
     // ---- keys ----
 
@@ -326,47 +376,32 @@ public sealed partial class MainWindow : Window
     /// Before the box sees it.  True: it was for the window.
     private bool Key(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
-        // The keys of an input method are its own.  Ctrl with Alt is AltGr, which only chooses a sign.
-        if (composing || (ctrl && alt)) return false;
+        // The keys of an input method are its own.
+        if (composing || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return false;
         var focus = FocusManager.GetFocusedElement(root.XamlRoot);
         var text = ReferenceEquals(focus, pane.Box);
         Measure("typed", when: text && !ctrl && !alt && key is VirtualKey.Space or (>= VirtualKey.A and <= VirtualKey.Z));
-        switch (key)
+        // Undoing in a field of the find bar is the field's own.  AltGr only chooses a sign.
+        if (!(focus is TextBox && ctrl && key is VirtualKey.Z or VirtualKey.Y) && !(ctrl && Held(VirtualKey.RightMenu)))
         {
-            case VirtualKey.O when ctrl && !shift: _ = Choose(); return true;
-            case VirtualKey.W when ctrl && !shift: Leave(lose: false); return true;
-            case VirtualKey.F1: _ = Keys(); return true;
-            case (VirtualKey)188 when ctrl: _ = Settings(); return true;   // the comma
+            var (taken, does) = keymap.Press(Named(key, ctrl, shift, alt));
+            if (does is not null) Do(does);
+            if (taken) return true;
         }
-        if (!IsOpen) return false;
+        if (!IsOpen || (ctrl && alt)) return false;
+        // Those that belong to the text, and to getting in and out of it.
         Action? run = (key, ctrl, shift, alt) switch
         {
             // Tab plays, so there have to be other ways out of the text.
             (VirtualKey.Tab, false, false, false) when text => Toggle,
             (VirtualKey.Tab, false, true, false) when text => () => openButton.Focus(FocusState.Keyboard),
             (VirtualKey.F6, false, _, false) => () => { if (text) play.Focus(FocusState.Keyboard); else pane.Box.Focus(FocusState.Keyboard); },
-            (VirtualKey.Escape, false, false, false) when finding.Visibility == Visibility.Visible => HideFind,
-            (VirtualKey.Space, true, false, _) => Toggle,
-            (VirtualKey.J, true, false, _) => () => PlayFrom(pane.Cursor),
-            (VirtualKey.Left, false, false, true) => () => Skip(-5),
-            (VirtualKey.Right, false, false, true) => () => Skip(5),
-            ((VirtualKey)189 or VirtualKey.Subtract, false, _, true) => () => Faster(-0.1),
-            ((VirtualKey)187 or VirtualKey.Add, false, _, true) => () => Faster(0.1),
-            // In the fields of the find bar these are the field's own.
-            (VirtualKey.Z, true, false, _) when focus is not TextBox => () => Change("undo"),
-            (VirtualKey.Z, true, true, _) or (VirtualKey.Y, true, false, _) when focus is not TextBox => () => Change("redo"),
-            (VirtualKey.F, true, false, _) => () => ShowFind(false),
-            (VirtualKey.H, true, false, _) => () => ShowFind(true),
-            (VirtualKey.F7, false, false, false) => GoUnchecked,
-            (VirtualKey.F8, false, _, false) => () => GoDoubt(back: shift),
-            (VirtualKey.Enter, true, _, _) => () => Checked(!shift),
+            (VirtualKey.Escape, false, false, false) when IsShown(timing) || IsShown(style) => () => ShowCard(null),
+            (VirtualKey.Escape, false, false, false) when IsShown(finding) => HideFind,
             (VirtualKey.Up, true, false, _) when text => () => GoTurn(-1),
             (VirtualKey.Down, true, false, _) when text => () => GoTurn(1),
-            (VirtualKey.E, true, false, _) => () => _ = Export(),
-            (VirtualKey.C, true, true, _) => Quote,
-            ( >= VirtualKey.Number1 and <= VirtualKey.Number9, true, false, _) => () => Give(key - VirtualKey.Number1),
             // Another kind of line break to rich edit, but not to a transcript.
-            (VirtualKey.Enter, false, true, false) when text => () => { pane.Home(); pane.Box.Document.Selection.TypeText("\r"); },
+            (VirtualKey.Enter, false, true, false) when text => () => { pane.Home(); pane.Box.Document.Selection.TypeText("\r"); pane.KeepClear(); },
             // The box would go no further than to the ends of what is in it.
             (VirtualKey.A, true, false, _) when text => () => pane.Ends = (0, pane.Length),
             (VirtualKey.Home, true, _, _) when text => () => GoEnd(0, shift),
@@ -376,14 +411,17 @@ public sealed partial class MainWindow : Window
         if (run is not null) { run(); return true; }
         // Moving the cursor may scroll the text too.
         if (text && key is >= VirtualKey.PageUp and <= VirtualKey.Down) StopFollowing();
-        // Rich edit has keys for centring, bullets and raised letters.  Here there is only text.
+        // Rich edit has keys for centring, bullets and raised letters.  Here there are only the core's.
         var sign = key is (>= VirtualKey.Number0 and <= VirtualKey.Z) or >= (VirtualKey)186;
         if (text && ctrl && sign && key is not (VirtualKey.C or VirtualKey.V or VirtualKey.X)) return true;
         // What is left types, or moves the cursor.
-        var silent = alt || (ctrl && key is VirtualKey.C) || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.Escape
-            or (>= VirtualKey.LeftWindows and <= VirtualKey.Application) or (>= VirtualKey.F1 and <= (VirtualKey)183);
-        return text && !silent && !pane.Home();
+        var silent = alt || (ctrl && key is VirtualKey.C) || key is VirtualKey.Escape or VirtualKey.Application or (>= VirtualKey.F1 and <= (VirtualKey)183);
+        if (!text || silent) return false;
+        if (!pane.Home()) return true;
+        pane.KeepClear();
+        return false;
     }
+    private static bool IsShown(UIElement what) => what.Visibility == Visibility.Visible;
 
     private void GoEnd(int at, bool select)
     {
@@ -414,10 +452,16 @@ public sealed partial class MainWindow : Window
     private void ShowState()
     {
         if (state is null) return;
-        title.Text = Title = $"{state["title"]!.GetValue<string>()} – Ravn";
-        note.Text = state["note"]!.GetValue<string>();
-        ToolTipService.SetToolTip(note, note.Text);
-        doubt.Visibility = state["doubtful"]!.GetValue<int>() > 0 ? Visibility.Visible : Visibility.Collapsed;
+        title.Text = state["title"]!.GetValue<string>();
+        Title = $"{title.Text} – Ravn";
+        ShowDoubts();
+        // The doubtful words have a button of their own.
+        var say = state["note"]!.GetValue<string>();
+        var doubts = T("{n} doubtful words", ("n", state["doubtful"]!.GetValue<int>()));
+        if (say.EndsWith(doubts, StringComparison.Ordinal)) say = say[..^doubts.Length].TrimEnd(' ', '·');
+        (note.Text, note.Visibility) = (say, say.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
+        ShowPins();
+        ShowDress(state["dress"]);
         progress.Visibility = state["progress"] is not null ? Visibility.Visible : Visibility.Collapsed;
         progress.Value = state["progress"]?.GetValue<double>() ?? 0;
         foreach (var c in forText) c.IsEnabled = true;
@@ -428,6 +472,13 @@ public sealed partial class MainWindow : Window
         if (recording is not null && recording != outlined) { outlined = recording; waves = new(); Ask("waves"); }
         ShowLength();
         if (recording is not null && recording != sound) FindSound(recording, startAt);
+    }
+
+    private void ShowDoubts()
+    {
+        var n = state?["doubtful"]?.GetValue<int>() ?? 0;
+        doubt.Content = T("{n} doubtful", ("n", n));
+        doubt.Visibility = n > 0 && !narrow ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private string bannerSays = "";
@@ -442,7 +493,7 @@ public sealed partial class MainWindow : Window
         banner.ActionButton = null;
         if (button is null) return;
         var b = new Button { Content = button };
-        b.Click += (_, _) => { switch (does) { case "listen": Ask("listen"); break; case "fit": Fit(); break; case "recording": _ = ChooseSound(); break; } };
+        b.Click += (_, _) => { switch (does) { case "listen": Ask("listen"); break; case "fit": Fit(); break; case "recording": Another(); break; } };
         banner.ActionButton = b;
     }
     private static void SlideIn(FrameworkElement what)
@@ -544,7 +595,7 @@ public sealed partial class MainWindow : Window
         for (var i = 0; i < people.Count; i++)
         {
             var (name, who) = people[i];
-            var row = Beside(new Grid { ColumnSpacing = 12 }, 1, new FontIcon { Glyph = "\uE73E", FontSize = 14, Opacity = who == now ? 1 : 0 }, new TextBlock { Text = name }, Quiet(i < 9 ? $"Ctrl+{i + 1}" : "", 14));
+            var row = Beside(new Grid { ColumnSpacing = 12 }, 1, new FontIcon { Glyph = "\uE73E", FontSize = 14, Opacity = who == now ? 1 : 0 }, new TextBlock { Text = name }, Quiet(KeyOf($"speaker-{i + 1}"), 14));
             var b = new Button { Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
             AutomationProperties.SetName(b, who == now ? name + " ✓" : name);
             b.Click += (_, _) => { flyout.Hide(); At("speaker", () => { var h = Here(); h["who"] = who; return h; }); };
@@ -593,8 +644,7 @@ public sealed partial class MainWindow : Window
             // The name may be somebody's who was here already.
             var called = name.Trim();
             if (!first || People().FirstOrDefault(p => p.Name == called) is not { Name: not null } now) return;
-            var timed = pane.Rows.Count > 0 && pane.Rows[0].Time.Length > 0;
-            if (timed && state?["recording"] is not null && state["known"]?[now.Who]?.GetValue<bool>() == false)
+            if (!Untimed && state?["recording"] is not null && state["known"]?[now.Who]?.GetValue<bool>() == false)
                 Toast(T("Remember the voice of {name}?", ("name", called)), T("Remember"), () => Know(now.Who, true), seconds: 8);
         });
     }
@@ -607,6 +657,8 @@ public sealed partial class MainWindow : Window
     {
         replacing.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
         finding.Visibility = Visibility.Visible;
+        // They select too, and one thing at a time is enough.
+        foreach (var card in new[] { timing, picked }) card.Visibility = Visibility.Collapsed;
         var (from, to) = pane.Selected;
         if (from < to && pane.Line(from) == pane.Line(to)) findText.Text = pane.Words(from, to);
         findText.Focus(FocusState.Programmatic);
@@ -781,7 +833,8 @@ public sealed partial class MainWindow : Window
         if (player.Playing)
         {
             player.Pause();
-            if (stepBack > 0) player.Seek(player.Time - stepBack * player.Speed);
+            // "Sync" must be now.
+            if (stepBack > 0 && !IsShown(timing)) player.Seek(player.Time - stepBack * player.Speed);
             KeepPlace();
         }
         else { following = true; player.Play(); }
@@ -791,11 +844,26 @@ public sealed partial class MainWindow : Window
     private void PlayFrom(int at) => At("time", () => new JsonObject { ["at"] = at }, said =>
     {
         if (player is null || sound is null) return;
-        player.Seek(said["time"]!.GetValue<double>());
+        if (said["time"]?.GetValue<double>() is { } second) player.Seek(second);
         player.Play();
         following = true;
         ShowPlay();
     });
+
+    /// A click: the recording goes to where the sentence there begins, and plays on if it played.
+    private void GoSentence()
+    {
+        if (player is null || sound is null || !clickGoes || IsShown(timing) || pane.Selected is var (from, to) && from != to) return;
+        At("time", () => new JsonObject { ["at"] = pane.Cursor, ["sentence"] = true }, said =>
+        {
+            if (said["time"]?.GetValue<double>() is not { } second) return;
+            Seek(second);
+            // The word is marked where it stands, and only then followed: the text must not move under the pointer.
+            followNext = true;
+            ShowSaid();
+        });
+    }
+    private bool followNext;
 
     private void Seek(double to) { player?.Seek(Math.Min(to, place.Maximum)); ShowTime(); }
     private void Skip(double by) { if (player is null) return; Seek(player.Time + by); ShowSaid(); }
@@ -828,7 +896,7 @@ public sealed partial class MainWindow : Window
         if (!flowing) near.Now = now;
     }
 
-    private void StopFollowing() { following = false; ShowFollow(); }
+    private void StopFollowing() { following = followNext = false; ShowFollow(); }
     /// Show the text where the sound is, and follow it from there.
     private void GoToSound() { following = goThere = true; ShowFollow(); ShowSaid(); }
 
@@ -847,7 +915,8 @@ public sealed partial class MainWindow : Window
         showSaid = true;
         if (!IsOpen || asked || !sheet.Settled) return;
         (asked, showSaid) = (true, false);
-        Ask("said", new JsonObject { ["time"] = player?.Time ?? 0 }, said =>
+        var now = player?.Time ?? 0;
+        Ask("said", new JsonObject { ["time"] = now }, said =>
         {
             asked = false;
             if (!sheet.Settled) { showSaid = true; return; }
@@ -857,6 +926,8 @@ public sealed partial class MainWindow : Window
             pane.Say(word, following, go);
             goThere &= !go;
             if (word is null) away = false;
+            if (followNext && !showSaid) (following, followNext) = (true, false);
+            ShowSubtitle(now, word?.At);
             ShowFollow();
             near.Word = said["times"] is { } times ? (times[0]!.GetValue<double>(), times[1]!.GetValue<double>()) : null;
         });
@@ -891,8 +962,7 @@ public sealed partial class MainWindow : Window
         ShowSpeed();
         pane.Open();
         (start.Visibility, edit.Visibility) = (Visibility.Collapsed, Visibility.Visible);
-        ((Grid)foot.Parent).Children.Remove(foot);
-        page.Children.Add(foot);   // over the text, and not over what plays it
+        low.Visibility = Visibility.Visible;
         // Once the lines have been laid out, where the user was can be shown.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { pane.Box.Focus(FocusState.Programmatic); pane.Select(Math.Min(cursor, whole.Length)); pane.Draw(); Measure("opened"); });
         await OnlyHere(state?["path"]?.GetValue<string>());
@@ -968,7 +1038,7 @@ public sealed partial class MainWindow : Window
         CompositionTarget.Rendering += Seen;
     }
 
-    /// RAVN_SHOW=find|who|export|keys|settings walks to a part of the window, for its picture.
+    /// RAVN_SHOW=find|who|export|keys|settings|palette|timing|style walks to a part of the window, for its picture.
     private void Demo()
     {
         if (Environment.GetEnvironmentVariable("RAVN_SHOW") is not { } want) return;
@@ -980,9 +1050,7 @@ public sealed partial class MainWindow : Window
             {
                 case "find": findText.Text = "Kari"; ShowFind(true); break;
                 case "who": WhoAtCursor(); break;
-                case "export": _ = Export(); break;
-                case "keys": _ = Keys(); break;
-                case "settings": _ = Settings(); break;
+                default: Do(want); break;
             }
         };
         later.Start();

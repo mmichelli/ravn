@@ -23,6 +23,9 @@ try
     TypingBehindAKeyLandsWhereItWould();
     WavesAreDrawnAsTheyAre();
     WhatMovesWithTheSoundIsSteady();
+    KeysDoWhatTheListSays();
+    ASubtitleIsReadAndPlaced();
+    TheWindowsNewQuestionsAreAnswered();
     if (!OperatingSystem.IsWindows()) ATextFromElsewhereGetsItsTimes();
     Console.WriteLine("all is well");
 }
@@ -268,6 +271,80 @@ void WhatMovesWithTheSoundIsSteady()
     Must(steady.At(100, 1, 10) == 100, "a click elsewhere is gone to at once");
 }
 
+void KeysDoWhatTheListSays()
+{
+    var keys = new Keymap(new[] { ("ctrl+z", "undo"), ("ctrl+k ctrl+t", "timing"), ("ctrl++", "larger"), ("ctrl+shift+z", "redo") });
+    List<string> Ctrl(string plain, string with = "", bool shift = false) => Keymap.Names(true, false, shift, false, plain, with);
+    Must(keys.Press(Ctrl("z")) == (true, "undo") && keys.Press(Ctrl("z", "Z", true)) == (true, "redo"), "one key");
+    Must(keys.Press(Ctrl("k")) == (true, null) && keys.Press(Ctrl("t")) == (true, "timing"), "two in a row");
+    Must(keys.Press(Ctrl("k")) == (true, null) && keys.Press(Ctrl("z")) == (true, null) && keys.Press(Ctrl("z")) == (true, "undo"), "two that do nothing together, and then it is over");
+    // "+" is on Shift on an American keyboard, and not on a Norwegian one.
+    Must(keys.Press(Ctrl("=", "+", true)) == (true, "larger") && keys.Press(Ctrl("+")) == (true, "larger"), "a sign, wherever it is");
+    Must(keys.Press(Ctrl("t")) == (false, null) && keys.Press(Keymap.Names(false, false, false, false, "z", "Z")) == (false, null), "the text's own");
+    Must(Keymap.Names(true, true, true, true, "Up", "").Single() == "ctrl+alt+shift+cmd+up", "in the order the core has them");
+}
+
+void ASubtitleIsReadAndPlaced()
+{
+    var runs = new Cue("a &lt;<b>b<i>c</i></b>\n&amp; <u>d</u>", 0, 1).Runs();
+    Must(runs.SequenceEqual(new[] { ("a <", false, false, false), ("b", true, false, false), ("c", true, true, false), ("\n& ", false, false, false), ("d", false, false, true) }), string.Join("|", runs));
+    Must(Cue.Where(0) == (1, 0) && Cue.Where(7) == (0, 2) && Cue.Where(3) == (2, 0), "as on a keypad");
+    Must(Cue.At(10, 10, 300, 300) == 7 && Cue.At(150, 299, 300, 300) == 2 && Cue.At(900, 150, 300, 300) == 6 && Cue.At(-5, 900, 300, 300) == 1, "where the pointer is");
+    Must(Cue.Step(0, 0, 1) == 5 && Cue.Step(8, 0, 1) == 8 && Cue.Step(5, -1, 0) == 4 && Cue.Step(1, -1, -1) == 1, "a step, and no further than the edge");
+    Must(Look.Cut(new[] { new Look(2, 3, "bold"), new Look(4, 9, "italic"), new Look(0, 3, "yellow") }, 8).SequenceEqual(new[] { (0, 2, false, false, false), (2, 2, true, false, false), (4, 1, true, true, false), (5, 3, false, true, false) }), "cut where it changes");
+    Must(Look.Cut(Array.Empty<Look>(), 0).Count == 0 && Look.Cut(Array.Empty<Look>(), 4).Count == 1, "a line with nothing on it");
+}
+
+/// Styles, places, times, keys: what the window asks for, and that the answers are as it reads them.
+void TheWindowsNewQuestionsAreAnswered()
+{
+    var w = new Box(service);
+    var data = Path.Combine(dir, "data-new");
+    w.Now("hello", new JsonObject { ["data_dir"] = data, ["system"] = "en" });
+    w.Now("open", new JsonObject { ["path"] = Seeded("new", 6) });
+    w.Now("style", new JsonObject { ["from"] = 1, ["to"] = 1, ["text"] = "bold" });
+    Must(w.All[0]["looks"]!.ToJsonString() == "[[0,3,\"bold\"]]", $"the word there: {w.All[0].ToJsonString()}");
+    w.Now("style", new JsonObject { ["from"] = 0, ["to"] = 6, ["text"] = "yellow" });
+    Must(w.All[0]["looks"]!.AsArray().Any(l => l![2]!.GetValue<string>() == "yellow"), "marked");
+    w.Now("put", new JsonObject { ["from"] = 0, ["to"] = 0, ["spot"] = 7 });
+    Must(w.All[0]["spot"]!.GetValue<int>() == 7 && w.All[1]["spot"]!.GetValue<int>() == 0, "one turn's subtitles, and not the next one's");
+    var cue = w.Now("subtitle", new JsonObject { ["time"] = 0.2 })["subtitle"]!;
+    var runs = new Cue(cue["lines"]!.GetValue<string>(), cue["spot"]!.GetValue<int>(), cue["until"]!.GetValue<double>()).Runs();
+    Must(cue["spot"]!.GetValue<int>() == 7 && runs[0] is ("hei", true, false, false), $"on the picture: {cue.ToJsonString()}");
+    Must(w.Now("subtitle", new JsonObject { ["time"] = 500 })["subtitle"] is null, "and nothing after the end");
+    w.Now("style", new JsonObject { ["from"] = 0, ["to"] = 6, ["text"] = "" });
+    Must(w.All[0]["looks"]!.AsArray().Count == 0, "cleared");
+
+    double? Time(int at) => w.Now("time", new JsonObject { ["at"] = at, ["sentence"] = true })["time"]?.GetValue<double>();
+    var second = w.Text.IndexOf('\n') + 5;
+    Must(Time(second) is >= 1 and < 1.1, $"a click goes to the beginning of the sentence: {Time(second)}");
+    w.Now("shift", new JsonObject { ["time"] = 1.0 });
+    Must(Time(second) is >= 2 and < 2.1, $"a second later: {Time(second)}");
+    w.Now("tie", new JsonObject { ["at"] = second, ["time"] = 4.0 });
+    Must(w.State!["pins"]!.AsArray().Select(p => p!.GetValue<double>()).Single() == 4.0, $"synced: {w.State["pins"]!.ToJsonString()}");
+    Must(w.State.AsObject().ContainsKey("not_timed") && w.State["not_timed"] is null, "and can be moved");
+
+    w.Now("dress", new JsonObject { ["dress"] = new JsonObject { ["font"] = "serif", ["size"] = 20, ["apart"] = 175 } });
+    Must(w.State!["dress"]!["font"]!.GetValue<string>() == "serif" && w.State["dress"]!["size"]!.GetValue<int>() == 20 && w.State["dress"]!["apart"]!.GetValue<int>() == 175, "set otherwise");
+
+    // The keys, before and after the user has changed them.
+    (Keymap Keys, JsonNode Shown, string Path) Read(bool on) { var k = w.Now("keymap", new JsonObject { ["on"] = on }); return (new Keymap(k["keys"]!.AsArray().Select(p => (p![0]!.GetValue<string>(), p[1]!.GetValue<string>()))), k["shown"]!, k["path"]!.GetValue<string>()); }
+    var (keys, shown, path) = Read(true);
+    Must(File.Exists(path) && path.StartsWith(data), "a file of one's own");
+    Must(keys.Press(Keymap.Names(true, false, false, false, "z", "Z")) == (true, "undo") && shown["undo"]!.GetValue<string>().Contains('Z'), "undo");
+    Must(keys.Press(Keymap.Names(false, false, false, false, "f9", "")) == (true, "video") && keys.Press(Keymap.Names(false, false, true, false, "f9", "")) == (true, "subtitles"), "the picture's keys");
+    Must(keys.Press(Keymap.Names(false, true, true, false, "up", "")) == (true, "subtitle-up"), "and the subtitle's");
+    var names = new JsonObject { ["speaker-1"] = "Change speaker to Kari", ["speaker-2"] = null, ["undo"] = null };
+    var found = w.Now("actions", new JsonObject { ["text"] = "", ["names"] = names.DeepClone() })["actions"]!.AsArray().ToDictionary(a => a!["id"]!.GetValue<string>(), a => a!["name"]!.GetValue<string>());
+    Must(found["speaker-1"] == "Change speaker to Kari" && !found.ContainsKey("speaker-2") && !found.ContainsKey("undo") && found.ContainsKey("timing"), "what can be done now");
+    // Each of them is something the window does (MainWindow.Keys.cs).
+    var known = new HashSet<string>("open import export play play-here back on slower faster undo redo find replace doubt doubt-back checked unchecked go-on quote bold italic underline mark-yellow mark-green mark-blue plain style larger smaller usual-size timing fit another video subtitles subtitle-up subtitle-down subtitle-left subtitle-right earlier settings keys keymap about close palette".Split(' '));
+    var all = w.Now("actions", new JsonObject { ["text"] = "" })["actions"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).Concat(shown.AsObject().Select(k => k.Key));
+    Must(all.Where(id => !known.Contains(id) && !id.StartsWith("speaker-")).ToList() is { Count: 0 }, "nothing the window does not know: " + string.Join(" ", all.Where(id => !known.Contains(id))));
+    w.Now("close", null);
+    w.End();
+}
+
 /// Import, the sound as waves, and the time of each word: as the window asks for them.
 void ATextFromElsewhereGetsItsTimes()
 {
@@ -325,6 +402,7 @@ sealed class Box
     private bool back;
     /// Lines from the engine, and how many of them came while an edit was on its way.
     public int Heard, Between, Rows;
+    public readonly List<JsonNode> All = new();
     public readonly Waves Waves = new();
     public readonly System.Diagnostics.Stopwatch Own = new();
     public JsonNode? State;
@@ -459,7 +537,12 @@ sealed class Box
         if (!sheet.Agrees) throw new Exception($"the two texts part after {said.ToJsonString()}");
         if (said["rows"] is { } first && first["from"]!.GetValue<int>() == 0 && first["rows"]!.AsArray().Count > 0) FirstTime = first["rows"]![0]!["time"]!.GetValue<string>();
         if (said["toast"]?.GetValue<string>() is { } toast) Said = toast;
-        if (said["rows"] is { } r) Rows += r["rows"]!.AsArray().Count - r["removed"]!.GetValue<int>();
+        if (said["rows"] is { } those)
+        {
+            All.RemoveRange(those["from"]!.GetValue<int>(), those["removed"]!.GetValue<int>());
+            All.InsertRange(those["from"]!.GetValue<int>(), those["rows"]!.AsArray().Select(one => one!.DeepClone()));
+            Rows = All.Count;
+        }
         if (said["state"] is { } s) State = s.DeepClone();
         service.Answered(said);
         Look();

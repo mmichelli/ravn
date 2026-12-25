@@ -46,6 +46,8 @@ public sealed partial class MainWindow
         {
             pane.Rows.RemoveRange(r["from"]!.GetValue<int>(), r["removed"]!.GetValue<int>());
             pane.Rows.InsertRange(r["from"]!.GetValue<int>(), r["rows"]!.AsArray().Select(ARow));
+            // What is said, and where, may be another now.
+            showSaid = cueStale = true;
         }
         if (said["opened"] is { } opened) Begin(opened["text"]!.GetValue<string>(), opened["cursor"]!.GetValue<int>());
         if (edits.Remove(id))
@@ -82,7 +84,8 @@ public sealed partial class MainWindow
     }
 
     private static Row ARow(JsonNode? r) => new(r!["name"]!.GetValue<string>(), r["who"]?.GetValue<int>(), r["time"]!.GetValue<string>(), r["start"]!.GetValue<double>(), r["checked"]!.GetValue<bool>(),
-        r["doubts"]!.AsArray().Select(d => (d![0]!.GetValue<int>(), d[1]!.GetValue<int>())).ToArray());
+        r["doubts"]!.AsArray().Select(d => (d![0]!.GetValue<int>(), d[1]!.GetValue<int>())).ToArray(),
+        r["looks"]!.AsArray().Select(l => new Look(l![0]!.GetValue<int>(), l[1]!.GetValue<int>(), l[2]!.GetValue<string>())).ToArray(), r["spot"]!.GetValue<int>());
 
     private void Answered(Edit? change)
     {
@@ -112,7 +115,8 @@ public sealed partial class MainWindow
         StopFollowing();
         // The places of the words are others now.
         pane.Say(null, false);
-        showSaid = true;
+        showSaid = cueStale = true;
+        pane.KeepClear();
         var id = Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text });
         if (sheet.Waiting) waited = id; else edits.Add(id);
         if (finding.Visibility == Microsoft.UI.Xaml.Visibility.Visible) FindSoon();
