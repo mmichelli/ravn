@@ -55,7 +55,9 @@ TypeOK ==
 
 Init ==
     /\ up = TRUE /\ doc = Empty /\ engine = "off" /\ pos = 0 /\ saving = None /\ told = FALSE
-    /\ closing = FALSE /\ file = Empty /\ theirs = FALSE /\ beside = FALSE
+    /\ closing = FALSE /\ file = Empty /\ beside = FALSE
+    \* Another window may have made a transcript of the same recording while this one asked for the language.
+    /\ theirs \in BOOLEAN
     /\ diskOk = TRUE /\ edits = 0 /\ bad = 0
 
 (***************************************************************************)

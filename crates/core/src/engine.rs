@@ -45,6 +45,7 @@ impl Doc {
     /// Put a turn the engine has heard after everything there is.  What the user has done stays
     /// as it is, and can still be undone (spec: YoursStaysYours).
     pub fn hear(&mut self, mut turn: Turn, speaker_name: impl Fn(usize) -> String) -> crate::Change {
+        turn.voice = turn.speaker;
         turn.speaker = turn.speaker.map(|v| self.voice(v, speaker_name));
         let at = self.turns.iter().map(|t| t.len() + 1).sum::<usize>().saturating_sub(1);
         let inserted = if self.turns.is_empty() { turn.text.clone() } else { format!("\n{}", turn.text) };

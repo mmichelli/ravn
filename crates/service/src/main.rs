@@ -76,7 +76,7 @@ fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).c
 #[derive(Clone, PartialEq, Serialize)]
 struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
 
-enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Learned(String, Option<Event>), Saved(Done), Tick, Eof }
+enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Learned(String, Option<Event>), Saved(Done), There(bool), Tick, Eof }
 
 struct Open { project: Project, saver: Saver, recording: PathBuf }
 
@@ -89,6 +89,8 @@ struct App {
     /// The words heard so far, while listening for the times of a text there is.
     fitting: Option<Vec<(String, f64, f64)>>,
     voices: Voices,
+    /// Whether the recording is where it should be.  Looked for now and then, and never waited for: it may be on a disk that has gone.
+    there: bool, ticks: u32,
     /// Asked to close: answered when all is saved.
     closing: Option<u64>,
 }
@@ -107,7 +109,7 @@ type Out = Map<String, Value>;
 
 impl App {
     fn new(tx: mpsc::Sender<Msg>) -> App {
-        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), closing: None }
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), there: false, ticks: 0, closing: None }
     }
 
     // ---- places ----
@@ -184,7 +186,7 @@ impl App {
         else if listening && p.duration > 0.0 { note.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
         if p.checked > 0.0 && !p.untimed { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
         if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
-        let there = o.recording.is_file();
+        let there = self.there;
         let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null, "does": null }) }
             else if p.media.as_os_str().is_empty() { json!({ "text": t("This text has no recording yet."), "button": t("Choose one…"), "does": "recording" }) }
             else if !there { json!({ "text": t("The recording is not where it was. The text is here."), "button": t("Find it…"), "does": "recording" }) }
@@ -192,7 +194,7 @@ impl App {
             else if !listening && !p.finished { json!({ "text": fill("Written down to {time}.", &[("time", &clock(p.heard))]), "button": t("Go on"), "does": "listen" }) }
             else { Value::Null };
         json!({
-            "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path, "recording": there.then_some(&o.recording), "duration": p.duration,
+            "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path.to_string_lossy(), "recording": there.then(|| o.recording.to_string_lossy()), "duration": p.duration,
             "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "known": p.doc.speakers.iter().map(|s| voices::named(&s.name).then(|| self.voices.knows(&s.name))).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
             "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(),
         })
@@ -250,6 +252,7 @@ impl App {
         open.saver.versions = Some(self.data.join("versions"));
         if open.saver.path.exists() { Settings::opened(&self.data, &open.saver.path) }
         let (cursor, time, text) = (open.project.cursor, open.project.time, open.project.doc.text());
+        self.there = open.recording.is_file();
         self.open = Some(open);
         out.insert("opened".into(), json!({ "text": text, "cursor": self.out(cursor), "time": time, "speed": Settings::load(&self.data).speed }));
         self.show(out);
@@ -259,9 +262,12 @@ impl App {
         if self.open.is_some() { return Err("one transcript, one service".into()) }
         let recording = plain(Path::new(&r.path));
         Settings::change(&self.data, |s| s.languages = r.languages.clone());
+        // Another window may have written it down while this one asked.
+        let file = Project::beside(&recording);
+        if file.exists() { return self.open(r, out) }
         let mut project = Project::new(&recording, 0.0);
         (project.languages, project.people) = (r.languages.clone(), r.people);
-        let saver = Saver::new(Project::beside(&recording));
+        let saver = Saver::first(file);
         self.opened(Open { project, saver, recording }, out);
         self.listen(out);
         Ok(())
@@ -399,6 +405,7 @@ impl App {
             "recording" => {
                 let o = self.open.as_mut().expect("looked at above");
                 (o.recording, o.project.media) = (r.path.clone().into(), r.path.clone().into());
+                self.there = o.recording.is_file();
                 o.saver.changed();
                 self.show(out);
             }
@@ -415,7 +422,7 @@ impl App {
                 let o = self.open.as_mut().expect("looked at above");
                 if let Some(why) = o.saver.failed.take() { return Err(fill("{why}. If you close now, they are lost.", &[("why", &why)])) }
                 // Where the user was is worth keeping, even when nothing was typed.
-                if o.saver.path.exists() { o.saver.changed() }
+                if o.saver.path.exists() { o.saver.moved() }
                 if o.saver.unsaved() { self.closing = Some(r.id); self.save() }
             }
             other => return Err(format!("no such request: {other}")),
@@ -469,7 +476,8 @@ impl App {
         let mut c = Command::new(&self.engine_path);
         if how.is_empty() { let (from, people) = if self.fitting.is_some() { (0.0, 1) } else { (o.project.heard, o.project.people) }; c.arg(&o.recording).args(["--from", &from.to_string(), "--speakers", &people.to_string()]);
         self.voices = Voices::load(&self.data);
-        if self.fitting.is_none() && !self.voices.is_empty() { c.arg("--know"); } } else { c.arg(how); }
+        if self.fitting.is_none() && !self.voices.is_empty() { c.arg("--know"); }
+        if from > 0.0 { c.args(["--so-far", &o.project.doc.so_far()]); } } else { c.arg(how); }
         c.arg("--models").arg(&self.models).args(["--languages", &o.project.languages.join(",")]);
         quiet(&mut c);
         match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -493,7 +501,8 @@ impl App {
         match e {
             Event::Opened { duration } => { if let Some(o) = &mut self.open { o.project.duration = duration } self.note = t("Listening for who is speaking…") }
             Event::Waves { .. } => {}
-            Event::Voices { done } => self.progress = Some(done * 0.15),
+            // Later parts of a long recording: how far it is written says more.
+            Event::Voices { done } => if self.open.as_ref().is_some_and(|o| o.project.heard == 0.0) { self.progress = Some(done * 0.15) },
             Event::Like { voices } => if let Some(o) = &mut self.open {
                 let names = o.project.doc.known(self.voices.whose(&voices));
                 if !names.is_empty() { out.insert("toast".into(), json!(fill("Known by voice: {names}", &[("names", &names.join(", "))]))); }
@@ -637,7 +646,22 @@ impl App {
             Msg::Waves(run, e) if run == self.reading => self.heard_waves(e),
             Msg::Learned(name, e) => vec![self.learned(name, e)],
             Msg::Saved(done) => self.saved(done),
-            Msg::Tick => { self.save(); Vec::new() }
+            Msg::Tick => {
+                self.save();
+                self.ticks += 1;
+                if let Some(o) = self.open.as_ref().filter(|_| self.ticks % 5 == 0) {
+                    let (path, tx) = (o.recording.clone(), self.tx.clone());
+                    thread::spawn(move || { let _ = tx.send(Msg::There(path.is_file())); });
+                }
+                Vec::new()
+            }
+            Msg::There(there) if there != self.there && self.open.is_some() => {
+                self.there = there;
+                let mut out = Out::new();
+                out.insert("event".into(), json!("engine"));
+                self.show(&mut out);
+                vec![Value::Object(out)]
+            }
             _ => Vec::new(),
         }
     }
@@ -676,12 +700,17 @@ fn main() {
         let _ = lines.send(Msg::Eof);
     });
     thread::spawn(move || while tx.send(Msg::Tick).is_ok() { thread::sleep(Duration::from_secs(1)) });
-    for m in rx {
+    let rest = rx;
+    while let Ok(m) = rest.recv() {
         // The app is gone, perhaps it crashed: what was typed is saved all the same.
         if matches!(m, Msg::Eof) {
             app.stop();
             app.stop_waves();
-            for _ in 0..2 { if let Some(o) = &mut app.open { if let Some(job) = o.saver.begin(&o.project) { o.saver.end(job.run()); } } }
+            // The save under way first: there may be more than it holds.
+            while app.open.as_ref().is_some_and(|o| o.saver.under_way()) {
+                match rest.recv() { Ok(Msg::Saved(done)) => { if let Some(o) = &mut app.open { o.saver.end(done); } } Ok(_) => {} Err(_) => break }
+            }
+            if let Some(o) = &mut app.open { if let Some(job) = o.saver.begin(&o.project) { o.saver.end(job.run()); } }
             return;
         }
         for said in app.take(m) {
@@ -864,5 +893,34 @@ mod tests {
         while w.state["progress"] != Value::Null { let m = w.rx.recv_timeout(Duration::from_secs(5)).unwrap(); for v in w.app.take(m) { w.see(&v) } }
         w.right();
         assert_eq!((String::from_utf16(&w.text).unwrap().as_str(), &w.rows[0]["start"], &w.state["banner"]), ("Hei, du!", &json!(0.5), &Value::Null));
+    }
+
+    #[test]
+    fn two_windows_with_one_new_recording_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sound = dir.path().join("b.mp3"); std::fs::write(&sound, "x").unwrap();
+        let (mut one, mut two) = (Window::new(dir.path()), Window::new(dir.path()));
+        assert!(one.ask(json!({"cmd":"open","path":sound}))["ask"].is_object());
+        assert!(two.ask(json!({"cmd":"open","path":sound}))["ask"].is_object());
+        one.ask(json!({"cmd":"begin","path":sound,"languages":["en"],"people":0}));
+        one.ask(json!({"cmd":"edit","at":0,"removed":0,"text":"An hour of corrections"}));
+        assert_eq!(one.ask(json!({"cmd":"close"}))["ok"], json!(true));
+        two.ask(json!({"cmd":"begin","path":sound,"languages":["en"],"people":0}));
+        assert_eq!(two.ask(json!({"cmd":"close"}))["ok"], json!(true));
+        assert_eq!(Project::load(&dir.path().join("b.ravn")).unwrap().doc.text(), "An hour of corrections");
+    }
+    #[test]
+    fn a_window_nobody_typed_in_leaves_no_old_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({"cmd":"open","path":some(dir.path())}));
+        w.ask(json!({"cmd":"close"}));
+        let f = dir.path().join("a.ravn");
+        let (mut one, mut two) = (Window::new(dir.path()), Window::new(dir.path()));
+        one.ask(json!({"cmd":"open","path":f})); two.ask(json!({"cmd":"open","path":f}));
+        one.ask(json!({"cmd":"edit","at":0,"removed":0,"text":"CORRECTED "}));
+        one.ask(json!({"cmd":"close"}));
+        two.ask(json!({"cmd":"close"}));
+        assert!(!dir.path().join("a (2).ravn").exists());
     }
 }

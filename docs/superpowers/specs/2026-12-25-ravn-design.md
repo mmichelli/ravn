@@ -119,8 +119,11 @@ Speakers are told apart over the whole recording, not live as in Elg.
   is somebody new. When the user has said how many people there are, there are never more.
 - Going on after a stop, the engine is told which stretches belong to which voice so far (`--so-far`), as the user has put them right,
   and makes the signatures again from the sound. They are not kept in between.
-- What must hold for ten hours: under 2.5 GB of memory; a letter on the screen within 50 ms, with the find bar open too; opened in a
-  second; saving never waited for.
+- The window works the same way: only what is in sight is laid out, marked and drawn, whatever the length.
+
+**An ordinary machine is an old one**: four slow cores and 8 GB, with a browser open. Everything is measured held to two cores. What must
+hold there for ten hours: the engine under 1.5 GB if the models allow it, and the rest of the computer usable while it works; the window
+under 500 MB; a letter on the screen within 50 ms, with the find bar open too; opened in two seconds; saving never waited for.
 
 **Voices and people are two things.** The engine numbers the voices it hears; the user names, adds and
 merges people. A voice belongs to a person from the first time it is heard, and when the user says that two

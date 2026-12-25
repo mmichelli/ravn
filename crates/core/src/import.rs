@@ -59,7 +59,7 @@ pub fn beside(path: &Path) -> Option<(Project, Saver)> {
     let mut project = Project::new(&recording.unwrap_or_default(), end);
     (project.heard, project.finished, project.untimed, project.doc) = (end, true, !timed, doc);
     let plain = path.with_extension("ravn");
-    let mut saver = Saver::new(if plain.exists() { free(&plain) } else { plain });
+    let mut saver = Saver::first(if plain.exists() { free(&plain) } else { plain });
     saver.changed();
     Some((project, saver))
 }
@@ -102,7 +102,7 @@ fn voice(said: &str) -> (Option<String>, String) {
         let Some(end) = rest[at..].find('>') else { break };
         let tag = &rest[at + 1..at + end];
         // "3 < 5" is no tag.
-        if !tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c.is_ascii_digit()) { plain.push_str(&rest[..=at]); rest = &rest[at + 1..]; continue }
+        if !tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') && time(tag).is_none() { plain.push_str(&rest[..=at]); rest = &rest[at + 1..]; continue }
         plain.push_str(&rest[..at]);
         if let Some((kind, name)) = tag.split_once(' ') { if kind == "v" || kind.starts_with("v.") { who = who.or(Some(unescape(name.trim()))) } }
         rest = &rest[at + end + 1..];
@@ -160,5 +160,11 @@ mod tests {
         let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("00:01.0 --> 00:02.0\nÅ".encode_utf16().flat_map(u16::to_le_bytes)).collect();
         assert_eq!(subtitles(&wide).unwrap().text(), "Å");
         for other in [&b""[..], b"hei", b"a --> b\nx", &[0xFF, 0xFE], &[0xFF, 0xFE, 0x41]] { assert!(subtitles(other).is_none()) }
+    }
+
+    #[test]
+    fn less_than_and_more_than_are_not_tags() {
+        let d = subtitles("1\n00:00:01,000 --> 00:00:03,000\nvi er <3 av dem og 5 er > enn 4 <00:00:02.000><i>ja</i>\n".as_bytes()).unwrap();
+        assert_eq!(d.text(), "vi er <3 av dem og 5 er > enn 4 ja");
     }
 }

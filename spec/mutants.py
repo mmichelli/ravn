@@ -21,6 +21,7 @@ MUTANTS = [
  ("a failed save empties the file", "/\\ saving' = None /\\ told' = TRUE\n    /\\ UNCHANGED <<up, doc, engine, pos, closing, file, theirs,",
   "/\\ saving' = None /\\ told' = TRUE /\\ file' = Empty\n    /\\ UNCHANGED <<up, doc, engine, pos, closing, theirs,", {"FailedSaveLosesNothing", "NeverBackwards"}),
  ("another program's change is written over", "/\\ beside' = (beside \\/ theirs) /\\ theirs' = FALSE", "/\\ beside' = beside /\\ theirs' = FALSE", {"TheirsStaysTheirs"}),
+ ("a new recording takes the place of a transcript there is", "/\\ beside' = (beside \\/ theirs)", "/\\ beside' = (beside \\/ (theirs /\\ file # Empty))", {"TheirsStaysTheirs"}),
  ("the window closes before the text is saved", "Closed == /\\ up /\\ closing /\\ ~Unsaved /\\ saving = None", "Closed == /\\ up /\\ closing /\\ saving = None", {"ClosedHoldsEverything"}),
  ("a failed save is not tried again", "/\\ up /\\ saving = None /\\ Unsaved\n", "/\\ up /\\ saving = None /\\ Unsaved /\\ ~told\n", {"SavedInTheEnd"}),
  ("a crash leaves half a file", "THEN {file, saving} ELSE {file}", "THEN {file, saving, Empty} ELSE {file}", {"NeverBackwards"}),

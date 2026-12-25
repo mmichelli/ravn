@@ -13,6 +13,7 @@ pub struct Settings {
     pub languages: Vec<String>,
     pub speed: f64,
     /// Transcripts, the latest first.
+    #[serde(with = "crate::path_text::all")]
     pub recent: Vec<PathBuf>,
 }
 impl Default for Settings {

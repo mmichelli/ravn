@@ -36,7 +36,11 @@ pub struct Win {
     /// Set while the screen is being changed to what the document says.
     applying: Cell<bool>, moving: Cell<bool>, following: Cell<bool>, said: Cell<Option<(usize, usize)>>, closing: Cell<bool>,
     /// The sound as waves, the strip they are drawn on, and who reads the outline.
-    sound: Rc<Sound>, strip: std::cell::OnceCell<Strip>, outline: RefCell<Option<Child>>, reading: Cell<u32>,
+    sound: Rc<Sound>, strip: std::cell::OnceCell<Strip>,
+    /// All that is found, and a count of the changes made while it is shown.
+    found: RefCell<Vec<(usize, usize)>>, typed: Cell<u32>,
+    /// Where in the text they are marked: around what is in sight.
+    marked: Cell<(usize, usize)>, outline: RefCell<Option<Child>>, reading: Cell<u32>,
     /// The models Elg has have been looked at.
     taken: Cell<bool>,
     /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
@@ -86,7 +90,7 @@ impl Win {
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
-                sound: Rc::default(), strip: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
+                sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None) };
             w.build();
             w
         }).started()
@@ -297,6 +301,13 @@ impl Win {
 
         let f = self.with(|w, to: f64| if !w.moving.get() { w.go(to) });
         self.place.connect_value_changed(move |s| f(s.value()));
+        let f = self.with(|w, ()| {
+            if w.found.borrow().is_empty() { return }
+            let (seen, (from, to)) = (w.view.visible_rect(), w.marked.get());
+            let at = |y: i32| w.view.line_at_y(y).0.offset() as usize;
+            if at(seen.y()) < from || at(seen.y() + seen.height()) > to { w.mark_matches() }
+        });
+        self.scroll.vadjustment().connect_value_changed(move |_| f(()));
         let f = self.with(|w, ()| w.sought());
         self.find_text.connect_search_changed(move |_| f(()));
         let f = self.with(|w, ()| w.go_match(true));
@@ -391,10 +402,12 @@ impl Win {
 
     fn typed(&self, at: usize, removed: usize, text: &str) {
         self.measure("typed");
+        let began = std::time::Instant::now();
         let c = self.doc(|p| p.doc.edit(at, removed, text));
         self.following.set(false);
         self.changed(c);
         self.show_follow();
+        if std::env::var_os("RAVN_MEASURE").is_some() { eprintln!("worked {:.1} ms", began.elapsed().as_secs_f64() * 1e3) }
     }
 
     /// The document has changed: show it, and see that it is saved.
@@ -406,7 +419,13 @@ impl Win {
         self.view.scroll_mark_onscreen(&b.get_insert());
         self.said.set(None);
         self.touched();
-        if self.find_bar.is_search_mode() { self.show_matches(false) }
+        // What is marked moves with the text; what is new is looked for when the typing pauses.
+        if self.find_bar.is_search_mode() {
+            let nth = self.typed.get() + 1;
+            self.typed.set(nth);
+            let f = self.with(move |w, ()| if w.typed.get() == nth { w.show_matches(false) });
+            glib::timeout_add_local_once(Duration::from_millis(200), move || f(()));
+        }
     }
 
     fn put(&self, c: &Change) {
@@ -621,12 +640,29 @@ impl Win {
         }
         self.show_matches(true);
     }
-    fn show_matches(&self, go: bool) {
+    /// Only those in sight are marked: there may be ten thousand.
+    fn mark_matches(&self) {
         let b = self.view.buffer();
         b.remove_tag_by_name("match", &b.start_iter(), &b.end_iter());
+        let all = self.found.borrow();
+        if all.is_empty() { return }
+        let seen = self.view.visible_rect();
+        let at = |y: i32| self.view.line_at_y(y).0;
+        let (from, mut to) = (at(seen.y() - seen.height()).offset() as usize, at(seen.y() + 2 * seen.height()));
+        to.forward_to_line_end();
+        let to = to.offset() as usize;
+        self.marked.set((from, to));
+        for &(a, n) in &all[all.partition_point(|m| m.0 < from)..] {
+            if a > to { break }
+            b.apply_tag_by_name("match", &b.iter_at_offset(a as i32), &b.iter_at_offset((a + n) as i32));
+        }
+    }
+    fn show_matches(&self, go: bool) {
+        let b = self.view.buffer();
+        let all = if self.find_bar.is_search_mode() { self.matches() } else { Vec::new() };
+        *self.found.borrow_mut() = all.clone();
+        self.mark_matches();
         if !self.find_bar.is_search_mode() { return }
-        let all = self.matches();
-        for &(a, n) in &all { b.apply_tag_by_name("match", &b.iter_at_offset(a as i32), &b.iter_at_offset((a + n) as i32)) }
         let at = b.selection_bounds().map_or(self.cursor(), |s| s.0.offset() as usize);
         if go { if let Some(&(a, n)) = all.iter().find(|m| m.0 >= at).or(all.first()) { self.stop_following(); self.select(a, n) } }
         self.count_matches(&all);
@@ -860,8 +896,13 @@ impl Win {
         self.ask(&media, "Write it down", true, self.with(move |w, (languages, people)| {
             let mut project = Project::new(&recording, 0.0);
             (project.languages, project.people) = (languages, people);
-            w.show(Open { project, saver: Saver::new(file.clone()), recording: recording.clone() });
+            // Another window may have written it down while this one asked.
+            if file.exists() { return w.open(&recording) }
+            w.show(Open { project, saver: Saver::first(file.clone()), recording: recording.clone() });
             w.listen();
+            // The dialog gives the keyboard back to what had it: the start page, which is gone.
+            let f = w.with(|w, ()| { w.view.grab_focus(); });
+            glib::timeout_add_local_once(Duration::from_millis(300), move || f(()));
         }));
     }
     /// What must be known before Ravn listens: the language, and for a new recording how many people there are.
@@ -1003,7 +1044,10 @@ impl Win {
             let mut open = self.open.borrow_mut();
             let Some(o) = open.as_mut() else { return };
             (o.project.cursor, o.project.time) = (at, time);
-            o.saver.begin(&o.project)
+            let began = std::time::Instant::now();
+            let job = o.saver.begin(&o.project);
+            if job.is_some() && std::env::var_os("RAVN_MEASURE").is_some() { eprintln!("copied {:.1} ms", began.elapsed().as_secs_f64() * 1e3) }
+            job
         };
         let Some(job) = job else { return };
         let (tell, told) = async_channel::bounded(1);
@@ -1023,7 +1067,7 @@ impl Win {
         self.stop_engine();
         self.stop_waves();
         // Where the user was is worth keeping, even when nothing was typed.
-        if !self.closing.replace(true) { if let Some(o) = self.open.borrow_mut().as_mut().filter(|o| o.saver.path.exists()) { o.saver.changed() } }
+        if !self.closing.replace(true) { if let Some(o) = self.open.borrow_mut().as_mut().filter(|o| o.saver.path.exists()) { o.saver.moved() } }
         let (unsaved, failed) = self.open.borrow().as_ref().map_or((false, None), |o| (o.saver.unsaved(), o.saver.failed.clone()));
         if !unsaved { return glib::Propagation::Proceed }
         if let Some(why) = failed {
@@ -1109,6 +1153,7 @@ impl Win {
             let mut c = engine();
             c.arg(&recording).arg("--models").arg(models).args(["--languages", &languages, "--from", &from.to_string(), "--speakers", &people.to_string()]);
             if self.fitting.borrow().is_none() && !Voices::load(&data()).is_empty() { c.arg("--know"); }
+            if from > 0.0 { if let Some(s) = self.doc(|p| p.doc.so_far()) { c.args(["--so-far", &s]); } }
             return self.start(c, false);
         }
         let fetch = |how: &str| { let mut c = engine(); c.arg(how).arg("--models").arg(&models).args(["--languages", &languages]); c };
@@ -1169,17 +1214,19 @@ impl Win {
                 self.note.set_label(&fill("Downloading speech models: {done} of {all}", &[("done", &said(done)), ("all", &said(all))]));
             }
             Event::Waves { .. } => {}
-            Event::Voices { done } => self.progress.set_fraction(done * 0.15),
+            // Later parts of a long recording: how far it is written says more.
+            Event::Voices { done } => if self.doc(|p| p.heard) == Some(0.0) { self.progress.set_fraction(done * 0.15) },
             Event::Like { voices } => {
                 let names = self.doc(|p| p.doc.known(Voices::load(&data()).whose(&voices))).unwrap_or_default();
                 if !names.is_empty() { self.toast(&fill("Known by voice: {names}", &[("names", &names.join(", "))])) }
             }
             Event::Turn { turn, heard } => {
-                let at = self.cursor();
+                let b = self.view.buffer();
+                // The insertion point and the other end of what is selected: neither may move with what is put after them.
+                let ends = [b.get_insert(), b.selection_bound()].map(|m| b.iter_at_mark(&m).offset());
                 let Some((c, duration)) = self.doc(|p| { p.heard = heard; (p.doc.hear(turn, |n| fill("Speaker {n}", &[("n", &n)])), p.duration) }) else { return };
                 self.put(&c);
-                let b = self.view.buffer();
-                if b.selection_bounds().is_none() { b.place_cursor(&b.iter_at_offset(at as i32)) }
+                b.select_range(&b.iter_at_offset(ends[0]), &b.iter_at_offset(ends[1]));
                 self.progress.set_fraction(0.15 + 0.85 * heard / duration.max(1.0));
                 self.touched();
             }

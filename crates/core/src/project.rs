@@ -19,6 +19,7 @@ pub const MEDIA: &[&str] = &["mp3", "m4a", "mp4", "wav", "flac", "ogg", "oga", "
 pub struct Project {
     ravn: u32,
     /// The recording: from the folder of this file when it is in it, else the whole path.
+    #[serde(with = "crate::path_text")]
     pub media: PathBuf,
     pub duration: f64,
     /// How far the recording is transcribed, in seconds.  Less than `duration` when it was interrupted.
@@ -81,7 +82,8 @@ impl Project {
         #[derive(Deserialize)]
         struct Layout { ravn: u32 }
         if serde_json::from_slice::<Layout>(&bytes).map_err(|_| Error::NotOurs)?.ravn > LAYOUT { return Err(Error::Newer) }
-        serde_json::from_slice(&bytes).map_err(|_| Error::NotOurs)
+        let mut p: Project = serde_json::from_slice(&bytes).map_err(|_| Error::NotOurs)?;
+        if p.doc.mend(p.finished) { Ok(p) } else { Err(Error::NotOurs) }
     }
 
     /// The file's bytes.  Apart from writing them, so that the disk is waited for off the window's thread.
@@ -90,12 +92,13 @@ impl Project {
             (Some(a), Some(b)) if a == b => self.media.file_name().map(PathBuf::from).unwrap_or_default(),
             _ => self.media.clone(),
         };
-        #[derive(Serialize)]
-        struct Out<'a> { #[serde(flatten)] p: &'a Project, }
-        let mut value = serde_json::to_value(Out { p: self }).expect("a transcript can be written");
-        value["media"] = media.to_string_lossy().into();
-        value["ravn"] = LAYOUT.into();
-        serde_json::to_vec(&value).expect("a transcript can be written")
+        serde_json::to_vec(&Project { media, ravn: LAYOUT, ..self.copy() }).expect("a transcript can be written")
+    }
+
+    /// All of it that is kept, without what can be undone: that may be many times as much.
+    pub(crate) fn copy(&self) -> Project {
+        let Project { ravn, media, duration, heard, finished, untimed, languages, people, cursor, time, checked, doc } = self;
+        Project { ravn: *ravn, media: media.clone(), duration: *duration, heard: *heard, finished: *finished, untimed: *untimed, languages: languages.clone(), people: *people, cursor: *cursor, time: *time, checked: *checked, doc: doc.plain() }
     }
 
     /// Give the words the times they were heard at.  False when it is another recording, and then nothing is changed.
@@ -115,6 +118,8 @@ impl Project {
         if self.media.is_absolute() {
             // The folder was moved with both in it.
             let near = path.with_file_name(self.media.file_name().unwrap_or_default());
+            // Only to look for a file on another computer is to tell that computer: a transcript from somebody else must not make us.
+            if far(&self.media).is_some_and(|there| far(path) != Some(there)) { return near }
             if !self.media.exists() && near.exists() { return near }
             return self.media.clone();
         }
@@ -122,9 +127,50 @@ impl Project {
     }
 }
 
+/// The computer a path of Windows' kind leads to, when it is another one: `\\\\server\\share`.
+fn far(path: &Path) -> Option<String> {
+    let p = path.to_string_lossy().replace('\\', "/");
+    let p = p.strip_prefix("//")?;
+    let p = p.strip_prefix("?/UNC/").unwrap_or(p);
+    if p.starts_with("?/") || p.starts_with("./") { return None }
+    p.split('/').next().map(str::to_lowercase)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_unicode_is_saved_and_found_again() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join(std::ffi::OsString::from_vec(b"m\xF8te.wav".to_vec()));
+        fs::write(&media, "x").unwrap();
+        let file = Project::beside(&media);
+        Project::new(&media, 1.0).save(&file).unwrap();
+        assert_eq!(Project::load(&file).unwrap().recording(&file), media);
+        crate::settings::Settings::opened(dir.path(), &file);
+        assert_eq!(crate::settings::Settings::load(dir.path()).recent, [file]);
+    }
+
+    #[test]
+    fn a_transcript_does_not_make_us_look_on_another_computer() {
+        assert_eq!(far(Path::new(r"\\server\share\a.mp3")).as_deref(), Some("server"));
+        assert_eq!(far(Path::new(r"\\?\UNC\Server\share\a.mp3")).as_deref(), Some("server"));
+        assert_eq!((far(Path::new(r"\\?\C:\a.mp3")), far(Path::new("/home/a.mp3")), far(Path::new("C:/a.mp3"))), (None, None, None));
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_opened_and_one_from_before_voices_keeps_its_people() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.ravn");
+        let load = |more: &str| { fs::write(&file, format!(r#"{{"ravn":1,"media":"a.mp3","duration":9,"speakers":[{{"name":"Kari"}},{{"name":"Ola"}}],"turns":[{{"speaker":0,"text":"hei","start":0,"end":1}}]{more}}}"#)).unwrap(); Project::load(&file) };
+        let mut p = load("").unwrap();
+        p.doc.hear(Turn::heard(Some(1), "", &[("ja".into(), 1.0, 2.0, 1.0)]), |n| format!("Speaker {n}"));
+        assert_eq!((p.doc.turns[1].speaker, p.doc.speakers.len()), (Some(1), 2));
+        assert_eq!(load(r#","voices":[0,7]"#).unwrap_err(), Error::NotOurs);
+    }
     use crate::{Speaker, Turn};
 
     fn some() -> Project {

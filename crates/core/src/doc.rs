@@ -47,6 +47,9 @@ pub struct Turn {
     pub end: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    /// The engine's voice it was heard in, until the user says who it is.
+    #[serde(skip)]
+    pub(crate) voice: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -156,12 +159,13 @@ impl Turn {
         let text = format!("{}{}{}", cut(&self.text, 0, from), new, cut(&self.text, to, self.len()));
         // In the new text, what is untouched ends at `from` and starts again at `from + added`.
         let found = split(&text);
+        let word_at = |at: usize| self.words.binary_search_by_key(&at, |w| w.at).ok().map(|i| &self.words[i]);
         let kept = |&(at, len): &(usize, usize)| -> Option<&Word> {
             if at + len <= from {
-                self.words.iter().find(|w| w.at == at && w.len == len)
+                word_at(at).filter(|w| w.len == len)
             } else if at >= from + added {
                 let was = at - added - from + to;
-                self.words.iter().find(|w| w.at == was && w.len == len)
+                word_at(was).filter(|w| w.len == len)
             } else { None }
         };
         let mut words: Vec<Option<Word>> = found.iter().map(|f| kept(f).map(|w| Word { at: f.0, ..w.clone() })).collect();
@@ -212,7 +216,7 @@ impl Turn {
         let words: Vec<Word> = self.words.split_off(n).into_iter().map(|w| Word { at: w.at - at - gap, ..w }).collect();
         self.text = cut(&self.text, 0, at).trim_end().to_string();
         let mid = words.first().map(|w| w.start).or(self.words.last().map(|w| w.end)).unwrap_or(ends);
-        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone() };
+        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone(), voice: self.voice };
         (self.start, self.end) = (starts, mid);
         new
     }
@@ -225,7 +229,7 @@ impl Turn {
         if gap == 1 { self.text.push(' ') }
         self.text.push_str(&next.text);
         self.words.extend(next.words.into_iter().map(|w| Word { at: w.at + join + gap, ..w }));
-        if self.speaker.is_none() { self.speaker = next.speaker }
+        if self.speaker.is_none() { (self.speaker, self.voice) = (next.speaker, next.voice) }
         (self.start, self.end) = (starts, ends);
         join
     }
@@ -377,7 +381,7 @@ impl Doc {
     pub fn set_speaker(&mut self, turns: std::ops::RangeInclusive<usize>, speaker: Option<usize>, cursor: usize) -> Change {
         let (first, last) = (*turns.start(), (*turns.end()).min(self.turns.len().saturating_sub(1)));
         if first > last || self.turns.is_empty() { return Change::default() }
-        self.step(first, last - first + 1, cursor, |_, all| for t in all { t.speaker = speaker })
+        self.step(first, last - first + 1, cursor, |_, all| for t in all { if t.speaker != speaker { (t.speaker, t.voice) = (speaker, None) } })
     }
 
     /// The people there are to choose from, by their numbers: not those who turned out to be somebody else.
@@ -396,9 +400,29 @@ impl Doc {
         self.speakers[who].same_as.unwrap_or(who)
     }
 
+    /// What is kept in the file, without what can be undone.
+    pub(crate) fn plain(&self) -> Doc { Doc { speakers: self.speakers.clone(), voices: self.voices.clone(), turns: self.turns.clone(), ..Doc::default() } }
+
+    /// Just read from a file: false when it speaks of people who are not in it.
+    pub(crate) fn mend(&mut self, finished: bool) -> bool {
+        // From before voices were kept: they were numbered as the people were.
+        if self.voices.is_empty() && !self.turns.is_empty() && !finished { self.voices = (0..self.speakers.len()).collect() }
+        let n = self.speakers.len();
+        self.voices.iter().all(|&v| v < n) && self.turns.iter().all(|t| t.speaker.is_none_or(|s| s < n)) && self.speakers.iter().all(|s| s.same_as.is_none_or(|i| i < n))
+    }
+
+    /// When each voice has been heard so far, as the user has put it right: what the engine needs to know them again
+    /// when it goes on.  "0:12.000-15.500,20.100-24.000;1:…"
+    pub fn so_far(&self) -> String {
+        self.voices.iter().enumerate().filter_map(|(v, &who)| {
+            let places = crate::voices::places(&self.said_by(self.speakers[who].same_as.unwrap_or(who)));
+            (!places.is_empty()).then(|| format!("{v}:{places}"))
+        }).collect::<Vec<_>>().join(";")
+    }
+
     /// Whose these voices are, before anything they say is heard.  Those heard already keep the names they have.
     pub fn known(&mut self, names: std::collections::BTreeMap<usize, String>) -> Vec<String> {
-        self.known = names;
+        self.known.extend(names);
         self.known.range(self.voices.len()..).map(|(_, n)| n.clone()).collect()
     }
 
@@ -421,7 +445,8 @@ impl Doc {
         let name = name.trim().to_string();
         if name.is_empty() || speaker >= self.speakers.len() { return Change { at: cursor, cursor, ..Change::default() } }
         let same = self.speakers.iter().position(|s| s.same_as.is_none() && s.name.to_lowercase() == name.to_lowercase()).filter(|&i| i != speaker);
-        let n = self.turns.len();
+        // Another name changes no turn.
+        let n = if same.is_some() { self.turns.len() } else { 0 };
         self.step(0, n, cursor, |speakers, turns| match same {
             Some(other) => {
                 for t in turns { if t.speaker == Some(speaker) { t.speaker = Some(other) } }
@@ -473,6 +498,13 @@ impl Doc {
     fn swap(&mut self, first: usize, n: usize, with: &[Turn], cursor: usize) -> Change {
         let old = joined(&self.turns[first..first + n]);
         self.turns.splice(first..first + n, with.iter().cloned());
+        // Turns heard since belong to whoever their voice is now that two people are one, or two again.
+        let (speakers, voices) = (&self.speakers, &self.voices);
+        let since = first + with.len();
+        for (i, t) in self.turns.iter_mut().enumerate() {
+            if (first..since).contains(&i) { continue }
+            if let Some(&who) = t.voice.and_then(|v| voices.get(v)) { t.speaker = Some(speakers[who].same_as.unwrap_or(who)) }
+        }
         Change { cursor, ..difference(self.offset(first), &old, &joined(with)) }
     }
 }
@@ -490,6 +522,28 @@ fn difference(start: usize, old: &str, new: &str) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_heard_after_a_merge_follow_their_voice_when_it_is_undone() {
+        let mut d = Doc::default();
+        let hear = |d: &mut Doc, v: usize| { d.hear(Turn::heard(Some(v), "", &[("ja".into(), 0.0, 9.0, 1.0)]), |n| format!("Speaker {n}")); };
+        hear(&mut d, 0);
+        hear(&mut d, 1);
+        d.rename_speaker(1, "Speaker 1", 0);
+        hear(&mut d, 1);
+        hear(&mut d, 1);
+        d.set_speaker(3..=3, Some(0), 0);
+        let who = |d: &Doc| d.turns.iter().map(|t| t.speaker.unwrap()).collect::<Vec<_>>();
+        assert_eq!(who(&d), [0, 0, 0, 0]);
+        d.undo();
+        assert_eq!(who(&d), [0, 1, 1, 1]);
+        d.redo();
+        assert_eq!(who(&d), [0, 0, 0, 0]);
+        d.undo();
+        d.set_speaker(3..=3, Some(0), 0);
+        assert_eq!(who(&d), [0, 1, 1, 0], "what the user said stays");
+        assert_eq!(d.so_far(), "0:0.000-9.000,0.000-9.000;1:0.000-9.000,0.000-9.000");
+    }
 
     #[test]
     fn a_known_voice_gets_its_name_and_one_heard_before_keeps_what_it_has() {
@@ -669,5 +723,37 @@ mod tests {
         let d = Doc::new(vec![], vec![Turn::heard(None, "", &words[..1]), Turn::heard(None, "", &words[1..])]);
         assert_eq!((d.word_from(69.0), d.word_from(68.0), d.word_from(70.0)), (Some((1, 0)), Some((0, 0)), Some((1, 1))));
         assert_eq!(d.word_from(500.0), d.word_at_time(500.0));
+    }
+
+    #[test]
+        fn whatever_is_done_while_it_listens_the_text_and_the_changes_agree() {
+            use crate::find;
+            let name = |n: usize| format!("Speaker {n}");
+            let turn = |speaker: usize, text: &str, at: f64| Turn::heard(Some(speaker), "", &text.split(' ').enumerate().map(|(i, w)| (w.to_string(), at + i as f64 * 0.5, at + i as f64 * 0.5 + 0.4, 0.9)).collect::<Vec<_>>());
+        let mut seed = 99u64;
+        let mut next = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n.max(1) as u64) as usize };
+        let pieces = ["a", "å", " ", "\n", "Bodø ", "x\ny z", "", "  ", "🙂", "\n\n", "\r\n", "\u{a0}", "\u{2029}"];
+        for _ in 0..600 {
+            let mut d = Doc::default(); let mut text = String::new(); let mut heard: Vec<String> = vec![]; let mut edited_empty = false;
+            for k in 0..60 {
+                let n = text.chars().count();
+                let c = match next(14) {
+                    0|1 => d.undo(), 2 => d.redo(),
+                    3|4 => { let t = turn(next(4), "hei der du", k as f64*10.0); heard.push(t.text.clone()); Some(d.hear(t, name)) }
+                    5 => { let s = d.speakers.len(); Some(d.rename_speaker(next(s+1), ["Kari","Speaker 1","Ola"][next(3)], 0)) }
+                    6 => { let s = d.speaker_named(["Per","kari"][next(2)]); let a = next(d.turns.len()+1); let b = a + next(3); Some(d.set_speaker(a..=b, Some(s), 0)) }
+                    7 => { let m = find::find(&d, ["e","hei","a"][next(3)], false, false); Some(d.replace_all(&m, ["", "XX", "to ord"][next(3)], 0)) }
+                    _ => { if d.turns.is_empty() { edited_empty = true } let at = next(n+1); let gone = if next(2)==0 {0} else {next((n-at).min(12)+1)}; Some(d.edit(at, gone, pieces[next(pieces.len())])) }
+                };
+                if let Some(c) = c { let v: Vec<char> = text.chars().collect(); assert!(c.at + c.removed <= v.len(), "{c:?}");
+                    text = v[..c.at].iter().collect::<String>() + &c.inserted + &v[c.at+c.removed..].iter().collect::<String>(); }
+                assert_eq!(text, d.text());
+                for t in &d.turns { for w in &t.words { assert!(w.at + w.len <= t.len()); assert!(w.start <= w.end) } for p in t.words.windows(2) { assert!(p[0].at+p[0].len < p[1].at && p[0].end <= p[1].start + 1e-9) } if let Some(s) = t.speaker { assert!(s < d.speakers.len()) } }
+            }
+            while d.undo().is_some() {}
+            let want = heard.join("\n");
+            let got = d.text(); let got = if edited_empty { got.trim_start_matches('\n').to_string() } else { got };
+            assert_eq!(got, want);
+        }
     }
 }
