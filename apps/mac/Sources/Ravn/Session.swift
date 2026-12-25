@@ -10,15 +10,19 @@ func types(_ ends: [String]) -> [UTType] { ends.compactMap { UTType(filenameExte
 /// What opens over the window.
 enum Sheet: Identifiable {
     /// What a recording needs to be asked about.  Without a path it is the one that is open, to find the times in.
-    case ask(path: String?, Ask), export, versions([Version])
+    case ask(path: String?, Ask), export, versions([Version]), palette
     var id: String {
         switch self {
         case .ask: return "ask"
         case .export: return "export"
         case .versions: return "versions"
+        case .palette: return "palette"
         }
     }
 }
+
+/// What can stand on the bar, one at a time: the times, how the whole text is set, and what is selected.
+enum Card { case timing, dress, picked }
 
 @MainActor final class Session: NSObject, ObservableObject {
     @Published private(set) var state: Shown?
@@ -47,7 +51,16 @@ enum Sheet: Identifiable {
     /// What was typed is a time in the recording.
     private var moment: Double?
 
-    let service = Service(), player = Player(), paper = Paper()
+    @Published private(set) var card: Card?
+    /// There is a picture, and it can be shown.
+    @Published private(set) var hasPicture = false
+    private var showsVideo = true, showsSubtitles = true
+
+    let service = Service(), player = Player(), paper = Paper(), film = Film()
+    private(set) lazy var beside = Beside(text: paper.scroll, film: film)
+    /// While the same subtitle, or none, is on the picture.
+    private var caption: (from: Double, to: Double)?
+    private var asksCaption = false, captionOld = false
     /// A file is being opened here, or asked about.
     var taken: Bool { get { opening || sheet != nil } set { opening = newValue } }
     private var opening = false
@@ -69,7 +82,7 @@ enum Sheet: Identifiable {
     var afterSheet: () -> Void = {}
     private var startAt = 0.0
     private var asksSaid = false
-    private var toastTurn = 0, lookTurn = 0, pauseTurn = 0
+    private var toastTurn = 0, lookTurn = 0, pauseTurn = 0, pickTurn = 0
     /// Another word is looked for, and has not been asked about yet.
     private var unsought = false
     private var beat: Timer?, slow: Timer?
@@ -81,6 +94,8 @@ enum Sheet: Identifiable {
     override init() {
         super.init()
         paper.session = self
+        film.session = self
+        player.pictured = { [weak self] in self?.showFilm() }
         service.heard = { [weak self] r in self?.heard(r) }
         service.died = { [weak self] in self?.died() }
         player.cannot = { [weak self] in
@@ -104,6 +119,7 @@ enum Sheet: Identifiable {
             self.languages = r.languages ?? []
             self.media = r.media ?? []
             self.imports = r.imports ?? []
+            (self.showsVideo, self.showsSubtitles) = (Look.shared.video, Look.shared.subtitles)
             self.paper.page.setAccessibilityLabel(t("Transcript"))
             then()
         }
@@ -138,6 +154,7 @@ enum Sheet: Identifiable {
         if let text = r.toast { say(text) }
         if let d = r.download { askDownload(d.size) }
         if r.change != nil, finding { lookSoon() }
+        if r.change != nil || r.rows != nil { showSubtitle(anew: true) }
     }
 
     private func take(_ s: Shown) {
@@ -148,15 +165,28 @@ enum Sheet: Identifiable {
         window?.title = s.title
         if s.path != was?.path || s.unsaved != was?.unsaved { window?.representedURL = FileManager.default.fileExists(atPath: s.path) ? URL(fileURLWithPath: s.path) : nil }
         window?.isDocumentEdited = s.unsaved
+        window?.subtitle = doing
+        showDoubtful()
         if let path = s.recording, path != was?.recording {
             player.open(path, at: was == nil ? startAt : player.now)
             waves = Waves()
             hasWaves = false
             wordOld = true
             ask("waves", quiet: true)
+            showFilm()
             showSaid()
         }
+        if s.dress != paper.page.dress {
+            paper.set(s.dress)
+            if was != nil { paper.page.reveal(paper.cursor); paper.clearOfBar() }
+        }
         if s.duration != was?.duration { drawWaves() }
+    }
+
+    /// What Ravn is doing, or how far the text is checked.  The doubtful words are counted beside Find.
+    private var doing: String {
+        guard let state else { return "" }
+        return state.note.components(separatedBy: "  ·  ").filter { $0 != fill("{n} doubtful words", ["n": String(state.doubtful)]) }.joined(separator: "  ·  ")
     }
 
     private func died() {
@@ -231,7 +261,6 @@ enum Sheet: Identifiable {
     }
 
     /// Have the core listen for when each word of the text is said.
-    @objc func findTimes(_ sender: Any?) { fit([]) }
     func fit(_ codes: [String]) {
         paper.calm { [weak self] in
             self?.ask("fit", codes.isEmpty ? [:] : ["languages": codes]) { r in
@@ -253,7 +282,13 @@ enum Sheet: Identifiable {
         let panel = NSOpenPanel()
         panel.message = t("Choose recording")
         panel.allowedContentTypes = types(media)
-        if panel.runModal() == .OK, let url = panel.url { ask("recording", ["path": url.path]) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let before = state?.recording
+        ask("recording", ["path": url.path]) { [weak self] r in
+            // Another one of the same rarely begins at the same moment.
+            guard let self, r.ok == true, let before, let state = self.state, state.recording != before, state.not_timed == nil, self.card != .timing else { return }
+            self.toggle(.timing)
+        }
     }
 
     /// Other colours were chosen: the page and all that is around it take them on.
@@ -290,11 +325,12 @@ enum Sheet: Identifiable {
 
     // ---- the sound ----
 
-    @objc func playStop(_ sender: Any?) {
+    func playStop() {
         guard isOpen, state?.recording != nil else { return }
         if player.playing {
             player.pause()
-            let back = Look.shared.stepBack * player.speed
+            // "Sync" has to be now.
+            let back = card == .timing ? 0 : Look.shared.stepBack * player.speed
             if back > 0 { player.seek(player.now - back) }
         } else {
             following = true
@@ -302,7 +338,7 @@ enum Sheet: Identifiable {
         }
         showPlaying()
     }
-    @objc func playHere(_ sender: Any?) {
+    func playHere() {
         paper.calm { [weak self] in
             guard let self, self.state?.recording != nil else { return }
             self.ask("time", ["at": self.paper.cursor.location]) { [weak self] r in
@@ -314,11 +350,22 @@ enum Sheet: Identifiable {
             }
         }
     }
-    @objc func fiveBack(_ sender: Any?) { skip(-5) }
-    @objc func fiveOn(_ sender: Any?) { skip(5) }
+    /// The recording goes to where the sentence at the cursor begins, and plays on if it played.
+    func goSentence() {
+        guard Look.shared.clickGoes, card != .timing, state?.recording != nil else { return }
+        paper.calm { [weak self] in
+            guard let self, self.paper.cursor.length == 0 else { return }
+            self.ask("time", ["at": self.paper.cursor.location, "sentence": true]) { [weak self] r in
+                guard let self, let time = r.time else { return }
+                self.player.seek(time)
+                // The word is marked where it stands: the text must not move under the pointer.
+                self.showSaid(go: true, stay: true)
+                self.drawWaves()
+                self.following = true
+            }
+        }
+    }
     private func skip(_ by: Double) { player.seek(player.now + by); showSaid(); drawWaves() }
-    @objc func slower(_ sender: Any?) { change(speed: -0.1) }
-    @objc func faster(_ sender: Any?) { change(speed: 0.1) }
     private func change(speed by: Double) {
         player.set(speed: ((player.speed + by) * 10).rounded() / 10)
         ask("settings", ["speed": player.speed])
@@ -360,7 +407,8 @@ enum Sheet: Identifiable {
     }
 
     /// Mark the word that is being said, and keep it in sight while the view follows.
-    private func showSaid(go: Bool = false) {
+    private func showSaid(go: Bool = false, stay: Bool = false) {
+        showSubtitle()
         // One question at a time: the next tick asks again.  What the user asked for is always asked.
         guard isOpen, go || !asksSaid else { return }
         // Nor is there anything to ask while the same word is being said.
@@ -377,21 +425,233 @@ enum Sheet: Identifiable {
             if place == self.paper.said && !go { self.showAway(); return }
             self.paper.said = place
             self.showAway()
-            if let place, self.following { self.paper.page.reveal(place, always: go) }
+            if let place, self.following, !stay { self.paper.page.reveal(place, always: go) }
         }
     }
+
+    // ---- the picture ----
+
+    /// Show the picture, or only play the sound of it.
+    private func showFilm() {
+        let size = player.picture, there = size.width > 0 && size.height > 0, on = there && showsVideo
+        if hasPicture != there { hasPicture = there }
+        if on { film.ratio = size.width / size.height }
+        player.show(on: on ? film.picture : nil)
+        beside.show(on)
+        showSubtitle(anew: true)
+    }
+    private func toggleVideo() {
+        showsVideo.toggle()
+        Look.shared.video = showsVideo
+        ask("settings", ["video": showsVideo])
+        showFilm()
+    }
+    private func toggleSubtitles() {
+        showsSubtitles.toggle()
+        Look.shared.subtitles = showsSubtitles
+        ask("settings", ["subtitles": showsSubtitles])
+        showSubtitle(anew: true)
+    }
+    /// What is being said, on the picture.  `anew`: also when it is the same one, for it may have been changed.
+    private func showSubtitle(anew: Bool = false) {
+        guard hasPicture, showsVideo, showsSubtitles, !untimed else { caption = nil; film.show(nil); return }
+        if anew { captionOld = true }
+        let now = player.now
+        if !captionOld, let caption, now >= caption.from, now < caption.to { return }
+        guard !asksCaption, !film.isPulled else { return }
+        asksCaption = true
+        captionOld = false
+        ask("subtitle", ["time": now], quiet: true) { [weak self] r in
+            guard let self else { return }
+            self.asksCaption = false
+            // Where nothing is said it is asked again soon.
+            self.caption = (from: now, to: r.subtitle?.until ?? now + 0.1)
+            if !self.film.isPulled { self.film.show(self.showsVideo && self.showsSubtitles ? r.subtitle : nil) }
+            if self.captionOld { self.showSubtitle() }
+        }
+    }
+    /// The subtitle was dragged: those of this turn stand there, or of all that are selected when it is one of them.
+    func putSubtitle(_ spot: Int) {
+        let now = player.now
+        guard let line = paper.said.map({ paper.lines.line(at: $0.location) }) ?? paper.rows.lastIndex(where: { $0.start <= now }) else { return }
+        put(line, spot)
+    }
+    private func put(_ line: Int, _ spot: Int) {
+        paper.calm { [weak self] in
+            guard let self, self.paper.lines.starts.indices.contains(line) else { return }
+            let chosen = self.paper.cursor, lines = self.paper.lines, start = lines.starts[line]
+            let some = chosen.length > 0 && lines.line(at: chosen.location) <= line && line <= lines.line(at: NSMaxRange(chosen))
+            var turns: [String: Any] = some ? self.paper.span : ["from": start, "to": start]
+            turns["spot"] = spot
+            self.ask("put", turns)
+        }
+    }
+    /// One step across or up, for the turn the cursor is in or those that are selected.
+    private func moveSubtitle(_ across: Int, _ up: Int) {
+        let line = paper.lines.line(at: paper.cursor.location)
+        guard paper.rows.indices.contains(line) else { return }
+        let spot = paper.rows[line].spot, n = spot == 0 ? 1 : spot - 1
+        put(line, min(max(n / 3 + up, 0), 2) * 3 + min(max(n % 3 + across, 0), 2) + 1)
+    }
+
+    // ---- the cards ----
+
+    private func show(_ new: Card?) { if card != new { withAnimation(Motion.animation) { card = new } } }
+    /// The same key takes a card away.
+    func toggle(_ one: Card) {
+        if card == one { show(nil) } else {
+            if one == .timing {
+                if let why = state?.not_timed { say(why); return }
+                endFind()
+            }
+            show(one)
+        }
+        window?.makeFirstResponder(paper.page)
+    }
+    func escape() {
+        if card == .timing || card == .dress { show(nil) } else if finding { endFind() } else { show(nil) }
+    }
+    /// How high the bar and the card on it are.
+    func stands(high: CGFloat) {
+        let more = high + 24 > paper.page.covered
+        paper.page.covered = high + 24
+        if more { paper.clearOfBar() }
+    }
+    /// The buttons that style what is selected come once the selection rests, and go with it.  Not while finding or timing, which select too.
+    func pickSoon() {
+        pickTurn += 1
+        guard paper.cursor.length > 0 else { if card == .picked { show(nil) }; return }
+        let turn = pickTurn
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, turn == self.pickTurn, self.paper.cursor.length > 0, !self.finding, self.card != .timing, !self.broken, self.window?.firstResponder === self.paper.page else { return }
+            self.show(.picked)
+        }
+    }
+    /// Style what is selected, or the word at the cursor.  Without a name all of it is taken away.
+    private func style(_ name: String) {
+        paper.calm { [weak self] in
+            guard let self else { return }
+            self.ask("style", self.paper.span.merging(["text": name]) { $1 })
+        }
+    }
+    /// Set the whole text otherwise.
+    func dress(_ change: (inout Dress) -> Void) {
+        guard let was = state?.dress else { return }
+        var new = was
+        change(&new)
+        if new != was { ask("dress", ["dress": ["font": new.font, "size": new.size, "apart": new.apart] as [String: Any]]) }
+    }
+
+    /// The word at the cursor is said now.
+    func sync() {
+        paper.calm { [weak self] in
+            guard let self else { return }
+            self.ask("tie", ["at": self.paper.cursor.location, "time": self.player.now]) { [weak self] _ in self?.timesMoved() }
+        }
+    }
+    /// Move the times of the turns that are selected, or of all.
+    func moveTimes(_ by: Double) {
+        paper.calm { [weak self] in
+            guard let self else { return }
+            let some = self.paper.cursor.length > 0 ? self.paper.span : [:]
+            self.ask("shift", some.merging(["time": by]) { $1 }) { [weak self] _ in self?.timesMoved() }
+        }
+    }
+    /// Another word may be the one that is said now.
+    private func timesMoved() { wordOld = true; showSaid(go: true, stay: true) }
+
+    // ---- everything by its name ----
+
+    /// Do one of the core's actions.
+    func run(_ id: String) {
+        guard can(id) else { return }
+        if let n = Commands.speaker(id) { give(to: n); return }
+        switch id {
+        case "palette":
+            could = Set(Commands.titles.map { $0.id }.filter { can($0) })
+            sheet = .palette
+        case "open": choose()
+        case "import": choose(toImport: true)
+        case "export": sheet = .export
+        case "play": playStop()
+        case "play-here": playHere()
+        case "back": skip(-5)
+        case "on": skip(5)
+        case "slower": change(speed: -0.1)
+        case "faster": change(speed: 0.1)
+        case "undo", "redo": step(id)
+        case "find": showFind(replace: false)
+        case "replace": showFind(replace: true)
+        case "doubt": goDoubt(back: false)
+        case "doubt-back": goDoubt(back: true)
+        case "checked": check(true)
+        case "unchecked": check(false)
+        case "go-on": firstUnchecked()
+        case "quote": quote()
+        case "bold", "italic", "underline": style(id)
+        case "mark-yellow", "mark-green", "mark-blue": style(String(id.dropFirst(5)))
+        case "plain": style("")
+        case "style": toggle(.dress)
+        case "larger": dress { $0.size += 1 }
+        case "smaller": dress { $0.size -= 1 }
+        case "usual-size": dress { $0.size = Dress().size }
+        case "timing": toggle(.timing)
+        case "fit": fit([])
+        case "another": findRecording()
+        case "video": toggleVideo()
+        case "subtitles": toggleSubtitles()
+        case "subtitle-up": moveSubtitle(0, 1)
+        case "subtitle-down": moveSubtitle(0, -1)
+        case "subtitle-left": moveSubtitle(-1, 0)
+        case "subtitle-right": moveSubtitle(1, 0)
+        case "earlier": earlier()
+        case "close": window?.performClose(nil)
+        default: Delegate.shared.run(id)
+        }
+    }
+    /// Whether it can be done now.
+    func can(_ id: String) -> Bool {
+        if window?.attachedSheet != nil { return false }
+        if Commands.ofTheApp.contains(id) { return true }
+        guard isOpen, !broken else { return false }
+        switch id {
+        case "undo": return elsewhere || state?.undo == true
+        case "redo": return elsewhere || state?.redo == true
+        case "play", "play-here", "back", "on", "slower", "faster", "fit": return state?.recording != nil
+        case "video": return hasPicture
+        case "subtitles": return hasPicture && showsVideo && !untimed
+        case "subtitle-up", "subtitle-down", "subtitle-left", "subtitle-right": return hasPicture && showsVideo && showsSubtitles && !untimed
+        default: return true
+        }
+    }
+    @objc func command(_ sender: Any?) {
+        if let id = (sender as? NSMenuItem)?.representedObject as? String ?? (sender as? NSToolbarItem)?.itemIdentifier.rawValue { run(id) }
+    }
+    /// What can be done now, for what was typed: best first, and people by their names.
+    func actions(_ typed: String, then: @escaping ([Found]) -> Void) {
+        let people = state?.people ?? []
+        var names: [String: Any] = [:]
+        // The list itself lies over the window by now.
+        for (id, _) in Commands.titles {
+            let n = Commands.speaker(id)
+            if !could.contains(id) || (n ?? 0) > people.count { names[id] = NSNull() }
+            else if let n { names[id] = fill("Change speaker to {name}", ["name": people[n - 1].name]) }
+        }
+        ask("actions", ["text": typed, "mac": true, "names": names]) { r in then(r.actions ?? []) }
+    }
+    /// What could be done when the list was asked for.
+    private var could: Set<String> = []
 
     // ---- the text ----
 
     /// In a field and not in the transcript: undo is the field's own there.
-    private var elsewhere: Bool { (window?.firstResponder as? NSTextView).map { $0 !== paper.page } ?? false }
-    @objc func stepBack(_ sender: Any?) {
-        if elsewhere { NSApp.sendAction(Selector(("undo:")), to: nil, from: sender); return }
-        paper.calm { [weak self] in self?.stopFollowing(); self?.paper.change("undo") }
-    }
-    @objc func stepOn(_ sender: Any?) {
-        if elsewhere { NSApp.sendAction(Selector(("redo:")), to: nil, from: sender); return }
-        paper.calm { [weak self] in self?.stopFollowing(); self?.paper.change("redo") }
+    var elsewhere: Bool { ((NSApp.keyWindow ?? window)?.firstResponder as? NSTextView).map { $0 !== paper.page } ?? false }
+    private func step(_ way: String) {
+        if elsewhere { NSApp.sendAction(Selector(way + ":"), to: nil, from: nil); return }
+        paper.calm { [weak self] in
+            self?.stopFollowing()
+            self?.paper.change(way) { _ in self?.timesMoved() }
+        }
     }
 
     private func jump(_ at: Int, _ length: Int = 0) { stopFollowing(); paper.select(at, length) }
@@ -406,8 +666,6 @@ enum Sheet: Identifiable {
             self.jump(starts[min(max(to, 0), starts.count - 1)])
         }
     }
-    @objc func nextDoubt(_ sender: Any?) { goDoubt(back: false) }
-    @objc func doubtBefore(_ sender: Any?) { goDoubt(back: true) }
     private func goDoubt(back: Bool) {
         paper.calm { [weak self] in
             guard let self else { return }
@@ -418,8 +676,6 @@ enum Sheet: Identifiable {
             }
         }
     }
-    @objc func checkedHere(_ sender: Any?) { check(true) }
-    @objc func notCheckedHere(_ sender: Any?) { check(false) }
     private func check(_ on: Bool) {
         paper.calm { [weak self] in
             guard let self else { return }
@@ -427,7 +683,7 @@ enum Sheet: Identifiable {
             if on { self.goTurn(true) }
         }
     }
-    @objc func firstUnchecked(_ sender: Any?) {
+    private func firstUnchecked() {
         guard let line = paper.rows.firstIndex(where: { !$0.checked }), paper.lines.starts.indices.contains(line) else { say(t("All of it is checked.")); return }
         jump(paper.lines.starts[line])
         window?.makeFirstResponder(paper.page)
@@ -435,9 +691,8 @@ enum Sheet: Identifiable {
 
     // ---- who is speaking ----
 
-    /// ⌘1 to ⌘9: the turn with the cursor, or those selected.
-    @objc func giveTo(_ sender: NSMenuItem) {
-        let n = sender.tag
+    /// The turn with the cursor, or those selected, is said by this one of the people, from 1.
+    private func give(to n: Int) {
         guard let people = state?.people else { return }
         guard people.indices.contains(n - 1) else { say(fill("There is no speaker {n}. Click in the margin to add one.", ["n": String(n)])); return }
         paper.calm { [weak self] in
@@ -508,10 +763,8 @@ enum Sheet: Identifiable {
 
     // ---- find and replace ----
 
-    @objc func find(_ sender: Any?) { showFind(replace: false) }
-    @objc func findAndReplace(_ sender: Any?) { showFind(replace: true) }
     private func showFind(replace: Bool) {
-        guard isOpen else { return }
+        if card == .picked { show(nil) }
         let chosen = paper.cursor
         if !elsewhere, chosen.length > 0 {
             let text = paper.storage.mutableString.substring(with: chosen)
@@ -528,6 +781,7 @@ enum Sheet: Identifiable {
         unsought = false
         paper.matches = []
         window?.makeFirstResponder(paper.page)
+        pickSoon()
     }
     /// Another word is looked for: what was chosen beside the old one is of no use.
     func sought() {
@@ -623,7 +877,6 @@ enum Sheet: Identifiable {
 
     // ---- out ----
 
-    @objc func showExport(_ sender: Any?) { if isOpen { sheet = .export } }
     func save(as to: Export) {
         sheet = nil
         afterSheet = { [weak self] in
@@ -645,7 +898,7 @@ enum Sheet: Identifiable {
             }
         }
     }
-    @objc func quote(_ sender: Any?) {
+    private func quote() {
         paper.calm { [weak self] in
             guard let self, self.isOpen else { return }
             guard self.paper.cursor.length > 0 else { self.say(t("Select what you want to quote first.")); return }
@@ -657,7 +910,7 @@ enum Sheet: Identifiable {
             }
         }
     }
-    @objc func earlier(_ sender: Any?) {
+    private func earlier() {
         ask("versions") { [weak self] r in
             let all = r.versions ?? []
             if all.isEmpty { self?.say(t("There is no earlier version yet. Ravn keeps one for every hour you work.")) } else { self?.sheet = .versions(all) }
@@ -668,7 +921,11 @@ enum Sheet: Identifiable {
         ask("restore", ["path": version.path]) { r in if let path = r.path { Delegate.shared.open(path) } }
     }
     /// A sheet has gone.
-    func sheetGone() { let next = afterSheet; afterSheet = {}; next() }
+    func sheetGone() {
+        let next = afterSheet
+        afterSheet = {}
+        DispatchQueue.main.async { next() }
+    }
 }
 
 // ---- the window ----
@@ -742,33 +999,35 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
         DispatchQueue.main.async { self.window?.contentView = nil; self.window = nil }
     }
 
-    /// Whether something can be done now.
-    private func can(_ action: Selector?) -> Bool {
-        guard let action else { return false }
-        if action == #selector(stepBack(_:)) { return elsewhere || state?.undo == true }
-        if action == #selector(stepOn(_:)) { return elsewhere || state?.redo == true }
-        if [#selector(playStop(_:)), #selector(playHere(_:)), #selector(fiveBack(_:)), #selector(fiveOn(_:)), #selector(findTimes(_:))].contains(action) { return isOpen && state?.recording != nil }
-        if action == #selector(findNext(_:)) || action == #selector(findBefore(_:)) { return finding }
-        if action == #selector(backToSound(_:)) { return isAway }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if let id = item.representedObject as? String {
+            if id == "play" { item.title = t(player.playing ? "Stop (Tab)" : "Play (Tab)") }
+            if let n = Commands.speaker(id) {
+                let people = state?.people ?? []
+                item.title = people.indices.contains(n - 1) ? people[n - 1].name : fill("Speaker {n}", ["n": String(n)])
+            }
+            return can(id)
+        }
+        if item.action == #selector(findNext(_:)) || item.action == #selector(findBefore(_:)) { return finding }
+        if item.action == #selector(backToSound(_:)) { return isAway }
         return isOpen && !broken
     }
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(playStop(_:)) { item.title = t(player.playing ? "Stop (Tab)" : "Play (Tab)") }
-        if item.action == #selector(giveTo(_:)) {
-            let people = state?.people ?? []
-            item.title = people.indices.contains(item.tag - 1) ? people[item.tag - 1].name : fill("Speaker {n}", ["n": String(item.tag)])
-        }
-        return can(item.action)
-    }
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { can(item.action) || item.action == #selector(Delegate.choose(_:)) }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool { can(item.itemIdentifier.rawValue) }
 
-    private static let buttons: [(id: String, icon: String, name: String, tip: String, action: Selector)] = [
-        ("open", "folder", "Open…", "Open a recording or a transcript (⌘O)", #selector(Delegate.choose(_:))),
-        ("undo", "arrow.uturn.backward", "Undo", "Undo (⌘Z)", #selector(Session.stepBack(_:))),
-        ("redo", "arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)", #selector(Session.stepOn(_:))),
-        ("find", "magnifyingglass", "Find", "Find (⌘F)", #selector(Session.find(_:))),
-        ("export", "square.and.arrow.up", "Export", "Export (⌘E)", #selector(Session.showExport(_:))),
-    ]
+    /// The buttons of the title bar, by the names of what they do.
+    private static let buttons = ["open": "folder", "undo": "arrow.uturn.backward", "redo": "arrow.uturn.forward", "find": "magnifyingglass", "export": "square.and.arrow.up", "doubt": ""]
+    /// The count of doubtful words stands beside Find while there are any, and there is room.
+    private func showDoubtful() {
+        guard let window, let bar = window.toolbar else { return }
+        let n = state?.doubtful ?? 0, wanted = n > 0 && window.frame.width >= 640, at = bar.items.firstIndex { $0.itemIdentifier.rawValue == "doubt" }
+        if wanted, at == nil, let find = bar.items.firstIndex(where: { $0.itemIdentifier.rawValue == "find" }) { bar.insertItem(withItemIdentifier: NSToolbarItem.Identifier("doubt"), at: find) }
+        if !wanted, let at { bar.removeItem(at: at) }
+        let title = fill("{n} doubtful", ["n": String(n)])
+        if let item = bar.items.first(where: { $0.itemIdentifier.rawValue == "doubt" }), item.title != title { item.title = title }
+    }
+    func windowDidResize(_ notification: Notification) { showDoubtful() }
+    /// The keys are others: the tips say so.
+    func keysChanged() { for item in window?.toolbar?.items ?? [] where Session.buttons[item.itemIdentifier.rawValue] != nil { item.toolTip = Commands.shared.tip(item.itemIdentifier.rawValue) } }
     func makeToolbar() -> NSToolbar {
         let bar = NSToolbar(identifier: "no.michelli.Ravn.transcript")
         bar.delegate = self
@@ -778,15 +1037,16 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [NSToolbarItem.Identifier("open"), NSToolbarItem.Identifier("undo"), NSToolbarItem.Identifier("redo"), .flexibleSpace, NSToolbarItem.Identifier("find"), NSToolbarItem.Identifier("export")]
     }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) + [NSToolbarItem.Identifier("doubt")] }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard let b = Session.buttons.first(where: { $0.id == itemIdentifier.rawValue }) else { return nil }
+        let id = itemIdentifier.rawValue
+        guard let icon = Session.buttons[id] else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.label = t(b.name)
-        item.toolTip = t(b.tip)
-        item.image = NSImage(systemSymbolName: b.icon, accessibilityDescription: t(b.name))
+        item.label = Commands.title(id)
+        item.toolTip = Commands.shared.tip(id)
+        if icon.isEmpty { item.title = fill("{n} doubtful", ["n": String(state?.doubtful ?? 0)]) } else { item.image = NSImage(systemSymbolName: icon, accessibilityDescription: Commands.title(id)) }
         item.isBordered = true
-        item.action = b.action
+        item.action = #selector(command(_:))
         return item
     }
 }

@@ -24,7 +24,8 @@ class Window:
         self.come, self.id, self.dice = queue.Queue(), 0, random.Random(seed)
         self.text, self.rows, self.state, self.sent, self.awaited, self.before = [], [], None, [], None, None
         self.held, self.cursor, self.kept = [], (0, 0), 0
-        self.merged = False
+        # How each letter looks on screen, and the lines that have to be made to look as the core says.
+        self.merged, self.worn, self.bare = False, [], None
         self.rebased = self.crossed = self.events = 0
         threading.Thread(target=lambda: [self.come.put(json.loads(l)) for l in self.p.stdout], daemon=True).start()
         self.hello = self.wait(self.ask("hello", data_dir=str(data), engine=str(engine), models=str(models), system="en-GB"))
@@ -56,6 +57,7 @@ class Window:
         assert 0 <= at and at + n <= len(self.text), (at, n, len(self.text))
         old, chosen = self.text, self.cursor
         self.text = old[:at] + new + old[at + n:]
+        self.worn[at:at + n] = [()] * len(new)
         self.cursor = self.stays(chosen, at, n, len(new))
         self.right_cursor(old, chosen, at, n, len(new))
 
@@ -82,6 +84,7 @@ class Window:
     def take(self, r):
         if self.before: self.held.append(r); return
         if "opened" in r: self.text, self.rows = wide(r["opened"]["text"]), []
+        if "opened" in r: self.worn = [()] * len(self.text)
         self.events += "event" in r
         c = r.get("change")
         if self.sent and self.sent[0][4] == r.get("id"):
@@ -97,12 +100,30 @@ class Window:
             self.crossed += bool(self.sent)
             self.put(self.past(c["at"]), c["removed"], wide(c["text"]))
             if c["cursor"] is not None: self.cursor = (min(c["cursor"], len(self.text)),) * 2
+        if c and c["text"]: a = self.past(c["at"]); self.strip(self.number(a), self.number(a + len(wide(c["text"]))) + 1)
         # Paper.swift leaves rows that do not fit alone, so there may be none.
         if "rows" in r: assert r["rows"]["from"] + r["rows"]["removed"] <= len(self.rows), r["rows"]
         if "rows" in r: self.rows[r["rows"]["from"]:r["rows"]["from"] + r["rows"]["removed"]] = r["rows"]["rows"]
+        if "rows" in r:
+            first, gone, new = r["rows"]["from"], r["rows"]["removed"], len(r["rows"]["rows"])
+            if self.bare: self.bare = self.bare[0], self.bare[1] + max(0, new - gone)
+            self.strip(first, first + new)
+        self.clothe()
         self.state = r.get("state", self.state)
         self.merged |= bool(self.state) and None in self.state["speakers"]
         if r.get("id") == self.awaited: self.awaited = None
+
+    def number(self, at): return self.text[:at].count(NL)
+    def strip(self, a, z): self.bare = (min(a, self.bare[0]), max(z, self.bare[1])) if self.bare else (a, z)
+    def clothe(self):
+        if self.sent or not self.bare: return
+        (first, end), self.bare, at = self.bare, None, 0
+        for i, line in enumerate(plain(self.text).split("\n")):
+            n = len(wide(line))
+            if first <= i < min(end, len(self.rows)): self.worn[at:at + n] = self.looks(self.rows[i], n)
+            at += n + 1
+    @staticmethod
+    def looks(row, n): return [tuple(sorted(name for at, long, name in row["looks"] if at <= i < at + long)) for i in range(n)]
 
     def agrees(self, new, was, c):
         if c is None: return new == was
@@ -112,6 +133,16 @@ class Window:
 
     def tell(self, at, n, new, was):
         self.sent.append((at, n, new, was, self.ask("edit", at=at, removed=n, text=plain(new))))
+        # The marks of the line go along until the answer has them, and never beyond it.
+        i, (a, z) = self.number(at), self.line(at)
+        if i >= len(self.rows): return
+        at, after, by, slid = at - a, at - a + n, len(new) - n, []
+        for from_, long, name in self.rows[i]["looks"]:
+            end = from_ + long
+            from_, end = from_ if from_ <= at else max(from_, after) + by, end if end <= at else max(end, after) + by
+            assert end <= z - a, (from_, end, z - a)
+            if end > from_: slid.append([from_, end - from_, name])
+        self.rows[i]["looks"] = slid
 
     def line(self, at):
         """Where the line of a place starts, and where the next one does."""
@@ -160,7 +191,9 @@ class Window:
         if what < 0.10: self.awaited = self.ask("replace", text="e", whole=False, also=["hei"], **{"with": "🐦!"}); return
         if what < 0.13: self.ask("speaker", **{"from": a, "to": z, "who": d.randint(0, 2)}); return
         if what < 0.15: self.ask("rename", who=d.randint(0, 2), text=d.choice(["Kari", "Ola", "Speaker 1"])); return
-        if what < 0.22:
+        if what < 0.16: self.ask("put", spot=d.randint(0, 9), **{"from": a, "to": z}); return
+        if what < 0.19: self.ask("style", text=d.choice(["bold", "italic", "underline", "yellow", ""]), **{"from": a, "to": min(len(self.text), z + d.randint(0, 40))}); return
+        if what < 0.24:
             first, end = self.line(a)[0], self.line(z)[1]
             self.before = self.text[first:end], first, len(self.text)
             new = wide("´")
@@ -178,6 +211,11 @@ class Window:
         assert len(self.rows) == len(lines) or not self.text, (len(self.rows), len(lines))
         for row, line in zip(self.rows, lines):
             for at, n in row["doubts"]: assert " " not in plain(wide(line)[at:at + n]) and at + n <= len(wide(line)), (row, line)
+        at = 0
+        for row, line in zip(self.rows, lines):
+            n = len(wide(line))
+            assert self.worn[at:at + n] == self.looks(row, n), (row, line)
+            at += n + 1
 
 
 def pretend_models(folder):
@@ -188,7 +226,7 @@ def pretend_models(folder):
         with f.open("wb") as x: x.truncate(int(size))
 
 
-total, merged, kept = [0, 0, 0], 0, 0
+total, merged, kept, styled = [0, 0, 0], 0, 0, 0
 for seed in range(rounds):
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
@@ -226,6 +264,7 @@ for seed in range(rounds):
         assert saved == plain(w.text), f"round {seed}: the screen is not what was saved"
         merged += w.merged
         kept += w.kept
+        styled += any(x["looks"] for x in w.rows)
         total = [a + b for a, b in zip(total, [w.rebased, w.crossed, w.events])]
 # The file the smoke test opens, looked through as the find bar does it: a name in two spellings, both replaced.
 with tempfile.TemporaryDirectory() as t:
@@ -240,6 +279,58 @@ with tempfile.TemporaryDirectory() as t:
     assert w.wait(w.ask("replace", text="Isaksen", whole=False, also=["Isachsen"], **{"with": "Isaksen"}))["count"] == 2
     assert w.wait(w.ask("find", text="Isaksen", whole=False, also=[]))["also"] == []
     w.wait(w.ask("edit", at=0, removed=0, text="Hello! "))
+    # What is selected stays so when it is styled: one may want it bold and marked.
+    w.cursor = 7, 16
+    for name in ["bold", "yellow"]:
+        r = w.wait(w.ask("style", text=name, **{"from": 7, "to": 16}))
+        assert r["change"]["cursor"] is None and not r["change"]["text"] and w.cursor == (7, 16), r
+    assert w.rows[0]["looks"] == [[7, 9, "bold"], [7, 9, "yellow"]], w.rows[0]
+    w.right()
+    w.wait(w.ask("style", text="", **{"from": 7, "to": 16}))
+    w.wait(w.ask("style", text="italic", **{"from": 9, "to": 9}))
+    assert w.rows[0]["looks"] == [[7, 5, "italic"]], w.rows[0]
+    # The subtitle: dragged for its own turn, or for all that are selected.
+    a = w.line(w.now(w.wait(w.ask("said", time=7.0))["place"][0]))[0]
+    w.wait(w.ask("put", spot=7, **{"from": a, "to": a}))
+    on = w.wait(w.ask("subtitle", time=7.0))["subtitle"]
+    assert on["spot"] == 7 and on["until"] > 7 and [r["spot"] for r in w.rows] == [0, 7, 0, 0, 0], on
+    assert w.wait(w.ask("subtitle", time=1.0))["subtitle"]["lines"].startswith("Hello! <i>Thank</i> you")
+    w.wait(w.ask("put", spot=2, **{"from": 0, "to": len(w.text)}))
+    assert not any(r["spot"] for r in w.rows)
+    # A click goes to where its sentence begins, and Command with a click to its word.
+    at = plain(w.text).index("winter")
+    assert w.wait(w.ask("time", at=at, sentence=True))["time"] < w.wait(w.ask("time", at=at))["time"]
+    # The times: tied to a moment, tied to another, and moved.  Undo takes the last back.
+    starts = lambda: [r["start"] for r in w.rows]
+    was = starts()
+    w.wait(w.ask("tie", at=0, time=was[0] + 1))
+    assert len(w.state["pins"]) == 1 and starts() != was, w.state
+    was = starts()
+    w.wait(w.ask("shift", time=0.1))
+    assert all(abs(b - a - 0.1) < 0.001 for a, b in zip(was, starts())), starts()
+    w.wait(w.ask("undo"))
+    assert starts() == was
+    assert w.wait(w.ask("dress", dress={"font": "serif", "size": 18, "apart": 175}))["ok"] and w.state["dress"] == {"font": "serif", "size": 18, "apart": 175}
+    # The commands are the core's, by the same names and with the same texts.
+    ours = dict(re.findall(r'\("([a-z0-9-]+)", "([^"]+)"\)', (root / "apps/mac/Sources/Ravn/Commands.swift").read_text().split("static let titles")[1].split("\n    ]\n")[0]))
+    core = dict(re.findall(r'(?:text|app)\("([^"]+)", "([^"]+)"', (root / "crates/core/src/keys.rs").read_text()))
+    assert ours == core, set(ours.items()) ^ set(core.items())
+    names = {f"speaker-{n}": None for n in range(1, 10)} | {"speaker-1": "Change speaker to Kari", "undo": None}
+    all_ = w.wait(w.ask("actions", text="", mac=True, names=names))["actions"]
+    assert {a["id"] for a in all_} == set(core) - {"palette", "undo"} - {f"speaker-{n}" for n in range(2, 10)}, all_
+    assert w.wait(w.ask("actions", text="kari", mac=True, names=names))["actions"][0] == {"id": "speaker-1", "name": "Change speaker to Kari", "key": "⌘1"}
+    keys = w.wait(w.ask("keymap", mac=True))
+    assert keys["shown"]["timing"] == "⌘T" and ["cmd+t", "timing"] in keys["keys"] and not Path(keys["path"]).exists()
+    # Of two keys for the same the one that is shown comes last: the menus take that one.
+    assert [k for k, id in keys["keys"] if id == "redo"][-1] == "shift+cmd+z" and keys["shown"]["redo"] == "⇧⌘Z"
+    assert Path(w.wait(w.ask("keymap", mac=True, on=True))["path"]).exists()
+    Path(keys["path"]).write_text('[{ "key": "mod+k mod+t", "command": "timing" }, { "key": "mod+t", "command": "-timing" }, { "key": "mod+h", "command": "-replace" }, { "key": "mod+j", "command": "no-such-thing" }]')
+    keys = w.wait(w.ask("keymap", mac=True))
+    assert ["cmd+k cmd+t", "timing"] in keys["keys"] and not {"cmd+t", "cmd+h"} & {k for k, _ in keys["keys"]} and "no-such-thing" in keys["toast"], keys
+    assert w.wait(w.ask("settings", click_goes=False, video=False, subtitles=False))["ok"]
+    other = Window(t / "data", t / "none", t / "models", 0)
+    assert not any(other.hello["settings"][k] for k in ["click_goes", "video", "subtitles"])
+    other.p.stdin.close()
     assert w.wait(w.ask("close"))["ok"] and "Hello! Thank you" in (t / "interview.ravn").read_text()
     w.p.stdin.close()
 # A text without times, imported beside its recording: the waves come, the times are found, and no letter is changed.
@@ -307,4 +398,4 @@ say(kind="opened", duration=9.0); say(kind="turn", heard=9.0, turn={turn!r}); sa
     assert w.state["known"] == [False]
     assert w.wait(w.ask("close"))["ok"] and (t / "talk.txt").read_text() == text
     w.p.stdin.close()
-print(f"{rounds} rounds: the same on screen and on disk.  {total[2]} events, {total[1]} of them while something typed was not answered; {total[0]} guesses were wrong; speakers became one in {merged}; a selection stayed at its letters through {kept} changes")
+print(f"{rounds} rounds: the same on screen and on disk.  {total[2]} events, {total[1]} of them while something typed was not answered; {total[0]} guesses were wrong; speakers became one in {merged}; a selection stayed at its letters through {kept} changes; {styled} ended with styled text")

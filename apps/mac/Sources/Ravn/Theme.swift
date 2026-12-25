@@ -1,3 +1,4 @@
+import AppKit
 import CoreText
 import SwiftUI
 
@@ -7,10 +8,16 @@ final class Look: ObservableObject {
     /// The Mac's colours in place of Ravn's own.
     @Published var computer = false
     @Published var stepBack = 1.5
+    /// A click in the text goes there in the recording.
+    @Published var clickGoes = true
+    /// Whether a window that is opened shows the picture, and the subtitles on it.
+    var video = true, subtitles = true
     @Published var folders: Folders?
     func take(_ chosen: Chosen) {
         if computer != chosen.computer_colours { computer = chosen.computer_colours }
         if stepBack != chosen.step_back { stepBack = chosen.step_back }
+        if clickGoes != chosen.click_goes { clickGoes = chosen.click_goes }
+        (video, subtitles) = (chosen.video, chosen.subtitles)
     }
 }
 
@@ -42,6 +49,8 @@ enum Theme {
     /// The one that has been gone to.
     static let matchNow = Theme.colour(0xE0961E, 0xE0961E, 0.80, 0.70)
     static let doubt = Theme.colour(0xCC8C26, 0xCC8C26)
+    /// What the user has marked, by the core's names.
+    static let marks: [String: NSColor] = ["yellow": Theme.colour(0xFAD63C, 0xE6BE28, 0.50, 0.36), "green": Theme.colour(0x6ECD82, 0x50B46E, 0.45, 0.40), "blue": Theme.colour(0x6EB9F0, 0x5096DC, 0.45, 0.42)]
 
     /// Colours for people, told apart in light and in dark, and by those who mix up red and green.
     private static let people: [NSColor] = [(0x2F63B0, 0x8FB1EA), (0x9A4A12, 0xE8A667), (0x1B7461, 0x6CCDB4), (0xB0342C, 0xF2958C), (0x7A6200, 0xD9C24F), (0x4F5B6B, 0xB4BECB)].map { Theme.colour($0.0, $0.1) }
@@ -71,7 +80,22 @@ enum Motion {
     static var animation: Animation? { moves ? .easeOut(duration: change) : nil }
 }
 
+extension NSFont {
+    /// The same font, bold or italic or both.
+    func with(bold: Bool, italic: Bool) -> NSFont {
+        var traits = fontDescriptor.symbolicTraits
+        if bold { traits.insert(.bold) }
+        if italic { traits.insert(.italic) }
+        return NSFont(descriptor: fontDescriptor.withSymbolicTraits(traits), size: pointSize) ?? self
+    }
+}
+
 extension View {
+    /// What floats over the text is one card: raised, a soft shadow, a hairline.
+    func floating() -> some View {
+        background(RoundedRectangle(cornerRadius: 12).fill(Theme.raised).shadow(color: .black.opacity(0.16), radius: 12, y: 6))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: Theme.nsInk).opacity(0.12), lineWidth: 1).allowsHitTesting(false))
+    }
     /// The button most people press next.
     func mainButton() -> some View { buttonStyle(.borderedProminent).tint(Theme.accent).foregroundStyle(Theme.onFill).fontWeight(.semibold) }
 }

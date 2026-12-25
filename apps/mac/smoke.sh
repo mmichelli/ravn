@@ -28,9 +28,16 @@ saved '"Quick Thank you'
 keys -e 'keystroke "zz"' -e 'delay 1' -e 'keystroke "z" using command down'; sleep 1; shot typed
 keys -e 'key code 48'; sleep 2; shot playing
 keys -e 'keystroke "f" using command down' -e 'delay 1' -e 'keystroke "Isaksen"'; sleep 2; shot find
+# Styling comes with a selection, and is the core's: it is in the file.
+keys -e 'key code 53' -e 'delay 1' -e 'keystroke "a" using command down' -e 'delay 1' -e 'keystroke "b" using command down'; sleep 1; shot style
+saved '"bold"'
+keys -e 'key code 124' -e 'delay 1' -e 'keystroke "t" using command down'; sleep 2; shot timing
+# Found by typing, and done once the list has gone.
+keys -e 'key code 53' -e 'delay 1' -e 'keystroke "p" using {command down, shift down}' -e 'delay 1' -e 'keystroke "text style"'; sleep 1; shot commands
+keys -e 'key code 36'; sleep 2; shot dress
 keys -e 'key code 53' -e 'delay 1' -e 'keystroke "e" using command down'; sleep 2; shot export
 keys -e 'key code 53' -e 'delay 1' -e 'keystroke "k" using command down'; sleep 2; shot who
-keys -e 'key code 53' -e 'delay 1' -e 'keystroke "?" using command down'; sleep 2; shot keys
+keys -e 'key code 53' -e 'delay 1' -e 'key code 122'; sleep 2; shot keys
 keys -e 'keystroke "w" using command down' -e 'delay 1' -e 'keystroke "," using command down'; sleep 2; shot settings
 keys -e 'keystroke "w" using command down'; sleep 1
 dark true; sleep 2; shot dark; dark false

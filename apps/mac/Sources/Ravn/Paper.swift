@@ -50,6 +50,10 @@ import AppKit
     private var before: (text: String, at: Int, length: Int)?
     /// What the core has said since then.
     private var held: [Reply] = []
+    /// Lines that have to be made to look as the core says, once nothing typed is on its way: places are not the same before that.
+    private var bare: Range<Int>?
+    /// The selection as it was, and the end of it that moves.
+    private var chosen = NSRange(), head = 0
     /// The text is being changed by us, not by the user.
     private var putting = false
 
@@ -74,6 +78,13 @@ import AppKit
     @objc private func scrolled(_ note: Notification) { session?.stopFollowing() }
 
     func wear() { page.wear(); scroll.backgroundColor = Theme.nsGround }
+    /// Set the whole text otherwise.
+    func set(_ dress: Dress) {
+        guard dress != page.dress else { return }
+        page.set(dress)
+        strip(0..<rows.count)
+        clothe()
+    }
     var cursor: NSRange { page.selectedRange() }
     /// The first and the last place of the selection, for the core.
     var span: [String: Any] { ["from": cursor.location, "to": NSMaxRange(cursor)] }
@@ -103,8 +114,13 @@ import AppKit
 
     func textViewDidChangeSelection(_ notification: Notification) {
         showMatch()
+        let now = cursor
+        head = NSMaxRange(now) == NSMaxRange(chosen) && now.location != chosen.location ? now.location : NSMaxRange(now)
+        chosen = now
         if !putting { session?.moved() }
+        session?.pickSoon()
     }
+    func clearOfBar() { page.clearOfBar(head) }
     /// The match one has gone to has a colour of its own, which the selection's would hide.
     private func showMatch() { page.isAtMatch = match(at: cursor) != nil }
     /// The first match that ends after a place.
@@ -135,6 +151,15 @@ import AppKit
                 guard d.count == 2 else { return nil }
                 if d[0] + d[1] < at { return d }
                 return d[0] > at + range.length ? [d[0] + by, d[1]] : nil
+            }
+            // So do the marks.  Whether what is typed beside one belongs to it, the answer says.
+            rows[i].looks = rows[i].looks.compactMap { (look: Style) -> Style? in
+                var look = look
+                let end = look.at + look.length, after = at + range.length
+                let a = look.at <= at ? look.at : max(look.at, after) + by, z = end <= at ? end : max(end, after) + by
+                look.at = a
+                look.length = z - a
+                return z > a ? look : nil
             }
         }
         slide(range.location, range.length, text.utf16.count)
@@ -250,8 +275,8 @@ import AppKit
     func fill(_ text: String) {
         putting = true
         rows = []
-        storage.setAttributedString(NSAttributedString(string: text, attributes: Page.style))
-        page.typingAttributes = Page.style
+        storage.setAttributedString(NSAttributedString(string: text, attributes: page.style))
+        page.typingAttributes = page.style
         putting = false
     }
 
@@ -262,10 +287,27 @@ import AppKit
             if !agrees(edit, r.change) { rebase(edit, r.change) }
         } else if let c = r.change {
             put(past(c.at), c.removed, c.text)
-            if let cursor = c.cursor { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()) }
+            if let cursor = c.cursor { page.setSelectedRange(NSRange(location: min(cursor, storage.length), length: 0)); page.scrollRangeToVisible(page.selectedRange()); clearOfBar() }
         }
-        if let r = r.rows, r.from + r.removed <= rows.count { rows.replaceSubrange(r.from..<(r.from + r.removed), with: r.rows); page.needsDisplay = true }
+        if let c = r.change, !c.text.isEmpty { strip(lines.line(at: past(c.at))..<(lines.line(at: past(c.at) + c.text.utf16.count) + 1)) }
+        if let r = r.rows, r.from + r.removed <= rows.count {
+            rows.replaceSubrange(r.from..<(r.from + r.removed), with: r.rows)
+            if let old = bare { bare = old.lowerBound..<(old.upperBound + max(0, r.rows.count - r.removed)) }
+            strip(r.from..<(r.from + r.rows.count))
+            page.needsDisplay = true
+        }
+        clothe()
         if let id = r.id, id == awaited { go() }
+    }
+
+    private func strip(_ new: Range<Int>) { bare = bare.map { min($0.lowerBound, new.lowerBound)..<max($0.upperBound, new.upperBound) } ?? new }
+    private func clothe() {
+        guard sent.isEmpty, let all = bare else { return }
+        bare = nil
+        let starts = lines.starts
+        storage.beginEditing()
+        for i in all.clamped(to: 0..<min(rows.count, starts.count)) { page.set(NSRange(location: starts[i], length: (i + 1 < starts.count ? starts[i + 1] : storage.length) - starts[i]), rows[i].looks) }
+        storage.endEditing()
     }
 
     private func agrees(_ edit: Edit, _ change: Change?) -> Bool {
@@ -290,7 +332,7 @@ import AppKit
         guard removed > 0 || added > 0, at >= 0, removed >= 0, at + removed <= storage.length else { return }
         putting = true
         let cursor = page.selectedRange()
-        storage.replaceCharacters(in: NSRange(location: at, length: removed), with: NSAttributedString(string: text, attributes: Page.style))
+        storage.replaceCharacters(in: NSRange(location: at, length: removed), with: NSAttributedString(string: text, attributes: page.style))
         let stays = kept(cursor, at, removed, added)
         // Not without need: it would forget which end Shift and an arrow move.
         if page.selectedRange() != stays { page.setSelectedRange(stays) }

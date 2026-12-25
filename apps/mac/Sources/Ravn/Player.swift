@@ -16,6 +16,9 @@ import AVFoundation
     private var target: Double?
     private var seeks = 0
     private var watch: NSKeyValueObservation?
+    /// How large the picture is, when there is one that can be shown, and who is told once that is known.
+    private(set) var picture = CGSize.zero
+    var pictured: () -> Void = {}
 
     func open(_ path: String, at: Double) {
         close()
@@ -39,10 +42,20 @@ import AVFoundation
         guard item.status == .readyToPlay, !ready else { return }
         ready = true
         if item.duration.seconds.isFinite { length = item.duration.seconds }
-        // Sound only: a film's picture is not decoded.
-        for track in item.tracks where track.assetTrack?.mediaType == .video { track.isEnabled = false }
+        if let film = item.tracks.compactMap({ $0.assetTrack }).first(where: { $0.mediaType == .video }), film.isDecodable {
+            let size = film.naturalSize.applying(film.preferredTransform)
+            picture = CGSize(width: abs(size.width), height: abs(size.height))
+        }
+        // Not decoded before somebody asks to see it.
+        show(on: nil)
         if let target { seek(target) }
         if playing { player.rate = Float(speed) }
+        pictured()
+    }
+    /// Show the picture here, or nowhere: then it is not decoded either.
+    func show(on layer: AVPlayerLayer?) {
+        layer?.player = player
+        for track in player.currentItem?.tracks ?? [] where track.assetTrack?.mediaType == .video { track.isEnabled = layer != nil }
     }
 
     /// Where the sound is now.
@@ -83,6 +96,7 @@ import AVFoundation
         ready = false
         target = nil
         length = 0
+        picture = .zero
         seeks += 1
     }
 

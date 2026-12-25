@@ -139,7 +139,7 @@ struct WhoView: View {
                         Image(systemName: "checkmark").opacity(person.who == now ? 1 : 0).accessibilityHidden(true)
                         Text(person.name).foregroundStyle(Color(nsColor: Theme.person(person.who))).fontWeight(.semibold).lineLimit(1)
                         Spacer()
-                        if n < 9 { Text("⌘\(n + 1)").foregroundStyle(Theme.muted) }
+                        Text(Commands.shared.shown["speaker-\(n + 1)"] ?? "").foregroundStyle(Theme.muted)
                     }.padding(.vertical, 4).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(person.who == now ? .isSelected : [])
             }
@@ -159,26 +159,6 @@ struct WhoView: View {
         .textFieldStyle(.roundedBorder).font(Theme.small).padding(16).frame(width: 280)
         // The name is what one comes here for, as long as it is only a number.
         .onAppear { if now != nil, known == nil { DispatchQueue.main.async { naming = true } } }
-    }
-}
-
-/// Every key, in a window of its own that can stay open beside the text.
-struct KeysView: View {
-    private static let all: [(String, String)] = [
-        ("Play and stop", "Tab, ⌥⌘P"), ("Play from the cursor", "⌘J"), ("Play from a word", "⌘-click"), ("Five seconds back, or on", "⌥⌘← →"), ("Slower, or faster", "⌃⌘− +"),
-        ("Previous or next turn", "⌘↑ ↓"), ("Give this to speaker 1 to 9", "⌘1 … 9"), ("Speaker", "⌘K"), ("Split a turn, or join two", "Return, Backspace"),
-        ("Next doubtful word", "F8, ⌘D"), ("Checked to here", "⌘Return"), ("First unchecked turn", "F7"),
-        ("Find", "⌘F"), ("The next match, or the one before", "⌘G, ⇧⌘G"), ("Find and replace", "⌥⌘F"), ("Undo, or redo", "⌘Z, ⇧⌘Z"), ("Copy with name and time", "⇧⌘C"), ("Export", "⌘E"), ("Import a transcript", "⇧⌘O"),
-    ]
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ForEach(Array(KeysView.all.enumerated()), id: \.offset) { _, row in
-                    HStack { Text(t(row.0)); Spacer(); Text(t(row.1)).foregroundStyle(Theme.muted) }.padding(.vertical, 8).accessibilityElement(children: .combine)
-                    Divider()
-                }
-            }.padding(24)
-        }.font(Theme.small).background(Theme.ground).frame(width: 440, height: 560)
     }
 }
 
@@ -205,11 +185,13 @@ struct SettingsView: View {
         Form {
             Section(t("Playing")) {
                 Stepper(value: Binding(get: { look.stepBack }, set: { look.stepBack = $0; keep(["step_back": $0]) }), in: 0...10, step: 0.5) {
-                    VStack(alignment: .leading) {
-                        HStack { Text(t("Rewind on pause")); Spacer(); Text(look.stepBack.formatted()).monospacedDigit() }
-                        Text(t("In seconds. It starts again a little before where you stopped.")).foregroundStyle(Theme.muted)
+                    HStack {
+                        VStack(alignment: .leading) { Text(t("Rewind on pause")); Text(t("Seconds")).foregroundStyle(Theme.muted) }
+                        Spacer()
+                        Text(look.stepBack.formatted()).monospacedDigit()
                     }
                 }
+                Toggle(t("Click text to jump in the recording"), isOn: Binding(get: { look.clickGoes }, set: { look.clickGoes = $0; keep(["click_goes": $0]) }))
             }
             Section(t("Saved voices")) {
                 Text(t(voices.isEmpty ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer.")).foregroundStyle(Theme.muted)
@@ -218,10 +200,7 @@ struct SettingsView: View {
                 if !wrong.isEmpty { Text(wrong) }
             }
             Section(t("Colours")) {
-                Toggle(isOn: Binding(get: { look.computer }, set: { look.computer = $0; keep(["computer_colours": $0]) })) {
-                    Text(t("Use system colours"))
-                    Text(t("In place of Ravn's own.")).foregroundStyle(Theme.muted)
-                }
+                Toggle(t("Use system colours"), isOn: Binding(get: { look.computer }, set: { look.computer = $0; keep(["computer_colours": $0]) }))
             }
             Section(t("Files")) {
                 Text(t("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.")).foregroundStyle(Theme.muted)

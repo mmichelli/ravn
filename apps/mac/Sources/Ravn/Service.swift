@@ -5,7 +5,27 @@ import Foundation
 
 struct Change: Decodable { let at: Int; let removed: Int; let text: String; let cursor: Int? }
 /// What stands in the margin beside a line, and the places in the line the model was unsure of.
-struct Row: Decodable { let name: String; let who: Int?; let time: String; let start: Double; let checked: Bool; var doubts: [[Int]] }
+struct Row: Decodable { let name: String; let who: Int?; let time: String; let start: Double; let checked: Bool; var doubts: [[Int]]
+    var looks: [Style]
+    /// Where the subtitle stands on the picture, as on a keypad; 0 is the usual place.
+    let spot: Int }
+/// How some letters of a line look: [0, 9, "bold"].
+struct Style: Decodable {
+    var at: Int, length: Int
+    let name: String
+    init(from decoder: Decoder) throws {
+        var all = try decoder.unkeyedContainer()
+        at = try all.decode(Int.self)
+        length = try all.decode(Int.self)
+        name = try all.decode(String.self)
+    }
+}
+/// How the whole text is set: "plain", "serif" or "typewriter"; the size; and hundredths of it from line to line.
+struct Dress: Decodable, Equatable { var font = "plain", size = 17, apart = 145 }
+/// What is on the picture now, and until when.
+struct Subtitle: Decodable, Equatable { let lines: String; var spot: Int; let until: Double }
+/// An action that was found, what it is called, and its key.
+struct Found: Decodable, Identifiable { let id: String; let name: String; let key: String }
 struct Rows: Decodable { let from: Int; let removed: Int; let rows: [Row] }
 /// `does` is what the button asks for: "listen", "fit", or "recording".
 struct Banner: Decodable, Equatable { let text: String; let button: String?; let does: String? }
@@ -15,10 +35,12 @@ struct Person: Identifiable { let who: Int; let name: String; let known: Bool?; 
 struct Shown: Decodable, Equatable {
     let title: String; let path: String; let recording: String?; let duration: Double; let speakers: [String?]; let known: [Bool?]; let note: String
     let progress: Double?; let banner: Banner?; let undo: Bool; let redo: Bool; let doubtful: Int; let unsaved: Bool
+    /// The moments the text is tied to, how it is set, and why its times cannot be moved.
+    let pins: [Double]; let dress: Dress; let not_timed: String?
     /// Those there are, as they are listed and as ⌘1 to ⌘9 count them.  A null has become one with somebody else.
     var people: [Person] { speakers.enumerated().compactMap { who, name in name.map { Person(who: who, name: $0, known: known.indices.contains(who) ? known[who] : nil) } } }
 }
-struct Chosen: Decodable { let computer_colours: Bool; let step_back: Double; let speed: Double }
+struct Chosen: Decodable { let computer_colours: Bool; let step_back: Double; let speed: Double; let click_goes: Bool; let video: Bool; let subtitles: Bool }
 struct Recent: Decodable, Identifiable { let path: String; let name: String; let folder: String?; var id: String { path } }
 struct Export: Decodable, Identifiable { let to: String; let name: String; let about: String; let `extension`: String; let needs_times: Bool; var id: String { to } }
 /// Where the core keeps what the user may want to look at, or delete.
@@ -46,6 +68,7 @@ struct Reply: Decodable {
     var words: [String: String]?; var language: String?; var settings: Chosen?; var recent: [Recent]?; var exports: [Export]?; var media: [String]?; var imports: [String]?; var folders: Folders?; var languages: [Language]?
     var ask: Ask?; var opened: Opened?; var download: Download?
     var places: [[Int]]?; var place: [Int]?; var also: [Also]?; var count: Int?; var time: Double?; var times: [Double]?; var voices: [String]?; var text: String?; var versions: [Version]?; var path: String?
+    var subtitle: Subtitle?; var actions: [Found]?; var keys: [[String]]?; var shown: [String: String]?
     /// Of the waves: which letter these begin at, and whether it is all.
     var from: Int?; var heights: String?; var done: Bool?
 }

@@ -13,7 +13,7 @@ import SwiftUI
 }
 
 /// The app: its windows, one for each transcript, and its menus.
-@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     static let shared = Delegate()
     private var sessions: [Session] = []
     private var corner = NSPoint.zero
@@ -27,6 +27,11 @@ import SwiftUI
         NSWindow.allowsAutomaticWindowTabbing = false
         Theme.wearFonts()
         makeMenus()
+        // Before all others: a key of Ravn's may be one the text or a field would take.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in MainActor.assumeIsolated { Commands.shared.press(event) } ? nil : event }
+        let timer = Timer(timeInterval: 2, target: self, selector: #selector(followKeys), userInfo: nil, repeats: true)
+        timer.tolerance = 1
+        RunLoop.main.add(timer, forMode: .common)
     }
     /// What the app was started to open has been asked for by now.
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,7 +52,7 @@ import SwiftUI
         s.start { [weak self, weak s] in
             guard let self, let s else { return }
             // The first to answer brings the words the menus are in.
-            if !self.worded { self.worded = true; self.makeMenus() }
+            if !self.worded { self.worded = true; self.makeMenus(); Commands.shared.read(for: s) }
             s.show()
             then(s)
         }
@@ -60,12 +65,7 @@ import SwiftUI
         if let free = ([from].compactMap { $0 } + sessions).first(where: { !$0.isOpen && !$0.taken && $0.window != nil }) { free.open(real); free.window?.makeKeyAndOrderFront(nil); return }
         session { $0.open(real) }
     }
-    @objc func choose(_ sender: Any?) {
-        if let s = NSApp.keyWindow?.delegate as? Session { s.choose() } else if let s = sessions.first { s.choose() } else { session { $0.choose() } }
-    }
-    @objc func importOne(_ sender: Any?) {
-        if let s = NSApp.keyWindow?.delegate as? Session { s.choose(toImport: true) } else { session { $0.choose(toImport: true) } }
-    }
+    private func choose(toImport: Bool) { if let s = sessions.first { s.choose(toImport: toImport) } else { session { $0.choose(toImport: toImport) } } }
     func place(_ window: NSWindow) { corner = window.cascadeTopLeft(from: corner) }
     func gone(_ session: Session) { sessions.removeAll { $0 === session } }
 
@@ -90,6 +90,42 @@ import SwiftUI
         }
     }
 
+    // ---- what can be done without a transcript ----
+
+    func run(_ id: String) {
+        switch id {
+        case "open": choose(toImport: false)
+        case "import": choose(toImport: true)
+        case "settings": showSettings()
+        case "keys": showKeys()
+        case "keymap": editKeys()
+        case "about": about()
+        case "close": NSApp.keyWindow?.performClose(nil)
+        default: break
+        }
+    }
+    /// From the menus, when no transcript's window is in front.
+    @objc func command(_ sender: Any?) { if let id = (sender as? NSMenuItem)?.representedObject as? String { run(id) } }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard let id = item.representedObject as? String else { return true }
+        if id == "close" { return NSApp.keyWindow != nil }
+        return id != "palette" && Commands.ofTheApp.contains(id)
+    }
+
+    @objc private func followKeys() { if let s = sessions.first(where: { !$0.service.stopped && $0.window != nil }) { Commands.shared.follow(for: s) } }
+    func keysChanged() {
+        makeMenus()
+        for s in sessions { s.keysChanged() }
+    }
+    /// Open the file of keys in the text editor; the core makes it when there is none.
+    func editKeys() {
+        guard let s = sessions.first(where: { !$0.service.stopped }) else { session { [weak self] _ in self?.editKeys() }; return }
+        s.ask("keymap", ["mac": true, "on": true]) { r in
+            guard let path = r.path else { return }
+            if !NSWorkspace.shared.open(URL(fileURLWithPath: path)) { s.say(fill("Your keys are in {path}", ["path": path])) }
+        }
+    }
+
     // ---- windows of the app's own ----
 
     private func window(_ title: String, _ view: some View) -> NSWindow {
@@ -102,11 +138,11 @@ import SwiftUI
         w.center()
         return w
     }
-    @objc func showKeys(_ sender: Any?) {
+    private func showKeys() {
         if keys == nil { keys = window("Keyboard shortcuts", KeysView()) }
         keys?.makeKeyAndOrderFront(nil)
     }
-    @objc func showSettings(_ sender: Any?) {
+    private func showSettings() {
         if settings == nil {
             let service = Service()
             keeper = service
@@ -122,19 +158,23 @@ import SwiftUI
         if w === settings { settings = nil; keeper?.end(); keeper = nil }
         if w === keys { keys = nil }
     }
-    @objc func about(_ sender: Any?) {
+    private func about() {
         NSApp.orderFrontStandardAboutPanel(options: [.credits: NSAttributedString(string: t("Transcribes recordings and lets you correct them, on your own computer."), attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])])
     }
     @objc func website(_ sender: Any?) { if let url = URL(string: "https://ravn.michelli.no") { NSWorkspace.shared.open(url) } }
 
     // ---- menus ----
 
-    /// An item of a menu.  Without a target it goes to the window in front, which says whether it can be done.
-    private func item(_ title: String, _ action: Selector?, _ key: String = "", _ held: NSEvent.ModifierFlags = .command, hidden: Bool = false) -> NSMenuItem {
-        let i = NSMenuItem(title: t(title), action: action, keyEquivalent: key)
-        if !key.isEmpty { i.keyEquivalentModifierMask = held }
-        // A second key for the same thing.
-        if hidden { i.isHidden = true; i.allowsKeyEquivalentWhenHidden = true }
+    /// One of the core's actions, with the key it has.
+    private func item(_ id: String, _ title: String? = nil) -> NSMenuItem {
+        let i = Commands.item(id, title)
+        Commands.shared.show(for: id, on: i)
+        return i
+    }
+    /// What only a Mac has in its menus.  Its key is the Mac's, unless the user or Ravn has it for something else.
+    private func own(_ title: String, _ action: Selector?, _ key: String = "") -> NSMenuItem {
+        let i = NSMenuItem(title: t(title), action: action, keyEquivalent: "")
+        if !key.isEmpty { Commands.shared.show(own: key, on: i) }
         return i
     }
     private func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
@@ -143,59 +183,47 @@ import SwiftUI
         i.submenu = m
         return i
     }
-    private func key(_ code: Int) -> String { UnicodeScalar(UInt32(code)).map { String(Character($0)) } ?? "" }
 
     private func makeMenus() {
         let line = { NSMenuItem.separator() }
-        let (up, down, left, right) = (key(NSUpArrowFunctionKey), key(NSDownArrowFunctionKey), key(NSLeftArrowFunctionKey), key(NSRightArrowFunctionKey))
-        let (f7, f8) = (key(NSF7FunctionKey), key(NSF8FunctionKey))
         let services = menu("Services", [])
-        let speakers = (1...9).map { n -> NSMenuItem in
-            let i = NSMenuItem(title: fill("Speaker {n}", ["n": String(n)]), action: #selector(Session.giveTo(_:)), keyEquivalent: String(n))
-            i.tag = n
-            return i
-        }
         let app = menu("Ravn", [
-            item("About Ravn", #selector(about(_:))), line(), item("Settings…", #selector(showSettings(_:)), ","), line(), services, line(),
-            item("Hide Ravn", #selector(NSApplication.hide(_:)), "h"), item("Hide others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
-            item("Show all", #selector(NSApplication.unhideAllApplications(_:))), line(), item("Quit Ravn", #selector(NSApplication.terminate(_:)), "q"),
+            item("about"), line(), item("settings", "Settings…"), item("keymap"), line(), services, line(),
+            own("Hide Ravn", #selector(NSApplication.hide(_:)), "cmd+h"), own("Hide others", #selector(NSApplication.hideOtherApplications(_:)), "alt+cmd+h"),
+            own("Show all", #selector(NSApplication.unhideAllApplications(_:))), line(), own("Quit Ravn", #selector(NSApplication.terminate(_:)), "cmd+q"),
         ])
         let file = menu("File", [
-            item("New window", #selector(newWindow(_:)), "n"), item("Open…", #selector(choose(_:)), "o"), item("Import a transcript…", #selector(importOne(_:)), "o", [.command, .shift]), line(),
-            item("Export…", #selector(Session.showExport(_:)), "e"), item("Earlier versions", #selector(Session.earlier(_:))), line(), item("Close", #selector(NSWindow.performClose(_:)), "w"),
+            own("New window", #selector(newWindow(_:)), "cmd+n"), item("open", "Open…"), item("import"), line(),
+            item("export", "Export…"), item("earlier"), item("another"), line(), item("close", "Close"),
         ])
         let edit = menu("Edit", [
-            item("Undo", #selector(Session.stepBack(_:)), "z"), item("Redo", #selector(Session.stepOn(_:)), "z", [.command, .shift]), line(),
-            item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Copy as a quote", #selector(Session.quote(_:)), "c", [.command, .shift]),
-            item("Paste", #selector(NSText.paste(_:)), "v"), item("Select all", #selector(NSText.selectAll(_:)), "a"), line(),
-            item("Find", #selector(Session.find(_:)), "f"), item("Find and replace", #selector(Session.findAndReplace(_:)), "f", [.command, .option]),
-            item("The next match", #selector(Session.findNext(_:)), "g"), item("The match before", #selector(Session.findBefore(_:)), "g", [.command, .shift]),
+            item("undo"), item("redo"), line(),
+            own("Cut", #selector(NSText.cut(_:)), "cmd+x"), own("Copy", #selector(NSText.copy(_:)), "cmd+c"), item("quote"),
+            own("Paste", #selector(NSText.paste(_:)), "cmd+v"), own("Select all", #selector(NSText.selectAll(_:)), "cmd+a"), line(),
+            item("find"), item("replace"), own("The next match", #selector(Session.findNext(_:)), "cmd+g"), own("The match before", #selector(Session.findBefore(_:)), "shift+cmd+g"), line(),
+            item("palette"),
+        ])
+        let look = menu("Text style", [
+            item("bold"), item("italic"), item("underline"), line(), item("mark-yellow"), item("mark-green"), item("mark-blue"), line(), item("plain"), line(),
+            item("larger"), item("smaller"), item("usual-size"), item("style"),
         ])
         let playing = menu("Playing", [
-            // Tab works in the text only: in a field it goes to the next one.
-            item("Play (Tab)", #selector(Session.playStop(_:)), "p", [.command, .option]), item("Play from the cursor", #selector(Session.playHere(_:)), "j"), item("Back to the sound", #selector(Session.backToSound(_:))), line(),
-            item("Back 5 seconds", #selector(Session.fiveBack(_:)), left, [.command, .option]), item("Forward 5 seconds", #selector(Session.fiveOn(_:)), right, [.command, .option]), line(),
-            item("Slower", #selector(Session.slower(_:)), "-", [.command, .control]), item("Faster", #selector(Session.faster(_:)), "+", [.command, .control]),
-            // Where + is typed with Shift.
-            item("Faster", #selector(Session.faster(_:)), "=", [.command, .control], hidden: true),
+            item("play", "Play (Tab)"), item("play-here"), own("Back to the sound", #selector(Session.backToSound(_:))), line(), item("back"), item("on"), item("slower"), item("faster"), line(),
+            item("timing"), item("fit"), line(), item("video"), item("subtitles"),
         ])
+        let speakers = (1...9).map { (n: Int) -> NSMenuItem in item("speaker-\(n)") }
         let turns: [NSMenuItem] = [
-            item("Previous turn", #selector(Session.turnBefore(_:)), up), item("Next turn", #selector(Session.turnAfter(_:)), down), line(),
-            item("Next doubtful word", #selector(Session.nextDoubt(_:)), f8, []), item("Previous doubtful word", #selector(Session.doubtBefore(_:)), f8, [.shift]),
-            item("Next doubtful word", #selector(Session.nextDoubt(_:)), "d", hidden: true), item("Previous doubtful word", #selector(Session.doubtBefore(_:)), "d", [.command, .shift], hidden: true), line(),
-            item("Checked to here", #selector(Session.checkedHere(_:)), "\r"), item("Uncheck from here", #selector(Session.notCheckedHere(_:)), "\r", [.command, .shift]),
-            item("First unchecked turn", #selector(Session.firstUnchecked(_:)), f7, []), line(),
-            item("Find the time of each word", #selector(Session.findTimes(_:))), line(),
-            item("Speaker", #selector(Session.whoHere(_:)), "k"),
+            own("Previous turn", #selector(Session.turnBefore(_:)), "cmd+up"), own("Next turn", #selector(Session.turnAfter(_:)), "cmd+down"), line(),
+            item("doubt"), item("doubt-back"), line(), item("checked"), item("unchecked"), item("go-on"), line(), own("Speaker", #selector(Session.whoHere(_:)), "cmd+k"),
         ]
         let transcript = menu("Transcript", turns + speakers)
         let windows = menu("Window", [
-            item("Minimise", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), item("Full screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]), line(),
-            item("Bring all to front", #selector(NSApplication.arrangeInFront(_:))),
+            own("Minimise", #selector(NSWindow.performMiniaturize(_:)), "cmd+m"), own("Zoom", #selector(NSWindow.performZoom(_:))), own("Full screen", #selector(NSWindow.toggleFullScreen(_:)), "ctrl+cmd+f"), line(),
+            own("Bring all to front", #selector(NSApplication.arrangeInFront(_:))),
         ])
-        let help = menu("Help", [item("Keyboard shortcuts", #selector(showKeys(_:)), "?"), item("Ravn on the web", #selector(website(_:)))])
+        let help = menu("Help", [item("keys"), own("Ravn on the web", #selector(website(_:)))])
         let bar = NSMenu()
-        for m in [app, file, edit, playing, transcript, windows, help] { bar.addItem(m) }
+        for m in [app, file, edit, look, playing, transcript, windows, help] { bar.addItem(m) }
         NSApp.mainMenu = bar
         NSApp.servicesMenu = services.submenu
         NSApp.windowsMenu = windows.submenu

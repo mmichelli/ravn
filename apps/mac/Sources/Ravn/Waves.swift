@@ -203,7 +203,7 @@ final class Whole: NSView {
     }
 }
 
-/// One of the two in the window; the session keeps them.
+/// A view the session keeps: the text with its picture, and the two that draw the sound.
 struct Drawn: NSViewRepresentable {
     let view: NSView
     func makeNSView(context: Context) -> NSView { view }
