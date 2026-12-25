@@ -171,7 +171,7 @@ enum Card { case timing, dress, picked }
         window?.title = s.title
         if s.path != was?.path || s.unsaved != was?.unsaved { window?.representedURL = FileManager.default.fileExists(atPath: s.path) ? URL(fileURLWithPath: s.path) : nil }
         window?.isDocumentEdited = s.unsaved
-        window?.subtitle = doing
+        showDoing()
         showDoubtful()
         if let path = s.recording, path != was?.recording {
             player.open(path, at: was == nil ? startAt : player.now)
@@ -225,9 +225,6 @@ enum Card { case timing, dress, picked }
     private func showStart(_ cursor: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self else { return }
-            // What was put under the title together with the toolbar got its room, and was not drawn.
-            self.window?.subtitle = ""
-            self.window?.subtitle = self.doing
             self.window?.makeFirstResponder(self.paper.page)
             let at = NSRange(location: min(cursor, self.paper.storage.length), length: 0)
             self.paper.page.setSelectedRange(at)
@@ -1193,6 +1190,14 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
         let title = fill("{n} doubtful", ["n": String(n)])
         if let item = bar.items.first(where: { $0.itemIdentifier.rawValue == "doubt" }), item.title != title { item.title = title }
     }
+    /// What Ravn is doing stands before the buttons.  Under the title, where a window has room for it, it was not drawn.
+    private func showDoing() {
+        guard let bar = window?.toolbar else { return }
+        let name = NSToolbarItem.Identifier("doing"), at = bar.items.firstIndex { $0.itemIdentifier == name }
+        if doing.isEmpty { if let at { bar.removeItem(at: at) }; return }
+        if at == nil { bar.insertItem(withItemIdentifier: name, at: 0) }
+        if let label = bar.items.first(where: { $0.itemIdentifier == name })?.view as? NSTextField, label.stringValue != doing { label.stringValue = doing }
+    }
     func windowDidResize(_ notification: Notification) { showDoubtful() }
     /// The keys are others: the tips say so.
     func keysChanged() { for item in window?.toolbar?.items ?? [] where Session.buttons[item.itemIdentifier.rawValue] != nil { item.toolTip = Commands.shared.tip(item.itemIdentifier.rawValue) } }
@@ -1205,9 +1210,17 @@ extension Session: NSWindowDelegate, NSMenuItemValidation, NSToolbarDelegate, NS
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         [NSToolbarItem.Identifier("open"), NSToolbarItem.Identifier("undo"), NSToolbarItem.Identifier("redo"), .flexibleSpace, NSToolbarItem.Identifier("find"), NSToolbarItem.Identifier("export")]
     }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) + [NSToolbarItem.Identifier("doubt")] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) + [NSToolbarItem.Identifier("doubt"), NSToolbarItem.Identifier("doing")] }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let id = itemIdentifier.rawValue
+        if id == "doing" {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier), label = NSTextField(labelWithString: doing)
+            label.textColor = .secondaryLabelColor
+            item.view = label
+            // The first to go when there is little room.
+            item.visibilityPriority = .low
+            return item
+        }
         guard let icon = Session.buttons[id] else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         item.label = Commands.title(id)
