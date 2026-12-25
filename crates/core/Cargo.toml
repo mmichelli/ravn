@@ -1,0 +1,16 @@
+[package]
+name = "ravn-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,575 @@
+//! The transcript, and what editing does to it.
+//!
+//! The text the user sees is the turns with a line break between them, so a
+//! line in the editor is a turn: Enter splits one, and Backspace at the start
+//! of one joins it to the turn before.  Positions are counted in characters
+//! from the start of that text.
+//!
+//! One rule holds all of it together: a word nobody touched keeps its time.
+//! Words that are typed or replaced share the time of what they replaced, so
+//! the sound still follows the text after any amount of correcting.
+
+use serde::{Deserialize, Serialize};
+
+/// A word: where it is in its turn's text, in characters, and when it was said, in seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "(usize, usize, f64, f64, f32)", into = "(usize, usize, f64, f64, f32)")]
+pub struct Word {
+    pub at: usize,
+    pub len: usize,
+    pub start: f64,
+    pub end: f64,
+    /// How sure the speech model was, from 0 to 1.  A word somebody typed is certain.
+    pub sure: f32,
+}
+
+impl From<(usize, usize, f64, f64, f32)> for Word {
+    fn from((at, len, start, end, sure): (usize, usize, f64, f64, f32)) -> Self { Word { at, len, start, end, sure } }
+}
+impl From<Word> for (usize, usize, f64, f64, f32) {
+    fn from(w: Word) -> Self { (w.at, w.len, w.start, w.end, w.sure) }
+}
+
+/// What one person said before somebody else did, or before the user pressed Enter.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Turn {
+    /// Which of [`Doc::speakers`] this is, if it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<usize>,
+    pub text: String,
+    #[serde(default)]
+    pub words: Vec<Word>,
+    /// When it starts and ends, for a turn with no words left in it.
+    pub start: f64,
+    pub end: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Speaker { pub name: String }
+
+/// What the editor must do to show what the transcript has become: at `at`,
+/// take `removed` characters away and put `inserted` there.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Change {
+    pub at: usize,
+    pub removed: usize,
+    pub inserted: String,
+    /// Where the cursor belongs afterwards.
+    pub cursor: usize,
+}
+
+/// Something that can be undone: these turns took the place of those.
+#[derive(Debug, Clone)]
+struct Step {
+    first: usize,
+    before: Vec<Turn>,
+    after: Vec<Turn>,
+    speakers_before: Vec<Speaker>,
+    speakers_after: Vec<Speaker>,
+    cursor_before: usize,
+    cursor_after: usize,
+    /// Where typing would go on, while this step is a run of typing.
+    typing: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Doc {
+    pub speakers: Vec<Speaker>,
+    pub turns: Vec<Turn>,
+    #[serde(skip)]
+    undo: Vec<Step>,
+    #[serde(skip)]
+    redo: Vec<Step>,
+}
+
+pub(crate) fn chars(s: &str) -> usize { s.chars().count() }
+fn byte(s: &str, at: usize) -> usize { s.char_indices().nth(at).map_or(s.len(), |(b, _)| b) }
+fn cut(s: &str, from: usize, to: usize) -> &str { &s[byte(s, from)..byte(s, to)] }
+
+/// The words of a text: where each starts, and how long it is.
+fn split(text: &str) -> Vec<(usize, usize)> {
+    let (mut words, mut from) = (Vec::new(), None);
+    let mut n = 0;
+    for (i, c) in text.chars().enumerate() {
+        n = i + 1;
+        match (c.is_whitespace(), from) {
+            (false, None) => from = Some(i),
+            (true, Some(f)) => { words.push((f, i - f)); from = None }
+            _ => {}
+        }
+    }
+    if let Some(f) = from { words.push((f, n - f)) }
+    words
+}
+
+impl Turn {
+    pub fn len(&self) -> usize { chars(&self.text) }
+    pub fn is_empty(&self) -> bool { self.text.is_empty() }
+    pub fn starts(&self) -> f64 { self.words.first().map_or(self.start, |w| w.start) }
+    pub fn ends(&self) -> f64 { self.words.last().map_or(self.end, |w| w.end) }
+    pub fn word(&self, w: &Word) -> &str { cut(&self.text, w.at, w.at + w.len) }
+
+    /// A turn from words as they were heard.
+    pub fn heard(speaker: Option<usize>, lang: &str, words: &[(String, f64, f64, f32)]) -> Turn {
+        let mut turn = Turn { speaker, lang: lang.into(), start: words.first().map_or(0.0, |w| w.1), end: words.last().map_or(0.0, |w| w.2), ..Turn::default() };
+        let mut at = 0;
+        for (text, start, end, sure) in words {
+            let text = text.trim();
+            if text.is_empty() { continue }
+            if at > 0 { turn.text.push(' '); at += 1 }
+            let len = chars(text);
+            turn.text.push_str(text);
+            turn.words.push(Word { at, len, start: *start, end: *end, sure: *sure });
+            at += len;
+        }
+        turn
+    }
+
+    /// Replace characters `from..to` with `new`, which has no line break in it.
+    /// Words that are neither changed nor joined to what is new keep their times.
+    fn replace(&mut self, from: usize, to: usize, new: &str) {
+        let added = chars(new);
+        let (starts, ends) = (self.starts(), self.ends());
+        let text = format!("{}{}{}", cut(&self.text, 0, from), new, cut(&self.text, to, self.len()));
+        // In the new text, what is untouched ends at `from` and starts again at `from + added`.
+        let found = split(&text);
+        let kept = |&(at, len): &(usize, usize)| -> Option<&Word> {
+            if at + len <= from {
+                self.words.iter().find(|w| w.at == at && w.len == len)
+            } else if at >= from + added {
+                let was = at - added - from + to;
+                self.words.iter().find(|w| w.at == was && w.len == len)
+            } else { None }
+        };
+        let mut words: Vec<Option<Word>> = found.iter().map(|f| kept(f).map(|w| Word { at: f.0, ..w.clone() })).collect();
+        // Each run of new words gets the time between the words on either side of it.
+        let mut i = 0;
+        while i < words.len() {
+            if words[i].is_some() { i += 1; continue }
+            let run = i..(i..words.len()).find(|&j| words[j].is_some()).unwrap_or(words.len());
+            let before = run.start.checked_sub(1).and_then(|j| words[j].as_ref());
+            let after = words.get(run.end).and_then(|w| w.as_ref());
+            // The time of the words these took the place of, where there were any.
+            let gone: Vec<&Word> = self.words.iter()
+                .filter(|w| before.is_none_or(|b| w.start >= b.end) && after.is_none_or(|a| w.end <= a.start)).collect();
+            let low = before.map_or(starts, |b| b.end);
+            let high = after.map_or(ends, |a| a.start).max(low);
+            let start = gone.first().map_or(low, |w| w.start).clamp(low, high);
+            let end = gone.last().map_or(high, |w| w.end).clamp(start, high);
+            let letters: usize = found[run.clone()].iter().map(|f| f.1).sum();
+            let mut t = start;
+            for j in run.clone() {
+                let share = (end - start) * found[j].1 as f64 / letters.max(1) as f64;
+                words[j] = Some(Word { at: found[j].0, len: found[j].1, start: t, end: t + share, sure: 1.0 });
+                t += share;
+            }
+            i = run.end;
+        }
+        (self.start, self.end) = (starts, ends);
+        self.text = text;
+        self.words = words.into_iter().flatten().collect();
+    }
+
+    /// Everything from character `at` on, as a turn of its own.
+    fn split_off(&mut self, at: usize) -> Turn {
+        let (starts, ends) = (self.starts(), self.ends());
+        // A word cut in two is two words, each with its part of the time.
+        if let Some(i) = self.words.iter().position(|w| w.at < at && at < w.at + w.len) {
+            let w = self.words[i].clone();
+            let left = at - w.at;
+            let mid = w.start + (w.end - w.start) * left as f64 / w.len as f64;
+            self.words[i] = Word { len: left, end: mid, ..w.clone() };
+            self.words.insert(i + 1, Word { at, len: w.len - left, start: mid, ..w });
+        }
+        let n = self.words.iter().position(|w| w.at >= at).unwrap_or(self.words.len());
+        let rest = cut(&self.text, at, self.len()).to_string();
+        // The space the cursor stood before would begin the new turn.
+        let trimmed = rest.trim_start();
+        let gap = chars(&rest) - chars(trimmed);
+        let words: Vec<Word> = self.words.split_off(n).into_iter().map(|w| Word { at: w.at - at - gap, ..w }).collect();
+        self.text = cut(&self.text, 0, at).trim_end().to_string();
+        let mid = words.first().map(|w| w.start).or(self.words.last().map(|w| w.end)).unwrap_or(ends);
+        let new = Turn { speaker: self.speaker, text: trimmed.to_string(), words, start: mid, end: ends, lang: self.lang.clone() };
+        (self.start, self.end) = (starts, mid);
+        new
+    }
+
+    /// Put `next` after this turn, in this speaker's voice.  Returns where the join is.
+    fn join(&mut self, next: Turn) -> usize {
+        let (starts, ends) = (self.starts(), next.ends());
+        let join = self.len();
+        let gap = usize::from(!self.text.is_empty() && !next.text.is_empty() && !self.text.ends_with(' ') && !next.text.starts_with(' '));
+        if gap == 1 { self.text.push(' ') }
+        self.text.push_str(&next.text);
+        self.words.extend(next.words.into_iter().map(|w| Word { at: w.at + join + gap, ..w }));
+        if self.speaker.is_none() { self.speaker = next.speaker }
+        (self.start, self.end) = (starts, ends);
+        join
+    }
+}
+
+impl Doc {
+    pub fn new(speakers: Vec<Speaker>, turns: Vec<Turn>) -> Doc { Doc { speakers, turns, ..Doc::default() } }
+
+    /// The whole text, a turn a line.
+    pub fn text(&self) -> String {
+        let mut out = String::with_capacity(self.turns.iter().map(|t| t.text.len() + 1).sum());
+        for (i, t) in self.turns.iter().enumerate() {
+            if i > 0 { out.push('\n') }
+            out.push_str(&t.text);
+        }
+        out
+    }
+
+    /// Where a turn starts in the text.
+    pub fn offset(&self, turn: usize) -> usize { self.turns[..turn.min(self.turns.len())].iter().map(|t| t.len() + 1).sum() }
+
+    /// The turn a character is in, and how far into it.
+    pub fn place(&self, at: usize) -> (usize, usize) {
+        let mut left = at;
+        for (i, t) in self.turns.iter().enumerate() {
+            let n = t.len();
+            if left <= n { return (i, left) }
+            left -= n + 1;
+        }
+        let last = self.turns.len().saturating_sub(1);
+        (last, self.turns.last().map_or(0, Turn::len))
+    }
+
+    /// The word that is being said at `time`, as a turn and a word in it: the last one that has begun.
+    pub fn word_at_time(&self, time: f64) -> Option<(usize, usize)> {
+        let after = self.turns.partition_point(|t| t.starts() <= time);
+        // An empty turn has nothing to show; the one before it has.
+        (0..after).rev().find_map(|i| {
+            let n = self.turns[i].words.partition_point(|w| w.start <= time);
+            n.checked_sub(1).map(|w| (i, w))
+        })
+    }
+
+    /// When the word at a character was said: the word it is in, or the next one.
+    pub fn time_at(&self, at: usize) -> f64 {
+        let (i, c) = self.place(at);
+        let Some(t) = self.turns.get(i) else { return 0.0 };
+        t.words.iter().find(|w| c < w.at + w.len).map_or_else(|| t.ends(), |w| w.start)
+    }
+
+    /// Where a word is in the text: its first character, and its length.
+    pub fn span(&self, turn: usize, word: usize) -> Option<(usize, usize)> {
+        let w = self.turns.get(turn)?.words.get(word)?;
+        Some((self.offset(turn) + w.at, w.len))
+    }
+
+    /// The user typed, pasted or deleted: at `at`, `removed` characters went and `new` came.
+    /// The editor may show something slightly different from what was typed (no doubled
+    /// space where turns meet); the change returned says what, from the text before.
+    pub fn edit(&mut self, at: usize, removed: usize, new: &str) -> Change {
+        if self.turns.is_empty() { self.turns.push(Turn::default()) }
+        let new = new.replace("\r\n", "\n").replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+        let ((first, from), (last, to)) = (self.place(at), self.place(at + removed));
+        let before: Vec<Turn> = self.turns[first..=last].to_vec();
+        let mut turn = before[0].clone();
+        let mut cursor = None;
+        let mut turns = Vec::new();
+        let mut lines = new.split('\n');
+        let head = lines.next().unwrap_or_default();
+        // Taking out and putting in is one replacement, so that what is new gets the time of what went.
+        if first == last { turn.replace(from, to, head) } else {
+            let end = before[last - first].clone();
+            let whole = turn.len();
+            let join = turn.join(end);
+            // Only the line break was taken away: the two are one turn, with a space between.
+            if removed == 1 && new.is_empty() { cursor = Some((0, join)) } else {
+                let gap = turn.len() - whole - before[last - first].len();
+                turn.replace(from, join + gap + to, head);
+            }
+        }
+        let mut c = from + chars(head);
+        for line in lines {
+            let mut rest = turn.split_off(c);
+            rest.replace(0, 0, line);
+            turns.push(std::mem::replace(&mut turn, rest));
+            c = chars(line);
+        }
+        turns.push(turn);
+        let cursor = cursor.unwrap_or((turns.len() - 1, c));
+
+        let start = self.offset(first);
+        let old: String = before.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+        let now: String = turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
+        let cursor = start + turns[..cursor.0].iter().map(|t| t.len() + 1).sum::<usize>() + cursor.1.min(turns[cursor.0].len());
+        // A run of typing is one step, up to the end of a word.
+        let letter = removed == 0 && chars(&new) == 1 && new != "\n";
+        let goes_on = letter && self.redo.is_empty() && self.undo.last().is_some_and(|s| s.typing == Some(at) && s.first == first && s.after.len() == 1);
+        self.turns.splice(first..=last, turns.iter().cloned());
+        let typing = (letter && !new.starts_with(char::is_whitespace)).then_some(cursor);
+        if goes_on {
+            let step = self.undo.last_mut().expect("just looked at");
+            step.after = turns;
+            step.cursor_after = cursor;
+            step.typing = typing;
+        } else {
+            self.push(Step { first, before, after: turns, speakers_before: self.speakers.clone(), speakers_after: self.speakers.clone(), cursor_before: at + removed, cursor_after: cursor, typing });
+        }
+        Change { cursor, ..difference(start, &old, &now) }
+    }
+
+    fn push(&mut self, step: Step) { self.undo.push(step); self.redo.clear() }
+
+    /// Change turns `first..first + n` in one step that can be undone.
+    fn step(&mut self, first: usize, n: usize, cursor: usize, change: impl FnOnce(&mut Vec<Speaker>, &mut Vec<Turn>)) -> Change {
+        let before = self.turns[first..first + n].to_vec();
+        let speakers_before = self.speakers.clone();
+        let mut after = before.clone();
+        change(&mut self.speakers, &mut after);
+        if after == before && self.speakers == speakers_before { return Change { at: cursor, cursor, ..Change::default() } }
+        self.turns.splice(first..first + n, after.iter().cloned());
+        let start = self.offset(first);
+        let done = Change { cursor, ..difference(start, &joined(&before), &joined(&after)) };
+        self.push(Step { first, before, after, speakers_before, speakers_after: self.speakers.clone(), cursor_before: cursor, cursor_after: cursor, typing: None });
+        done
+    }
+
+    /// Say who has these turns.
+    pub fn set_speaker(&mut self, turns: std::ops::RangeInclusive<usize>, speaker: Option<usize>, cursor: usize) -> Change {
+        let (first, last) = (*turns.start(), (*turns.end()).min(self.turns.len().saturating_sub(1)));
+        if first > last || self.turns.is_empty() { return Change::default() }
+        self.step(first, last - first + 1, cursor, |_, all| for t in all { t.speaker = speaker })
+    }
+
+    /// The speaker of this name, added when there is none.
+    pub fn speaker_named(&mut self, name: &str) -> usize {
+        let name = name.trim();
+        self.speakers.iter().position(|s| s.name.to_lowercase() == name.to_lowercase()).unwrap_or_else(|| {
+            self.speakers.push(Speaker { name: name.into() });
+            self.speakers.len() - 1
+        })
+    }
+
+    /// Give a speaker another name, everywhere.  A name somebody else has makes the two one person.
+    pub fn rename_speaker(&mut self, speaker: usize, name: &str, cursor: usize) -> Change {
+        let name = name.trim().to_string();
+        if name.is_empty() || speaker >= self.speakers.len() { return Change { at: cursor, cursor, ..Change::default() } }
+        let same = self.speakers.iter().position(|s| s.name.to_lowercase() == name.to_lowercase()).filter(|&i| i != speaker);
+        let n = self.turns.len();
+        self.step(0, n, cursor, |speakers, turns| match same {
+            Some(other) => for t in turns { if t.speaker == Some(speaker) { t.speaker = Some(other) } },
+            None => speakers[speaker].name = name,
+        })
+    }
+
+    /// Replace every one of these places (first character, length) with `new`, as one step.
+    pub fn replace_all(&mut self, places: &[(usize, usize)], new: &str, cursor: usize) -> Change {
+        if self.turns.is_empty() || new.contains('\n') { return Change { at: cursor, cursor, ..Change::default() } }
+        let mut spots: Vec<(usize, usize, usize)> = places.iter().map(|&(at, len)| { let (t, c) = self.place(at); (t, c, len) }).collect();
+        spots.sort_unstable();
+        let n = self.turns.len();
+        self.step(0, n, cursor, |_, turns| for &(t, c, len) in spots.iter().rev() {
+            let end = (c + len).min(turns[t].len());
+            turns[t].replace(c, end, new);
+        })
+    }
+
+    pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
+    pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
+
+    pub fn undo(&mut self) -> Option<Change> {
+        let mut step = self.undo.pop()?;
+        step.typing = None;
+        self.speakers = step.speakers_before.clone();
+        let change = self.swap(step.first, step.after.len(), &step.before, step.cursor_before);
+        self.redo.push(step);
+        Some(change)
+    }
+
+    pub fn redo(&mut self) -> Option<Change> {
+        let step = self.redo.pop()?;
+        self.speakers = step.speakers_after.clone();
+        let change = self.swap(step.first, step.before.len(), &step.after, step.cursor_after);
+        self.undo.push(step);
+        Some(change)
+    }
+
+    fn swap(&mut self, first: usize, n: usize, with: &[Turn], cursor: usize) -> Change {
+        let old = joined(&self.turns[first..first + n]);
+        self.turns.splice(first..first + n, with.iter().cloned());
+        Change { cursor, ..difference(self.offset(first), &old, &joined(with)) }
+    }
+}
+
+fn joined(turns: &[Turn]) -> String { turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n") }
+
+/// The smallest change that makes `new` of `old`, which starts at `start`.
+fn difference(start: usize, old: &str, new: &str) -> Change {
+    let (a, b): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    Change { at: start + head, removed: a.len() - head - tail, inserted: b[head..b.len() - tail].iter().collect(), cursor: 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(speaker: usize, from: f64, text: &str) -> Turn {
+        let words: Vec<_> = text.split(' ').enumerate().map(|(i, w)| (w.to_string(), from + i as f64, from + i as f64 + 0.8, 0.5)).collect();
+        Turn::heard(Some(speaker), "en", &words)
+    }
+    fn doc() -> Doc {
+        Doc::new(vec![Speaker { name: "Speaker 1".into() }, Speaker { name: "Speaker 2".into() }],
+            vec![said(0, 0.0, "we met in tromso last year"), said(1, 10.0, "yes it was cold")])
+    }
+    fn times(t: &Turn) -> Vec<(String, f64, f64)> { t.words.iter().map(|w| (t.word(w).to_string(), w.start, w.end)).collect() }
+    /// Words are where the text has them, in order, and never overlap in time.
+    fn sound(d: &Doc) {
+        for t in &d.turns {
+            assert_eq!(t.words.iter().map(|w| (w.at, w.len)).collect::<Vec<_>>(), split(&t.text), "in {:?}", t.text);
+            for p in t.words.windows(2) { assert!(p[0].end <= p[1].start + 1e-9, "{p:?} in {:?}", t.text) }
+            for w in &t.words { assert!(w.start <= w.end, "{w:?}") }
+        }
+    }
+    /// Do an edit in the document and in a plain text beside it: the change returned must give the same.
+    fn apply(text: &str, c: &Change) -> String { format!("{}{}{}", cut(text, 0, c.at), c.inserted, cut(text, c.at + c.removed, chars(text))) }
+
+    #[test]
+    fn a_corrected_word_keeps_its_time_and_so_does_every_other() {
+        let mut d = doc();
+        d.edit(10, 6, "Tromsø");
+        assert_eq!(d.turns[0].text, "we met in Tromsø last year");
+        assert_eq!(times(&d.turns[0])[2..5], [("in".into(), 2.0, 2.8), ("Tromsø".into(), 3.0, 3.8), ("last".into(), 4.0, 4.8)]);
+        assert_eq!(d.turns[0].words[3].sure, 1.0);
+        assert_eq!(d.turns[0].words[2].sure, 0.5);
+        sound(&d);
+    }
+
+    #[test]
+    fn typing_letter_by_letter_ends_where_replacing_at_once_does() {
+        let mut d = doc();
+        d.edit(10, 6, "");
+        for (i, c) in "Tromsø".chars().enumerate() { d.edit(10 + i, 0, &c.to_string()); }
+        assert_eq!(d.turns[0].text, "we met in Tromsø last year");
+        let w = &d.turns[0].words[3];
+        assert!(w.start >= 2.8 && w.end <= 4.0, "between its neighbours: {w:?}");
+        sound(&d);
+        // The run of typing is one step, the deletion another.
+        d.undo();
+        assert_eq!(d.turns[0].text, "we met in  last year");
+        d.undo();
+        assert_eq!(d.turns[0], doc().turns[0]);
+    }
+
+    #[test]
+    fn two_words_for_one_share_its_time() {
+        let mut d = doc();
+        d.edit(10, 6, "northern Norway");
+        let t = times(&d.turns[0]);
+        assert_eq!((t[3].0.as_str(), t[3].1), ("northern", 3.0));
+        assert_eq!((t[4].0.as_str(), t[4].2), ("Norway", 3.8));
+        assert_eq!(t[3].2, t[4].1);
+        sound(&d);
+    }
+
+    #[test]
+    fn enter_makes_two_turns_and_backspace_makes_them_one_again() {
+        let mut d = doc();
+        let text = d.text();
+        let c = d.edit(16, 0, "\n");
+        assert_eq!(d.text(), "we met in tromso\nlast year\nyes it was cold");
+        assert_eq!(apply(&text, &c), d.text());
+        assert_eq!(c.cursor, 17);
+        assert_eq!((d.turns[1].speaker, d.turns[1].starts()), (Some(0), 4.0));
+        sound(&d);
+        let text = d.text();
+        let c = d.edit(16, 1, "");
+        assert_eq!(apply(&text, &c), d.text());
+        assert_eq!(d.turns, doc().turns);
+        assert_eq!(c.cursor, 16);
+    }
+
+    #[test]
+    fn a_word_cut_in_two_is_two_words_with_a_part_of_the_time_each() {
+        let mut d = doc();
+        d.edit(13, 0, "\n");
+        assert_eq!(d.turns[0].text, "we met in tro");
+        assert_eq!(d.turns[1].text, "mso last year");
+        assert!((d.turns[0].ends() - 3.4).abs() < 1e-9 && (d.turns[1].starts() - 3.4).abs() < 1e-9);
+        sound(&d);
+    }
+
+    #[test]
+    fn deleting_across_turns_joins_what_is_left() {
+        let mut d = doc();
+        let text = d.text();
+        let c = d.edit(17, 17, "");
+        assert_eq!(d.turns.len(), 1);
+        assert_eq!(apply(&text, &c), d.text());
+        sound(&d);
+        d.undo();
+        assert_eq!(d.turns, doc().turns);
+    }
+
+    #[test]
+    fn a_name_somebody_has_already_makes_them_one_person_and_can_be_undone() {
+        let mut d = doc();
+        d.rename_speaker(1, "Kari", 0);
+        assert_eq!(d.speakers[1].name, "Kari");
+        d.rename_speaker(0, "kari", 0);
+        assert!(d.turns.iter().all(|t| t.speaker == Some(1)));
+        d.undo();
+        assert_eq!(d.turns[0].speaker, Some(0));
+        d.undo();
+        assert_eq!(d.speakers[1].name, "Speaker 2");
+        d.redo();
+        assert_eq!(d.speakers[1].name, "Kari");
+    }
+
+    #[test]
+    fn replacing_everywhere_is_one_step_and_keeps_the_times() {
+        let mut d = Doc::new(vec![], vec![said(0, 0.0, "nav said nav would"), said(0, 9.0, "ask nav")]);
+        let c = d.replace_all(&[(0, 3), (9, 3), (23, 3)], "NAV", 5);
+        assert_eq!(d.text(), "NAV said NAV would\nask NAV");
+        assert_eq!(c.cursor, 5);
+        assert_eq!(d.turns[1].words[1].start, 10.0);
+        sound(&d);
+        d.undo();
+        assert_eq!(d.text(), "nav said nav would\nask nav");
+    }
+
+    #[test]
+    fn the_sound_and_the_text_find_each_other() {
+        let d = doc();
+        assert_eq!(d.word_at_time(3.5), Some((0, 3)));
+        assert_eq!(d.word_at_time(9.9), Some((0, 5)), "in a pause, the last word said");
+        assert_eq!(d.word_at_time(10.0), Some((1, 0)));
+        assert_eq!(Doc::default().word_at_time(1.0), None);
+        assert_eq!(d.time_at(11), 3.0);
+        assert_eq!(d.time_at(d.offset(1)), 10.0);
+        assert_eq!(d.span(1, 1), Some((31, 2)));
+    }
+
+    /// Ten thousand edits of every kind, at random: the editor's copy never drifts from the
+    /// document, times stay in order, and undoing everything gives back the first text.
+    #[test]
+    fn whatever_is_done_the_editor_and_the_transcript_agree() {
+        let mut seed = 7u64;
+        let mut next = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % n.max(1) as u64) as usize };
+        let pieces = ["a", "å", " ", "\n", "Bodø ", "to ord", "x\ny z", "", "  ", "🙂", "\n\n"];
+        for _ in 0..200 {
+            let mut d = doc();
+            let (first, mut text) = (d.turns.clone(), d.text());
+            for _ in 0..50 {
+                let n = chars(&text);
+                let change = match next(12) {
+                    0 => d.undo(), 1 => d.redo(),
+                    _ => { let at = next(n + 1); let gone = if next(2) == 0 { 0 } else { next((n - at).min(12) + 1) }; Some(d.edit(at, gone, pieces[next(pieces.len())])) }
+                };
+                if let Some(c) = change { text = apply(&text, &c); assert!(c.cursor <= chars(&text)) }
+                assert_eq!(text, d.text());
+                sound(&d);
+            }
+            while let Some(c) = d.undo() { text = apply(&text, &c) }
+            assert_eq!((d.turns, text), (first.clone(), joined(&first)));
+        }
+    }
+}
