@@ -173,7 +173,24 @@ public sealed partial class MainWindow
         back.ValueChanged += (_, e) => { if (double.IsNaN(e.NewValue)) { back.Value = stepBack; return; } stepBack = e.NewValue; Ask("settings", new JsonObject { ["step_back"] = stepBack }); };
         var own = new ToggleSwitch { Header = T("The computer's colours"), IsOn = !Theme.Own };
         own.Toggled += (_, _) => Ask("settings", new JsonObject { ["computer_colours"] = own.IsOn });
-        var parts = new List<UIElement> { back, own, Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14), Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
+        var voices = new StackPanel { Spacing = 8 };
+        void ShowVoices(JsonNode said)
+        {
+            var names = said["voices"]?.AsArray().Select(n => n!.GetValue<string>()).ToList() ?? new();
+            voices.Children.Clear();
+            voices.Children.Add(new TextBlock { Text = T("Voices Ravn knows") });
+            var about = Quiet(T(names.Count == 0 ? "Nobody. To know somebody again in later recordings, click their name in a transcript." : "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer."), 14);
+            (about.TextWrapping, about.MaxWidth, about.HorizontalAlignment) = (TextWrapping.Wrap, 440, HorizontalAlignment.Left);
+            voices.Children.Add(about);
+            foreach (var name in names)
+            {
+                var forget = Worded("Forget", () => Ask("voices", new JsonObject { ["forget"] = name }, ShowVoices));
+                AutomationProperties.SetName(forget, $"{T("Forget")} {name}");
+                voices.Children.Add(Beside(new Grid { ColumnSpacing = 12 }, 0, new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }, forget));
+            }
+        }
+        Ask("voices", null, ShowVoices);
+        var parts = new List<UIElement> { back, voices, own, Quiet(T("In place of Ravn's own, from the next time Ravn is opened."), 14), Said("Transcripts are saved beside their recordings. When you delete one, delete its earlier versions here too.") };
         foreach (var (name, folder) in new[] { ("Earlier versions", "versions"), ("Speech models", "models") })
         {
             var path = hello?["folders"]?[folder]?.GetValue<string>() ?? Path.Combine(App.Data, folder);

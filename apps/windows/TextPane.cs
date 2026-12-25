@@ -2,8 +2,13 @@
 //
 // One box, and not a list with a box for each turn: a selection can go over many turns (to give them to
 // somebody, to quote or delete them), the arrow keys and Narrator read on from turn to turn, and Enter and
-// Backspace at the edge of a turn are nothing special.  Rich edit is made for long texts: a letter typed in
-// ten hours of speech (3600 lines, 400 000 characters) lays out its own line and no other.
+// Backspace at the edge of a turn are nothing special.  A letter typed in
+// a long text lays out its own line and no other.
+//
+// But opening ten hours of speech (7000 lines, 750 000 letters), making the window wider, or asking where something is
+// takes all of the text, and so the box holds only the lines in sight and some screens to both sides (Sheet.cs).  It is
+// given others as they are scrolled to, and the scroll bar is one of our own, for all of it.  Outside this file, and in what is
+// public here, places are counted in the whole text; `In` makes them the box's.
 //
 // The box holds plain text and nothing else.  Who speaks, the time, the words the model was unsure of,
 // what was found and the word being said are drawn on a canvas behind it, and only for the lines on screen.
@@ -15,6 +20,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -64,20 +70,37 @@ public sealed partial class TextPane : Grid
     public event Action? Edited;
     public event Action<int, Point>? WhoAsked;
     /// The text has been scrolled.
-    public event Action? Scrolls;
+    public event Action? Scrolls, UserScrolls;
 
     public List<Row> Rows { get; } = new();
-    public IReadOnlyList<(int At, int Length)> Found { get; set; } = Array.Empty<(int, int)>();
+    public IReadOnlyList<(int At, int Length)> Found { get => found; set { found = value; since.Clear(); } }
+    private IReadOnlyList<(int At, int Length)> found = Array.Empty<(int, int)>();
+    /// What has been typed since it was looked for.  There may be a match for every tenth letter, and only those in sight are moved.
+    private readonly List<Edit> since = new();
+    public void Moved(Edit edit) { if (found.Count > 0) since.Add(edit); }
+    private (int From, int To) Match(int i)
+    {
+        var (a, z) = (found[i].At, found[i].At + found[i].Length);
+        foreach (var edit in since) (a, z) = edit.Kept(a, z);
+        return (a, z);
+    }
     /// Where the one is that the user has gone to.
     public int Gone { get; set; } = -1;
     private (int At, int Length)? saying;
-    private string text = "";
+    private readonly Sheet sheet;
+    private readonly Selected reach = new();
+    private int choice = -1;      // the part that is in the box
+    private string text = "";     // what is in the box, and where its lines begin
     private int[] starts = { 0 };
     private double from, to;   // what is drawn: from here to there, counted from the top of the text
-    private bool changed, drawing;
+    private bool changed, drawing, loading, dragging;
+    private readonly ScrollBar bar = new() { Orientation = Orientation.Vertical, IndicatorMode = ScrollingIndicatorMode.MouseIndicator, HorizontalAlignment = HorizontalAlignment.Right, SmallChange = 200, IsTabStop = false };
+    /// Everything typed has been sent and answered, and the box may be given another part.  The window says so.
+    public Func<bool> Still = () => true;
 
-    public TextPane()
+    public TextPane(Sheet sheet)
     {
+        this.sheet = sheet;
         MaxWidth = Margins + Box.Padding.Left + 740 + Box.Padding.Right;
         ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Margins) });
         ColumnDefinitions.Add(new ColumnDefinition());
@@ -95,11 +118,20 @@ public sealed partial class TextPane : Grid
         behind.SizeChanged += (_, e) => behind.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
         SetColumnSpan(behind, 2);
         SetColumn(Box, 1);
-        foreach (var part in new UIElement[] { behind, edge, Box }) Children.Add(part);
+        SetColumn(bar, 1);
+        foreach (var part in new UIElement[] { behind, edge, Box, bar }) Children.Add(part);
+        ScrollViewer.SetVerticalScrollBarVisibility(Box, ScrollBarVisibility.Hidden);
+        bar.Scroll += (_, e) =>
+        {
+            dragging = e.ScrollEventType == ScrollEventType.ThumbTrack;
+            UserScrolls?.Invoke();
+            if (!going) Later(() => { going = false; GoTo(goal); });
+            (going, goal) = (true, e.NewValue);
+        };
 
         Box.TextChanging += (_, e) => { if (e.IsContentChanging) changed = true; };
         Box.TextChanged += (_, _) => { if (!changed) return; changed = false; Edited?.Invoke(); };
-        Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, _) => { Follow(); Scrolls?.Invoke(); }; Later(Dress); };
+        Box.Ready += () => { if (Box.Scroll is { } s) s.ViewChanged += (_, e) => { Slide(resting: !e.IsIntermediate); Follow(); Scrolls?.Invoke(); }; Later(Dress); };
         Box.SizeChanged += (_, _) => Draw();
         Box.ActualThemeChanged += (_, _) => Dress();
         // A contrast theme, or a larger text, chosen while the window is open.
@@ -107,6 +139,9 @@ public sealed partial class TextPane : Grid
         Windows11.TextScaleFactorChanged += (_, _) => DispatcherQueue.TryEnqueue(Dress);
 
         edge.Tapped += (_, e) => { var at = e.GetPosition(edge); if (LineAt(at.Y) is { } line) WhoAsked?.Invoke(line, at); };
+        // What is selected may go on outside the box.
+        Box.CopyingToClipboard += (_, e) => { e.Handled = Crossing; if (e.Handled) Copy(); };
+        Box.CuttingToClipboard += (_, e) => { e.Handled = Crossing; if (!e.Handled || !Copy() || !Home()) return; Box.Document.Selection.SetText(TextSetOptions.None, ""); };
         edge.PointerWheelChanged += (_, e) => { Box.Scroll?.ChangeView(null, Scrolled - e.GetCurrentPoint(edge).Properties.MouseWheelDelta, null); e.Handled = true; };
     }
     public FrameworkElement Beside => edge;
@@ -124,55 +159,155 @@ public sealed partial class TextPane : Grid
         return s.Replace('\r', '\n').Replace('\v', '\n');
     }
 
-    /// The box has this text now, line for line what `Rows` tells of.
+    /// The box has this text now.
     public void Has(string now)
     {
         if (ReferenceEquals(now, text)) return;
         text = now;
-        var at = new List<int>(Rows.Count + 1) { 0 };
+        var at = new List<int> { 0 };
         for (var i = now.IndexOf('\n'); i >= 0; i = now.IndexOf('\n', i + 1)) at.Add(i + 1);
         starts = at.ToArray();
     }
 
-    public void Open(string whole)
+    /// Have the box show what the sheet says, and select from one place to another.  What is on screen stays where it is.
+    public void Show(string now, string wanted, (int Anchor, int Active) ends)
     {
-        Box.Document.SetText(TextSetOptions.None, whole.Replace('\n', '\r'));
-        changed = false;
-        Has(whole);
-        Dress();
-    }
-
-    /// Change a part of it.  The selection stays by its words, and what is on screen stays where it is.
-    public void Put(Edit edit)
-    {
-        var (a, z) = Selected;
-        var was = Scrolled;
-        Box.Document.BatchDisplayUpdates();
-        try
+        if (sheet.Choice != choice) Load(wanted);
+        else if (Sheet.Difference(now, wanted, wanted.Length) is { } edit)
         {
-            Box.Document.GetRange(edit.At, edit.At + edit.Removed).SetText(TextSetOptions.None, edit.Text.Replace('\n', '\r'));
-            if (Selected != (edit.Moved(a), edit.Moved(z))) Box.Document.Selection.SetRange(edit.Moved(a), edit.Moved(z));
+            var was = Scrolled;
+            Box.Document.BatchDisplayUpdates();
+            try { Box.Document.GetRange(edit.At, edit.At + edit.Removed).SetText(TextSetOptions.None, edit.Text.Replace('\n', '\r')); }
+            finally { Box.Document.ApplyDisplayUpdates(); }
+            if (Scrolled != was) Box.Scroll?.ChangeView(null, was, null, true);
         }
-        finally { Box.Document.ApplyDisplayUpdates(); }
-        if (Scrolled != was) Box.Scroll?.ChangeView(null, was, null, true);
+        Has(wanted);
+        // The box lets what is put in at the end of a selection be part of it.
+        if (Ends != ends || Crossing) Ends = ends;
     }
 
-    public (int From, int To) Selected
+    public bool IsEmpty => choice < 0;
+    public void Open() => Load(sheet.Shown);
+
+    /// Give the box another part.
+    private void Load(string part)
     {
-        get { var s = Box.Document.Selection; return (Math.Min(s.StartPosition, s.EndPosition), Math.Max(s.StartPosition, s.EndPosition)); }
+        choice = sheet.Choice;
+        Box.Document.BatchDisplayUpdates();
+        try { Box.Document.SetText(TextSetOptions.None, part.Replace('\n', '\r')); Has(part); Dress(); }
+        finally { Box.Document.ApplyDisplayUpdates(); }
     }
-    /// The end of the selection: where the cursor is after typing.
+
+    /// Have the part around a line in the box, with what is in sight where it is.  False: it is not possible just now.
+    private bool Bring(int line)
+    {
+        if (!Still()) return false;
+        var (ends, top) = (Ends, Top);
+        var height = Foot(In(top)).Y - Scrolled;
+        if (!sheet.Around(line)) return true;
+        Load(sheet.Shown);
+        Ends = ends;
+        if (Holds(top)) Put(() => Foot(In(top)).Y - height);
+        return true;
+    }
+
+    /// Scroll to where something is, when the box has laid out what it was given.
+    private void Put(Func<double> to)
+    {
+        void Go() { if (Box.Scroll is { } s && Math.Abs(s.VerticalOffset - Math.Max(0, to())) > 0.5) s.ChangeView(null, Math.Max(0, to()), null, true); }
+        loading = true;
+        Box.UpdateLayout();
+        Go();
+        // It may not have known yet how high its text is.  By then it may also have another part.
+        var part = choice;
+        Later(() => { if (part == choice) Go(); loading = false; Follow(); });
+    }
+
+    /// When the edge of the part comes near: at once if it is a screen away, and with a good margin when the scrolling rests.
+    private void Slide(bool resting)
+    {
+        if (loading || Box.Scroll is not { } scroll) return;
+        var near = Seen * (resting ? 2 : 1);
+        if ((sheet.First > 0 && Scrolled < near) || (sheet.MoreAfter && scroll.ExtentHeight - Scrolled - Seen < near) || (resting && sheet.TooLong)) Bring(Line((int)PlaceAt(Scrolled + Seen / 2)));
+    }
+
+    /// Before a key that types or moves the cursor: the cursor may be in a part that has been scrolled away from.  What is
+    /// selected outside the box is typed over too, so it is kept until the typing is seen.  False: the box does not have the
+    /// place yet, and the key would land in another.
+    public bool Home()
+    {
+        var still = Still();
+        var line = Line(Ends.Active);
+        var here = line - sheet.First;
+        if (still && ((here < 30 && sheet.First > 0) || (here > starts.Length - 30 && sheet.MoreAfter)))
+        {
+            Bring(line);
+            var at = Ends.Active;
+            if (Holds(at) && Foot(In(at)).Y is var y && (y - Rise < Scrolled || y > Scrolled + Seen)) Reveal(at);
+        }
+        Over = still && Crossing ? Selected : null;
+        return Holds(Ends.Active);
+    }
+    public (int From, int To)? Over { get; set; }
+
+    /// What is selected, from the end that stays to the end that moves with Shift.
+    public (int Anchor, int Active) Ends
+    {
+        get
+        {
+            var s = Box.Document.Selection;
+            return reach.Read(Math.Min(s.StartPosition, text.Length), Math.Min(s.EndPosition, text.Length), s.Options.HasFlag(SelectionOptions.StartActive), sheet.From, text.Length);
+        }
+        set
+        {
+            var (a, z, back) = reach.Set(value.Anchor, value.Active, sheet.From, text.Length);
+            var s = Box.Document.Selection;
+            s.SetRange(a, z);
+            if (back && a < z) s.Options |= SelectionOptions.StartActive;
+        }
+    }
+    public (int From, int To) Selected { get { var (a, z) = Ends; return (Math.Min(a, z), Math.Max(a, z)); } }
+    private bool Crossing => Selected is var (a, z) && a < z && (!Holds(a) || !Holds(z));
+    /// The end of the selection: where the cursor is after typing.  And the same in the box's own places.
     public int Cursor => Selected.To;
+    public int Caret => Math.Min(Box.Document.Selection.EndPosition, text.Length);
+
+    /// Any part of the text.
+    public string Words(int from, int to) => Holds(from) && Holds(to) ? text[In(from)..In(to)] : sheet.Whole.Text(from, to);
+
+    /// False: another program has the clipboard just now, and nothing may be cut.
+    private bool Copy()
+    {
+        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        data.SetText(Words(Selected.From, Selected.To).Replace("\n", "\r\n"));
+        try { Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data); return true; }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
+    }
 
     public void Select(int at, int length = 0, bool show = true)
     {
-        Box.Document.Selection.SetRange(at, at + length);
         if (show) Reveal(at);
+        Ends = (at, at + length);
     }
 
-    public int Line(int at) { var i = Array.BinarySearch(starts, at); return i >= 0 ? i : ~i - 1; }
-    public int Start(int line) => starts[Math.Clamp(line, 0, starts.Length - 1)];
-    public int Lines => starts.Length;
+    private int In(int at) => at - sheet.From;
+    private bool Holds(int at) => at >= sheet.From && at <= sheet.From + text.Length;
+    /// How much longer the text is than the core has said.
+    private int Ahead => text.Length - sheet.Shown.Length + sheet.Ahead;
+    public int Length => sheet.Whole.Length + Ahead;
+    public int Line(int at)
+    {
+        if (at < sheet.From) return sheet.Whole.Line(at);
+        if (at > sheet.From + text.Length) return sheet.Whole.Line(at - Ahead);
+        var i = Array.BinarySearch(starts, In(at));
+        return sheet.First + (i >= 0 ? i : ~i - 1);
+    }
+    public int Start(int line)
+    {
+        var i = line - sheet.First;
+        return i < 0 ? sheet.Whole.Start(line) : i < starts.Length ? sheet.From + starts[i] : sheet.Whole.Start(line) + Ahead;
+    }
+    public int Lines => sheet.Whole.Lines;
 
     // ---- where things are ----
 
@@ -184,7 +319,7 @@ public sealed partial class TextPane : Grid
     private static double Rise => 18 * Larger;
     private static double Tall => 23 * Larger;
 
-    /// The foot of a character, from the top left of the text.
+    /// The foot of a character of the box's, from the top left of its text.
     private Point Foot(int at)
     {
         Box.Document.GetRange(at, at).GetPoint(HorizontalCharacterAlignment.Left, VerticalCharacterAlignment.Baseline, PointOptions.ClientCoordinates | PointOptions.AllowOffClient, out var place);
@@ -204,11 +339,45 @@ public sealed partial class TextPane : Grid
     {
         if (Rows.Count == 0) return null;
         y += Scrolled;
-        return Math.Clamp(Last(starts.Length, i => Foot(starts[i]).Y - Rise <= y), 0, Rows.Count - 1);
+        return Math.Clamp(sheet.First + Last(starts.Length, i => Foot(starts[i]).Y - Rise <= y), 0, Rows.Count - 1);
     }
+    /// The beginning of the first line in sight.
+    private int Top => sheet.From + starts[Math.Max(0, Last(starts.Length, i => Foot(starts[i]).Y - Rise <= Scrolled))];
+
+    // The scroll bar counts letters, as nobody knows how high the lines are that are not in the box.
+
+    /// Where a line of the box's begins and ends in height.
+    private (double From, double To) High(int i) => (Foot(starts[i]).Y - Rise, i + 1 < starts.Length ? Foot(starts[i + 1]).Y - Rise : Foot(text.Length).Y - Rise + Tall);
+    private double PlaceAt(double y)
+    {
+        var i = Math.Max(0, Last(starts.Length, n => Foot(starts[n]).Y - Rise <= y));
+        var (from, to) = High(i);
+        var end = i + 1 < starts.Length ? starts[i + 1] : text.Length;
+        return sheet.From + starts[i] + Math.Clamp((y - from) / Math.Max(1, to - from), 0, 1) * (end - starts[i]);
+    }
+    private void ShowBar()
+    {
+        if (dragging || Box.Scroll is null) return;
+        var (a, z) = (PlaceAt(Scrolled), PlaceAt(Scrolled + Seen));
+        (bar.Maximum, bar.ViewportSize, bar.LargeChange) = (Math.Max(0, Length - (z - a)), z - a, Math.Max(1, z - a));
+        bar.Value = !sheet.MoreAfter && Scrolled + Seen >= Box.Scroll.ExtentHeight - 1 ? bar.Maximum : a;
+        bar.Visibility = bar.Maximum < 1 ? Visibility.Collapsed : Visibility.Visible;
+    }
+    private double goal;
+    private bool going;
+    private void GoTo(double place)
+    {
+        var line = Line((int)place);
+        if (!Near(line) && !Bring(line)) return;
+        var i = Math.Clamp(line - sheet.First, 0, starts.Length - 1);
+        var part = (place - Start(line)) / Math.Max(1, Start(line + 1) - Start(line));
+        Put(() => { var (from, to) = High(i); return from + Math.Clamp(part, 0, 1) * (to - from); });
+    }
+    /// Whether a line is in the box, and not at an edge of it with more behind.
+    private bool Near(int line) => line - sheet.First is var i && i < starts.Length && (i >= 30 || sheet.First == 0) && i >= 0 && (i < starts.Length - 30 || !sheet.MoreAfter);
 
     /// The height in the pane of the foot of a character.
-    public double HeightOf(int at) => Math.Clamp(Foot(at).Y - Scrolled, 0, ActualHeight);
+    public double HeightOf(int at) => Math.Clamp(Foot(Math.Clamp(In(at), 0, text.Length)).Y - Scrolled, 0, ActualHeight);
 
     /// The character at a point in the box.
     public int CharacterAt(Point p)
@@ -216,14 +385,24 @@ public sealed partial class TextPane : Grid
         var (x, y) = (p.X + Margins, p.Y + Scrolled);
         var row = Math.Max(0, Last(text.Length + 1, i => Foot(i).Y - Rise <= y));
         var foot = Foot(row).Y;
-        return Math.Max(0, Last(row + 1, i => { var at = Foot(i); return at.Y < foot - 2 || at.X <= x; }));
+        return sheet.From + Math.Max(0, Last(row + 1, i => { var at = Foot(i); return at.Y < foot - 2 || at.X <= x; }));
     }
+
+    private int? late;
+    /// Go where it was not possible to go while something was on its way.
+    public void Settled() { if (late is { } at) Reveal(at); }
 
     /// See that a place is on screen, with some of what comes after it.  It glides only when the text follows the sound.
     public void Reveal(int at, bool always = false, bool glide = false)
     {
         if (Box.Scroll is not { } scroll) return;
-        var y = Foot(Math.Min(at, text.Length)).Y;
+        var there = Near(Line(at));
+        late = null;
+        if (!there && !Bring(Line(at))) { late = at; return; }
+        if (!Holds(at)) return;
+        // Another part of the text: there is nothing to glide over.
+        if (!there) { Put(() => Foot(In(at)).Y - Rise - Seen * 0.25); return; }
+        var y = Foot(In(at)).Y;
         if (always || y - Rise < Scrolled + 10 || y > Scrolled + Seen * 0.75) scroll.ChangeView(null, Math.Max(0, y - Rise - Seen * 0.25), null, !(glide && Moves));
     }
 
@@ -237,7 +416,7 @@ public sealed partial class TextPane : Grid
     }
 
     /// Whether the word being said is out of sight.  Null when none is marked.
-    public bool? Away => saying is { } word && word.At <= text.Length ? Foot(word.At).Y is var foot && (foot < Scrolled || foot - Rise > Scrolled + Seen) : null;
+    public bool? Away => saying is { } word ? !Holds(word.At) || (Foot(In(word.At)).Y is var foot && (foot < Scrolled || foot - Rise > Scrolled + Seen)) : null;
 
     // ---- what is drawn ----
 
@@ -258,13 +437,14 @@ public sealed partial class TextPane : Grid
     {
         if (drawing) return;
         drawing = true;
-        Later(() => { drawing = false; Fill(); });
+        Later(() => { drawing = false; Slide(resting: true); Fill(); });
     }
 
     /// What is drawn moves with the text, and is drawn further on when the text comes near the end of it.
     private void Follow()
     {
         shift.Y = -Scrolled;
+        ShowBar();
         if (Scrolled < from || Scrolled + Seen > to) Fill();
     }
 
@@ -276,17 +456,19 @@ public sealed partial class TextPane : Grid
         PlaceSaid();
         if (Box.Scroll is null || Rows.Count == 0) return;
         // The core may not have said yet how a line that was just made is.
-        var count = Math.Min(starts.Length, Rows.Count);
+        ShowBar();
+        var count = Math.Min(starts.Length, Rows.Count - sheet.First);
+        if (count <= 0) return;
         var line = Math.Max(0, Last(count, i => Foot(starts[i]).Y <= from));
         var waves = new StringBuilder();   // under the words the model was unsure of, all of them in one
-        var found = Last(Found.Count, i => Found[i].At < starts[line]) + 1;
+        var match = Last(found.Count, i => Match(i).From < sheet.From + starts[line]) + 1;
         for (; line < count; line++)
         {
-            var (row, start) = (Rows[line], starts[line]);
+            var (row, start) = (Rows[sheet.First + line], starts[line]);
             var end = line + 1 < starts.Length ? starts[line + 1] - 1 : text.Length;
             var foot = Foot(start).Y;
             if (foot - Rise > to) break;
-            Write(row.Time, 16, foot, 54, 14, Theme.Of("RavnMutedBrush"), false);
+            if (row.Time.Length > 0) Write(row.Time, 16, foot, 54, 14, Theme.Of("RavnMutedBrush"), false);
             if (row.Name.Length > 0) Write(row.Name, 72, foot, Margins - 82, 14, Theme.Person(row.Who ?? 0), true);
             if (row.Checked) Lay(new Rectangle { Width = 3, Height = Math.Max(Tall, Foot(end).Y - foot + Tall), Fill = Theme.Of("RavnStillBrush") }, 4, foot - Rise);
             foreach (var (at, length) in row.Doubts) if (at + length <= end - start) foreach (var part in Parts(start + at, length))
@@ -294,10 +476,10 @@ public sealed partial class TextPane : Grid
                 waves.Append(CultureInfo.InvariantCulture, $"M{part.X:0.#} {part.Bottom - 1 - from:0.#}q1 -2.5 2 0");
                 for (var x = 4.0; x <= part.Width; x += 2) waves.Append("t2 0");
             }
-            for (; found < Found.Count && Found[found].At <= end; found++)
+            for (; match < found.Count && Match(match) is var (a, z) && a <= sheet.From + end; match++)
             {
-                var now = Found[found].At == Gone;
-                foreach (var part in Parts(Found[found].At, Found[found].Length))
+                var now = a == Gone;
+                foreach (var part in Parts(In(a), z - a))
                     Lay(new Border { Width = part.Width, Height = part.Height, CornerRadius = new CornerRadius(3), Background = Theme.Of(now ? "RavnNowBrush" : "RavnMatchBrush"), BorderBrush = Theme.Of("RavnMatchEdgeBrush"), BorderThickness = new Thickness(now ? 3 : 1) }, part.X, part.Y);
             }
         }
@@ -307,8 +489,8 @@ public sealed partial class TextPane : Grid
     private void PlaceSaid()
     {
         said.Visibility = Visibility.Collapsed;
-        if (saying is not { } word || word.At + word.Length > text.Length || Box.Scroll is null) return;
-        var part = Parts(word.At, word.Length).First();
+        if (saying is not { } word || !Holds(word.At) || !Holds(word.At + word.Length) || Box.Scroll is null) return;
+        var part = Parts(In(word.At), word.Length).First();
         (said.Width, said.Height, said.Background, said.BorderBrush, said.Visibility) = (part.Width + 4, part.Height, Theme.Of("RavnSaidBrush"), Theme.Of("RavnSaidEdgeBrush"), Visibility.Visible);
         Canvas.SetLeft(said, part.X - 2);
         Canvas.SetTop(said, part.Y);

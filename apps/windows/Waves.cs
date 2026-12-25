@@ -11,36 +11,31 @@ public sealed class Waves
     /// A bar and the space after it, and how low a bar can be: silence is a line and not a hole.
     public const double Step = 3, Least = 2;
 
-    private readonly List<byte> steps = new();
+    private byte[] steps = Array.Empty<byte>();
+    private int count;
     /// All of it has come.
     public bool Done { get; private set; }
-    public double Seconds => (double)steps.Count / ASecond;
+    public double Seconds => (double)count / ASecond;
 
     /// What comes takes the place of what was there from a letter's number on.
     public void Add(int from, string heights, bool done)
     {
-        if (from < steps.Count) steps.RemoveRange(from, steps.Count - from);
-        while (steps.Count < from) steps.Add(0);
-        steps.AddRange(heights.Select(c => (byte)Math.Clamp(c - '0', 0, 31)));
+        if (from + heights.Length > steps.Length) Array.Resize(ref steps, Math.Max(steps.Length * 2, from + heights.Length));
+        if (from > count) Array.Clear(steps, count, from - count);
+        for (var i = 0; i < heights.Length; i++) steps[from + i] = (byte)Math.Clamp(heights[i] - '0', 0, 31);
+        count = from + heights.Length;
         Done = done;
     }
 
     /// How high the wave is between two times in seconds, from 0 to 1: the loudest of it.  0 where nothing is known.
     public double Height(double from, double to)
     {
-        int At(double time) => (int)Math.Min(Math.Max(0, time) * ASecond, steps.Count);
-        var (a, z) = (At(from), to <= 0 ? 0 : Math.Min(Math.Max(At(to), At(from) + 1), steps.Count));
+        int At(double time) => (int)Math.Min(Math.Max(0, time) * ASecond, count);
+        var (a, z) = (At(from), to <= 0 ? 0 : Math.Min(Math.Max(At(to), At(from) + 1), count));
         var (loudest, sum) = (0, 0);
         for (var i = a; i < z; i++) { loudest = Math.Max(loudest, steps[i]); sum += steps[i]; }
         // Over many seconds the loudest point says nothing, as it is as loud everywhere: how loud it is on the whole does.
         return z - a > ASecond ? Math.Min(1, sum / 31.0 / (z - a) * 1.6) : loudest / 31.0;
-    }
-
-    /// Where a word ends that is followed by another at `next`: the core tells only when words begin, and a pause is not part of the word.
-    public double End(double from, double next)
-    {
-        while (next - 0.02 > from + 0.1 && Seconds >= next && Height(next - 0.02, next) < 0.15) next -= 0.02;
-        return next;
     }
 
     /// The bars from one number up to another as lines to draw, the first of them at 0.  A bar is the same `each` seconds of

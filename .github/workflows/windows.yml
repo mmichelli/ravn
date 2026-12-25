@@ -83,17 +83,27 @@ jobs:
           if ((Get-Content -Raw "C:\talk\notes.txt") -match "Very") { throw "the imported file was changed" }
           foreach ($show in "find", "who", "export", "keys", "settings") { $p = Open "C:\talk\talk.ravn" $show; Shot $show; Stop-Process -Id $p.Id; Start-Sleep 1 }
 
-          # Ten hours.  What docs/product/jobs.md promises is printed; only far worse is a failure, as this computer has no graphics card.
+          # Ten hours, on two cores.  What the design promises (a letter within 50 ms, opened in 2 s, under 500 MB) is printed;
+          # only far worse is a failure, as this computer has no graphics card.
+          $me = [Diagnostics.Process]::GetCurrentProcess(); $cores = $me.ProcessorAffinity; $me.ProcessorAffinity = [IntPtr]3
           Remove-Item measured.txt -ErrorAction SilentlyContinue
-          Seed "long" 3600 10
+          Seed "long" 7000 5
           $p = Open "C:\talk\long.srt" "" 20
           foreach ($where in "^{HOME}", "^{END}") { Keys $where; foreach ($c in "abcdefghij".ToCharArray()) { [System.Windows.Forms.SendKeys]::SendWait("$c"); Start-Sleep -Milliseconds 300 } }
           Shot "long"; Fine $p "ten hours"
           Get-Content measured.txt
+          # Only a part of it is in the text box, and all of it must still be there to copy, type over and take back.
+          Keys "^a", "^c"; Start-Sleep 2
+          $copied = @((Get-Clipboard -Raw) -split "`r?`n" | Where-Object { $_ })
+          if ($copied.Count -ne 7000) { throw "copied $($copied.Count) of 7000 turns" }
+          Keys "z"; Start-Sleep 5; Keys "^z"; Start-Sleep 8; Shot "long-back"; Fine $p "all of it typed over"
+          Keys "{PGUP}", "{PGUP}", "{PGUP}"
+          $turns = Turns "long"
+          if ($turns.Count -ne 7000 -or -not $turns[0].StartsWith("abcdefghij") -or -not $turns[-1].EndsWith("abcdefghij")) { throw "ten hours are not as typed: $($turns.Count) turns" }
           $typed = @(Get-Content measured.txt | Where-Object { $_ -match "^typed ([\d.]+)" } | ForEach-Object { [double]($_ -replace "^typed ([\d.]+).*", '$1') } | Sort-Object)
           "a letter in ten hours: $($typed[[int]($typed.Count / 2)]) ms in the middle, $($typed[-1]) ms at most, $([math]::Round($p.WorkingSet64 / 1MB)) MB"
           if (-not $typed.Count -or $typed[[int]($typed.Count / 2)] -gt 500) { throw "typing waits" }
-          Shut $p
+          Shut $p; $me.ProcessorAffinity = $cores
 
           $look = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
           Set-ItemProperty $look "AppsUseLightTheme" 0 -Type DWord -Force

@@ -32,7 +32,10 @@ public sealed class Service
                 {
                     JsonNode? said;
                     try { said = JsonNode.Parse(line); } catch (JsonException) { continue; }
-                    if (said is not null) post(() => take(said));
+                    if (said is null) continue;
+                    // There may be 70 000 of these, and the window has other things to do.
+                    if (said["places"] is JsonArray places) said["places"] = JsonValue.Create(places.Select(p => (p![0]!.GetValue<int>(), p[1]!.GetValue<int>())).ToArray());
+                    post(() => take(said));
                 }
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException) { }

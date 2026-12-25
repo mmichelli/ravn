@@ -22,7 +22,7 @@ namespace Ravn;
 public sealed partial class MainWindow : Window
 {
     private readonly Grid root = new();
-    private readonly TextPane pane = new();
+    private readonly TextPane pane;
     private readonly TextBlock title = new() { Text = "Ravn", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly StackPanel recent = new() { Spacing = 4 };
     private readonly ScrollViewer start = new();
@@ -65,6 +65,7 @@ public sealed partial class MainWindow : Window
     public MainWindow(string? file)
     {
         Title = "Ravn";
+        pane = new TextPane(sheet) { Still = () => { Look(); return sheet.Settled && !composing; } };
         Content = root;
         SystemBackdrop = new MicaBackdrop();
         root.Style = Theme.Style("RavnGround");
@@ -279,6 +280,7 @@ public sealed partial class MainWindow : Window
         (follow.Style, follow.HorizontalAlignment, follow.CornerRadius, follow.Visibility) = (Accent, HorizontalAlignment.Center, new CornerRadius(16), Visibility.Collapsed);
         foreach (var part in new FrameworkElement[] { pane, progress }) page.Children.Add(part);
         pane.Scrolls += ShowFollow;
+        pane.UserScrolls += StopFollowing;
         var box = pane.Box;
         pane.Edited += Look;
         pane.WhoAsked += Who;
@@ -288,7 +290,7 @@ public sealed partial class MainWindow : Window
         box.Paste += (_, e) => { e.Handled = true; _ = Paste(); };
         // The box handles these itself, so it has to be asked to pass them on.
         var playing = false;
-        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { playing = Held(VirtualKey.Control); if (!playing) StopFollowing(); }), true);
+        box.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => { pane.Over = null; playing = Held(VirtualKey.Control); if (!playing) StopFollowing(); }), true);
         box.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
             if (!playing) return;
@@ -364,7 +366,11 @@ public sealed partial class MainWindow : Window
             (VirtualKey.C, true, true, _) => Quote,
             ( >= VirtualKey.Number1 and <= VirtualKey.Number9, true, false, _) => () => Give(key - VirtualKey.Number1),
             // Another kind of line break to rich edit, but not to a transcript.
-            (VirtualKey.Enter, false, true, false) when text => () => pane.Box.Document.Selection.TypeText("\r"),
+            (VirtualKey.Enter, false, true, false) when text => () => { pane.Home(); pane.Box.Document.Selection.TypeText("\r"); },
+            // The box would go no further than to the ends of what is in it.
+            (VirtualKey.A, true, false, _) when text => () => pane.Ends = (0, pane.Length),
+            (VirtualKey.Home, true, _, _) when text => () => GoEnd(0, shift),
+            (VirtualKey.End, true, _, _) when text => () => GoEnd(pane.Length, shift),
             _ => null,
         };
         if (run is not null) { run(); return true; }
@@ -372,7 +378,19 @@ public sealed partial class MainWindow : Window
         if (text && key is >= VirtualKey.PageUp and <= VirtualKey.Down) StopFollowing();
         // Rich edit has keys for centring, bullets and raised letters.  Here there is only text.
         var sign = key is (>= VirtualKey.Number0 and <= VirtualKey.Z) or >= (VirtualKey)186;
-        return text && ctrl && sign && key is not (VirtualKey.A or VirtualKey.C or VirtualKey.V or VirtualKey.X);
+        if (text && ctrl && sign && key is not (VirtualKey.C or VirtualKey.V or VirtualKey.X)) return true;
+        // What is left types, or moves the cursor.
+        var silent = alt || (ctrl && key is VirtualKey.C) || key is VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.Escape
+            or (>= VirtualKey.LeftWindows and <= VirtualKey.Application) or (>= VirtualKey.F1 and <= (VirtualKey)183);
+        return text && !silent && !pane.Home();
+    }
+
+    private void GoEnd(int at, bool select)
+    {
+        StopFollowing();
+        var (anchor, _) = pane.Ends;
+        pane.Reveal(at);
+        pane.Ends = (select ? anchor : at, at);
     }
 
     /// Only the words: no colours, no pictures.
@@ -383,6 +401,7 @@ public sealed partial class MainWindow : Window
             var there = Clipboard.GetContent();
             if (!there.Contains(StandardDataFormats.Text)) return;
             var text = (await there.GetTextAsync()).Replace("\r\n", "\r").Replace('\n', '\r');
+            pane.Home();
             var selection = pane.Box.Document.Selection;
             selection.SetText(Microsoft.UI.Text.TextSetOptions.None, text);
             selection.SetRange(selection.EndPosition, selection.EndPosition);
@@ -438,7 +457,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// Something to say for a moment, and perhaps something to do about it.
-    private void Toast(string text, string? button = null, Action? run = null)
+    private void Toast(string text, string? button = null, Action? run = null, double? seconds = null)
     {
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
         line.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = button is null ? 600 : 460, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 8, 4) });
@@ -451,7 +470,7 @@ public sealed partial class MainWindow : Window
         toast.Child = line;
         toast.Visibility = Visibility.Visible;
         quiet.Stop();
-        quiet.Interval = TimeSpan.FromSeconds(Math.Clamp(3 + text.Length / 15.0, 5, 12));
+        quiet.Interval = TimeSpan.FromSeconds(seconds ?? Math.Clamp(3 + text.Length / 15.0, 5, 12));
         quiet.Start();
         Speak(text);
     }
@@ -507,6 +526,7 @@ public sealed partial class MainWindow : Window
 
     private void WhoAtCursor()
     {
+        pane.Reveal(pane.Cursor);
         var line = pane.Line(pane.Cursor);
         Who(line, new Windows.Foundation.Point(TextPane.Margins, pane.HeightOf(pane.Start(line))));
     }
@@ -542,13 +562,41 @@ public sealed partial class MainWindow : Window
         if (people.FirstOrDefault(p => p.Who == now) is { Name: not null } named)
         {
             list.Children.Add(Head("Name, everywhere"));
-            var field = Field("Name, everywhere", name => At("rename", () => new JsonObject { ["who"] = named.Who, ["text"] = name }));
+            var field = Field("Name, everywhere", name => Rename(named.Who, name));
             field.Text = named.Name;
             // The name is what one comes here for, as long as it is only a number.
-            if (char.IsDigit(named.Name[^1])) flyout.Opened += (_, _) => { field.Focus(FocusState.Programmatic); field.SelectAll(); };
+            var known = state?["known"]?[named.Who];
+            if (known is null) flyout.Opened += (_, _) => { field.Focus(FocusState.Programmatic); field.SelectAll(); };
+            // Only for somebody with a name, and off until the user wants it: a voice points out a person.
+            if (known is not null)
+            {
+                var knows = new ToggleSwitch { IsOn = known.GetValue<bool>(), OnContent = "", OffContent = "", MinWidth = 0 };
+                AutomationProperties.SetName(knows, T("Know this voice next time"));
+                knows.Toggled += (_, _) => { flyout.Hide(); Know(named.Who, knows.IsOn); };
+                var row = Beside(new Grid { ColumnSpacing = 16, Margin = new Thickness(8, 4, 0, 0) }, 0, new TextBlock { Text = T("Know this voice next time"), VerticalAlignment = VerticalAlignment.Center }, knows);
+                ToolTipService.SetToolTip(row, T("Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first."));
+                list.Children.Add(row);
+            }
         }
         flyout.Closed += (_, _) => pane.Box.Focus(FocusState.Programmatic);
         flyout.ShowAt(pane, new FlyoutShowOptions { Position = where, Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft });
+    }
+
+    private void Know(int who, bool on) => At("know", () => new JsonObject { ["who"] = who, ["on"] = on });
+
+    /// Somebody who had no name gets one: then the voice can be known again.
+    private void Rename(int who, string name)
+    {
+        var first = state?["known"]?[who] is null;
+        At("rename", () => new JsonObject { ["who"] = who, ["text"] = name }, said =>
+        {
+            // The name may be somebody's who was here already.
+            var called = name.Trim();
+            if (!first || People().FirstOrDefault(p => p.Name == called) is not { Name: not null } now) return;
+            var timed = pane.Rows.Count > 0 && pane.Rows[0].Time.Length > 0;
+            if (timed && state?["recording"] is not null && state["known"]?[now.Who]?.GetValue<bool>() == false)
+                Toast(T("Know the voice of {name} in later recordings?", ("name", called)), T("Know it"), () => Know(now.Who, true), seconds: 8);
+        });
     }
 
     // ---- find and replace ----
@@ -560,9 +608,7 @@ public sealed partial class MainWindow : Window
         replacing.Visibility = replace ? Visibility.Visible : Visibility.Collapsed;
         finding.Visibility = Visibility.Visible;
         var (from, to) = pane.Selected;
-        var text = pane.Read();
-        var some = text[Math.Min(from, text.Length)..Math.Min(to, text.Length)];
-        if (some.Length > 0 && !some.Contains('\n')) findText.Text = some;
+        if (from < to && pane.Line(from) == pane.Line(to)) findText.Text = pane.Words(from, to);
         findText.Focus(FocusState.Programmatic);
         findText.SelectAll();
         FindAgain();
@@ -584,7 +630,7 @@ public sealed partial class MainWindow : Window
 
     /// When the typing pauses: a single letter stands in many places in a long text, and all of them are sent over.
     private void FindSoon(bool go = false) { goThen |= go; soon.Stop(); soon.Start(); }
-    private readonly DispatcherTimer soon = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private readonly DispatcherTimer soon = new() { Interval = TimeSpan.FromMilliseconds(200) };
 
     private JsonObject LookedFor()
     {
@@ -604,7 +650,7 @@ public sealed partial class MainWindow : Window
         {
             lookingFor = false;
             if (lookAgain && then is null) { lookAgain = false; FindAgain(); return; }
-            var (places, gone) = (said["places"]!.AsArray().Select(p => Spot(p)!.Value).ToArray(), goThen);
+            var (places, gone) = (said["places"]!.GetValue<(int At, int Length)[]>(), goThen);
             goThen = false;
             OfferSpellings(said["also"]?.AsArray().Select(w => (w![0]!.GetValue<string>(), w[1]!.GetValue<int>())).ToList() ?? new());
             // A time was written: go there, though only when it is written, not each time the text changes.
@@ -651,10 +697,11 @@ public sealed partial class MainWindow : Window
     private void CountMatches()
     {
         var at = pane.Selected.From;
-        var i = pane.Found.ToList().FindIndex(m => m.At == at);
+        var i = pane.Found.TakeWhile(m => m.At < at).Count();
+        if (i < pane.Found.Count && pane.Found[i].At != at) i = pane.Found.Count;
         if (findText.Text.Length == 0) count.Text = "";
         else if (pane.Found.Count == 0) count.Text = T("None");
-        else if (i >= 0) count.Text = T("{n} of {all}", ("n", i + 1), ("all", pane.Found.Count));
+        else if (i < pane.Found.Count) count.Text = T("{n} of {all}", ("n", i + 1), ("all", pane.Found.Count));
         else count.Text = pane.Found.Count.ToString();
     }
 
@@ -811,22 +858,8 @@ public sealed partial class MainWindow : Window
             goThere &= !go;
             if (word is null) away = false;
             ShowFollow();
-            if (word != timed) TimeWord(word);
+            near.Word = said["times"] is { } times ? (times[0]!.GetValue<double>(), times[1]!.GetValue<double>()) : null;
         });
-    }
-
-    private (int At, int Length)? timed;
-    /// When the word begins and ends, for the waves: the core tells the time of a place, so it is asked for this word's and the next one's.
-    private void TimeWord((int At, int Length)? word)
-    {
-        timed = word;
-        if (word is not { } w) { near.Word = null; return; }
-        Ask("time", new JsonObject { ["at"] = w.At }, a => Ask("time", new JsonObject { ["at"] = w.At + w.Length }, z =>
-        {
-            if (timed != word) return;
-            var (from, to) = (a["time"]!.GetValue<double>(), z["time"]!.GetValue<double>());
-            near.Word = (from, waves.End(from, to));
-        }));
     }
 
     private static string Clock(double seconds)
@@ -856,7 +889,7 @@ public sealed partial class MainWindow : Window
         startAt = second;
         if (player is not null) { player.Speed = quick; if (sound is not null) player.Seek(startAt); }
         ShowSpeed();
-        pane.Open(whole);
+        pane.Open();
         (start.Visibility, edit.Visibility) = (Visibility.Collapsed, Visibility.Visible);
         ((Grid)foot.Parent).Children.Remove(foot);
         page.Children.Add(foot);   // over the text, and not over what plays it

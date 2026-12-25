@@ -10,8 +10,16 @@ var dir = Directory.CreateTempSubdirectory("ravn-check-").FullName;
 try
 {
     ItKnowsWhatWasTyped();
+    TheBookIsTheText();
+    TheSameLettersStaySelected();
+    ThePartStaysWhereItIs();
+    WhatWasNotSavedIsToldAgain();
     foreach (var seed in Enumerable.Range(1, 12)) FastTypingEndsRight(seed, engine: false);
+    // Much more than the box holds.
+    foreach (var seed in Enumerable.Range(101, 12)) FastTypingEndsRight(seed, engine: false, turns: 500);
     if (!OperatingSystem.IsWindows()) foreach (var seed in Enumerable.Range(1, 6)) FastTypingEndsRight(seed, engine: true);
+    if (!OperatingSystem.IsWindows()) foreach (var seed in Enumerable.Range(11, 4)) FastTypingEndsRight(seed, engine: true, turns: 400);
+    TenHours();
     TypingBehindAKeyLandsWhereItWould();
     WavesAreDrawnAsTheyAre();
     WhatMovesWithTheSoundIsSteady();
@@ -30,6 +38,76 @@ void ItKnowsWhatWasTyped()
     Must(Sheet.Difference("x🐦y", "x🎉y", 3) is { At: 1, Removed: 2, Text: "🎉" }, "never half a bird");
     Must(Sheet.Difference("🐦🐦", "🐦", 0) is { At: 0, Removed: 2 }, "nor half of two");
     Must(Sheet.Difference("same", "same", 2) is null, "nothing is nothing");
+}
+
+void TheBookIsTheText()
+{
+    var dice = new Random(3);
+    var text = string.Join("\n", Enumerable.Range(0, 30).Select(i => new string((char)('a' + i % 26), dice.Next(6))));
+    var book = new Book(text);
+    for (var i = 0; i < 5000; i++)
+    {
+        var at = dice.Next(text.Length + 1);
+        var edit = new Edit(at, Math.Min(dice.Next(9), text.Length - at), new[] { "", "x", "\n", "yy\nz", "\n\n", "abc" }[dice.Next(6)]);
+        // The least of a change does the same as all of it.
+        var least = book.Least(edit);
+        Must(least.On(text) == edit.On(text), "the least of a change");
+        book.Do(least);
+        text = edit.On(text);
+        var (a, z) = (dice.Next(text.Length + 1), dice.Next(text.Length + 1));
+        Must(book.Length == text.Length && book.Lines == text.Count(c => c == '\n') + 1 && book.Text(Math.Min(a, z), Math.Max(a, z)) == text[Math.Min(a, z)..Math.Max(a, z)], "the book is the text");
+        var line = book.Line(a);
+        Must(line == text[..a].Count(c => c == '\n') && (line == 0 || text[book.Start(line) - 1] == '\n') && (book.End(line) == text.Length || text[book.End(line)] == '\n'), "and its lines are the text's");
+    }
+}
+
+void TheSameLettersStaySelected()
+{
+    Must(new Edit(5, 0, "\nnew").Kept(2, 5) == (2, 5), "what comes at the end of a selection is not part of it");
+    Must(new Edit(2, 0, "new").Kept(2, 5) == (5, 8), "nor what comes at its beginning");
+    Must(new Edit(5, 0, "new").Kept(5, 5) == (5, 5), "a cursor stays before what comes there");
+    Must(new Edit(0, 3, "x").Kept(1, 6) == (1, 4) && new Edit(3, 9, "x").Kept(1, 6) == (1, 3) && new Edit(3, 1, "xx").Kept(1, 6) == (1, 7), "what is left of it");
+    var s = new Selected();
+    // The box has 100 to 200 of a longer text.
+    Must(s.Set(20, 150, 100, 100) == (0, 50, false) && s.Read(0, 50, false, 100, 100) == (20, 150), "what goes on before it is kept");
+    Must(s.Read(0, 70, false, 100, 100) == (20, 170), "and is there when Shift moves the other end");
+    Must(s.Read(30, 30, false, 100, 100) == (130, 130), "a click ends it");
+    Must(s.Set(400, 120, 100, 100) == (20, 100, true) && s.Read(20, 100, true, 100, 100) == (400, 120) && s.Read(10, 100, true, 100, 100) == (400, 110), "the other way too");
+    Must(s.Set(50, 50, 100, 100) == (0, 0, false) && s.Read(0, 0, false, 100, 100) == (50, 50), "a cursor that is somewhere else");
+}
+
+/// What the core does to lines the box does not have, and the box while something is on its way.
+void ThePartStaysWhereItIs()
+{
+    var text = string.Join("\n", Enumerable.Range(0, 900).Select(i => $"turn {i}"));
+    var sheet = new Sheet();
+    sheet.Open(text, text.Length / 2);
+    var part = sheet.Shown;
+    foreach (var change in new[] { new Edit(3, 2, "\nlonger\n"), new Edit(20, 0, "x"), new Edit(text.Length, 0, "\nmore") })
+    {
+        text = change.On(text);
+        Must(sheet.Heard(change, part).Text == part && sheet.Agrees && text[sheet.From..(sheet.From + part.Length)] == part && sheet.First == text[..sheet.From].Count(c => c == '\n'), "the same lines, counted anew");
+    }
+    sheet.Typed(part.Insert(3, "x"), 4);
+    Must(!sheet.Around(0) && sheet.Shown == part.Insert(3, "x"), "no other part while a letter is on its way");
+}
+
+/// The core stops and is started again, with the file as it was last saved.
+void WhatWasNotSavedIsToldAgain()
+{
+    var saved = string.Join("\n", Enumerable.Range(0, 500).Select(i => $"turn {i} is saved"));
+    var sheet = new Sheet();
+    sheet.Open(saved, saved.Length / 2);
+    var now = sheet.Shown.Insert(7, " and more");
+    var edit = sheet.Typed(now, 16)!;
+    sheet.Done(edit);
+    var mine = sheet.Whole.Text(0, sheet.Whole.Length).Insert(sheet.From, "and this: ");
+    now = now.Insert(0, "and this: ");   // the box has it, and it was not looked at yet
+    var told = sheet.Regained(saved, now, 10)!;
+    Must(told.On(saved) == mine, "all that was on screen");
+    sheet.Answered(told with { Cursor = told.At }, now, 10);
+    Must(sheet.Whole.Text(0, sheet.Whole.Length) == told.On(saved) && sheet.Agrees && sheet.Settled, "and the box has it");
+    Must(sheet.Regained(told.On(saved), sheet.Shown, 0) is null, "nothing to tell");
 }
 
 string Seeded(string name, int turns)
@@ -56,16 +134,18 @@ void Pretend(JsonObject hello, string name, string script)
     }
 }
 
-void FastTypingEndsRight(int seed, bool engine)
+void FastTypingEndsRight(int seed, bool engine, int turns = 0)
 {
     var dice = new Random(seed);
     var name = $"{(engine ? "heard" : "typed")}{seed}";
     var hello = new JsonObject { ["data_dir"] = Path.Combine(dir, "data"), ["system"] = "en" };
+    if (turns == 0) turns = engine ? 60 : 8;
+    var heard = turns;
     var w = new Box(service);
     if (engine && !OperatingSystem.IsWindows())
     {
         // One that goes on hearing while there is typing.
-        var says = string.Concat(Enumerable.Range(1, 60).Select(i => $"echo '{{\"kind\":\"turn\",\"heard\":{i}.0,\"turn\":{{\"speaker\":{i % 3},\"text\":\"Hei 🐦 {i}\",\"words\":[[0,3,{i}.0,{i}.2,0.9],[4,1,{i}.2,{i}.4,0.2]],\"start\":{i}.0,\"end\":{i}.5,\"lang\":\"en\"}}}}'\nsleep 0.004\n"));
+        var says = string.Concat(Enumerable.Range(1, heard).Select(i => $"echo '{{\"kind\":\"turn\",\"heard\":{i}.0,\"turn\":{{\"speaker\":{i % 3},\"text\":\"Hei 🐦 {i}\",\"words\":[[0,3,{i}.0,{i}.2,0.9],[4,1,{i}.2,{i}.4,0.2]],\"start\":{i}.0,\"end\":{i}.5,\"lang\":\"en\"}}}}'\nsleep 0.004\n"));
         Pretend(hello, name, "echo '{\"kind\":\"opened\",\"duration\":61.0}'\n" + says + "echo '{\"kind\":\"done\"}'\n");
     }
     w.Now("hello", hello);
@@ -76,20 +156,23 @@ void FastTypingEndsRight(int seed, bool engine)
         Must(w.Now("open", new JsonObject { ["path"] = sound })["ask"]!["name"]!.GetValue<string>() == name + ".mp3", "a new recording is asked about");
         w.Now("begin", new JsonObject { ["path"] = sound, ["languages"] = new JsonArray("en"), ["people"] = 0 });
     }
-    else w.Now("open", new JsonObject { ["path"] = Seeded(name, 8) });
+    else w.Now("open", new JsonObject { ["path"] = Seeded(name, turns) });
     for (var i = 0; i < 600; i++)
     {
-        int Place() { var p = dice.Next(w.Text.Length + 1); return p < w.Text.Length && char.IsLowSurrogate(w.Text[p]) ? p + 1 : p; }
+        int Place() { var p = dice.Next(w.Length + 1); return p < w.Length && char.IsLowSurrogate(w.Words(p, p + 1)[0]) ? p + 1 : p; }
         switch (dice.Next(12))
         {
             case 0: w.Change("undo"); break;
             case 1: w.Change("redo"); break;
             case 2: w.Change("replace", new JsonObject { ["text"] = "hei", ["with"] = "🐦!", ["whole"] = false }); break;
-            case 3: w.Cursor = Place(); break;
-            case 4: { var (a, z) = (Place(), Place()); w.Type(Math.Min(a, z), Math.Min(Math.Abs(a - z), 7), ""); break; }
-            case 5: w.Type(w.Cursor, 0, "\n"); break;
+            case 3: w.Ends = (Place(), Place()) is var (p, q) && dice.Next(3) == 0 ? (p, q) : (p, p); break;
+            // Most of what is deleted is short; now and then it goes on far outside the box.
+            case 4: { var (a, z) = (Place(), Place()); if (Math.Abs(a - z) > 7 && dice.Next(12) > 0) z = a; w.Ends = (a, z); w.Type(""); break; }
+            case 5: w.Type("\n"); break;
             case 6: w.Back(); break;
-            default: w.Type(w.Cursor, 0, new[] { "a", " ", "ø", "🎉", "to ord", "å\nb " }[dice.Next(6)]); break;
+            // Scrolled somewhere else, with the cursor left behind.
+            case 7: w.Slide(dice.Next(w.Lines)); break;
+            default: if (dice.Next(3) > 0) w.Ends = (w.Ends.Active, w.Ends.Active); w.Type(new[] { "a", " ", "ø", "🎉", "to ord", "å\nb " }[dice.Next(6)]); break;
         }
         // The engine hears while there is typing, not after it.
         if (engine) Thread.Sleep(1);
@@ -97,14 +180,43 @@ void FastTypingEndsRight(int seed, bool engine)
         if (dice.Next(4) == 0) { if (dice.Next(3) == 0) Thread.Sleep(3); w.Listen(); }
     }
     w.Settle();
-    if (engine) { var until = DateTime.UtcNow.AddSeconds(20); while (w.State?["progress"] is not null && DateTime.UtcNow < until) { Thread.Sleep(5); w.Settle(); } }
-    var text = w.Text;
+    if (engine) { var until = DateTime.UtcNow.AddSeconds(30); while (w.State?["progress"] is not null && DateTime.UtcNow < until) { Thread.Sleep(5); w.Settle(); } }
+    var text = w.Words(0, w.Length);
     Must(w.Rows == text.Split('\n').Length, $"a row for each line: {w.Rows}, {text.Split('\n').Length}");
     Must(w.Now("close", null)["ok"]!.GetValue<bool>(), "closed when saved");
     w.End();
     var kept = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, name + ".ravn")))!["turns"]!.AsArray().Select(t => t!["text"]!.GetValue<string>());
     Must(string.Join("\n", kept) == text, $"seed {seed}: what is on disk is not what is on screen");
-    if (engine) Must(w.Heard == 60 && w.Between > 0, $"the engine was heard, some of it with edits under way: {w.Heard}, {w.Between}");
+    if (engine) Must(w.Heard == heard && w.Between > 0, $"the engine was heard, some of it with edits under way: {w.Heard}, {w.Between}");
+}
+
+/// 7000 turns and 750 000 letters: what the window itself does for each letter, and how much of the text the box has.
+void TenHours()
+{
+    var file = Path.Combine(dir, "long.srt");
+    string At(int s) => $"{s / 3600:00}:{s / 60 % 60:00}:{s % 60:00}";
+    File.WriteAllText(file, string.Concat(Enumerable.Range(0, 7000).Select(i => $"{i + 1}\n{At(i * 5)},000 --> {At(i * 5 + 4)},900\n{(i % 2 == 0 ? "KARI" : "OLA")}: Turn {i}. We met in Tromsø last year, and it was colder than anybody there had thought it would be so early.\n\n")));
+    var w = new Box(service);
+    w.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data"), ["system"] = "en" });
+    w.Now("open", new JsonObject { ["path"] = file });
+    Must(w.Length > 650000, $"{w.Length} letters");
+    var (all, most) = (new List<double>(), 0);
+    foreach (var place in new[] { 0, w.Length / 2, w.Length })
+    {
+        w.Ends = (place, place);
+        for (var i = 0; i < 100; i++) { w.Own.Restart(); w.Type("x"); w.Own.Stop(); w.Settle(); all.Add(w.Own.Elapsed.TotalMilliseconds); most = Math.Max(most, w.Text.Length); }
+    }
+    all.Sort();
+    Must(most < 40000, $"the box has {most} letters");
+    var places = w.Now("find", new JsonObject { ["text"] = "Tromsø", ["whole"] = false })["places"]!.GetValue<(int At, int Length)[]>();
+    Must(places.Length == 7000 && places.All(p => w.Words(p.At, p.At + p.Length) == "Tromsø"), "found in all of it");
+    // All of it is selected, and one letter typed.
+    w.Ends = (0, w.Length); w.Type("y"); w.Settle();
+    Must(w.Words(0, w.Length) == "y" && w.Rows == 1, $"typed over all of it: {w.Length} letters, {w.Rows} rows");
+    w.Change("undo"); w.Settle();
+    Must(w.Length > 650000 && w.Rows == 7000 && w.Text.Length < 40000, "and taken back");
+    Console.WriteLine($"ten hours: the window's own part of a letter is {all[150]:0.00} ms in the middle, {all[285]:0.00} ms for 95 of 100; the box has at most {most} of {w.Length} letters");
+    w.End();
 }
 
 /// Keys pressed before the answer to the one before them came do what they would have done after it.
@@ -116,9 +228,9 @@ void TypingBehindAKeyLandsWhereItWould()
         w.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data") });
         w.Now("open", new JsonObject { ["path"] = Seeded("keys" + late, 2) });
         void Then() { if (!late) w.Settle(); }
-        w.Cursor = 7; w.Type(7, 0, "\n"); Then(); w.Type(w.Cursor, 0, "x"); Then(); w.Type(w.Cursor, 0, "y"); w.Settle();
+        w.Ends = (7, 7); w.Type("\n"); Then(); w.Type("x"); Then(); w.Type("y"); w.Settle();
         Must(w.Text == "hei 🐦\nxypå deg 0\nhei 🐦 på deg 1", $"Enter and on: {w.Text}");
-        w.Cursor = 7; w.Back(); Then(); w.Type(w.Cursor, 0, "!"); w.Settle();
+        w.Ends = (7, 7); w.Back(); Then(); w.Type("!"); w.Settle();
         Must(w.Text == "hei 🐦! xypå deg 0\nhei 🐦 på deg 1", $"joined and on: {w.Text}");
         w.Change("undo"); Then(); w.Change("undo"); Then(); w.Settle();
         Must(w.Text == "hei 🐦\nxypå deg 0\nhei 🐦 på deg 1", $"undone twice: {w.Text}");
@@ -136,8 +248,6 @@ void WavesAreDrawnAsTheyAre()
     Must(w.Bars(0.5, 0, 3, 32) == "M1 0V32M4 0V32M7 15V17", w.Bars(0.5, 0, 3, 32));
     // The same bar, wherever the drawing begins.
     Must(w.Bars(0.5, 1, 3, 32) == "M1 0V32M4 15V17", w.Bars(0.5, 1, 3, 32));
-    Must(Math.Abs(w.End(0.2, 1.8) - 1) < 0.03, $"a pause is not part of the word: {w.End(0.2, 1.8)}");
-    Must(w.End(0.2, 0.6) == 0.6 && w.End(1.9, 9) == 9, "nor is anything taken off that is heard, or not known yet");
     w.Add(25, "00", true);
     Must(w.Seconds == 27 / 50.0 && w.Done && w.Height(0.5, 0.54) == 0, "what comes takes the place of what was there");
 }
@@ -163,6 +273,7 @@ void ATextFromElsewhereGetsItsTimes()
 {
     var hello = new JsonObject { ["data_dir"] = Path.Combine(dir, "data-fit"), ["system"] = "en" };
     Pretend(hello, "fits", "if [ \"$1\" = --waves ]; then echo '{\"kind\":\"waves\",\"at\":0,\"letters\":\"00OO\"}'; echo '{\"kind\":\"waves\",\"at\":4,\"letters\":\"OO00\"}'; exit; fi\n"
+        + "if [ \"$1\" = --voice ]; then echo '{\"kind\":\"like\",\"voices\":[[0,[0.5,0.5]]]}'; exit; fi\n"
         + "echo '{\"kind\":\"opened\",\"duration\":9.0}'\necho '{\"kind\":\"turn\",\"heard\":2.0,\"turn\":{\"speaker\":0,\"text\":\"Hei du\",\"words\":[[0,3,0.5,1.0,0.9],[4,2,1.0,2.0,0.2]],\"start\":0.5,\"end\":2.0,\"lang\":\"en\"}}'\necho '{\"kind\":\"done\"}'\n");
     var file = Path.Combine(dir, "fit.txt");
     File.WriteAllText(file, "Hei, du!");
@@ -175,6 +286,7 @@ void ATextFromElsewhereGetsItsTimes()
     Must(w.Text == "Hei, du!" && File.ReadAllText(file) == "Hei, du!", "imported, and the file left as it was");
     Must(w.State!["path"]!.GetValue<string>().EndsWith("fit.ravn") && w.State["recording"] is not null, "saved beside it, with its recording");
 
+    Must(w.FirstTime == "", "no guess at a time");
     w.Now("waves", null);
     w.Until(() => w.Waves.Done, "all the waves");
     Must(w.Waves.Seconds == 8 / 50.0 && w.Waves.Height(0.04, 0.12) == 1 && w.Waves.Height(0, 0.04) == 0, "the waves as the engine said them");
@@ -184,32 +296,68 @@ void ATextFromElsewhereGetsItsTimes()
     Must(w.Now("fit", new JsonObject { ["languages"] = new JsonArray("en") })["ask"] is null, "and not again");
     w.Until(() => w.State!["progress"] is null && w.State["banner"] is null, "the times");
     Must(w.Text == "Hei, du!", "no letter is changed");
-    // The word being said, and when it and the next one begin: what is lit in the strip.
-    var place = w.Now("said", new JsonObject { ["time"] = 0.7 })["place"]!;
-    var (at, length) = (place[0]!.GetValue<int>(), place[1]!.GetValue<int>());
-    double Time(int p) => w.Now("time", new JsonObject { ["at"] = p })["time"]!.GetValue<double>();
-    Must(at == 0 && Time(at) == 0.5 && Time(at + length) == 1.0, $"{place.ToJsonString()} {Time(at)} {Time(at + length)}");
+    Must(w.FirstTime == "0:00", $"the time is known: {w.FirstTime}");
+
+    // Somebody without a name gets one, and then the voice is learned and forgotten.
+    w.Now("somebody", new JsonObject { ["from"] = 0, ["to"] = 0, ["text"] = "Speaker 1" });
+    int Who(string name) => w.State!["speakers"]!.AsArray().Select(n => n?.GetValue<string>()).ToList().IndexOf(name);
+    Must(w.State!["known"]![Who("Speaker 1")] is null, "nobody to know yet");
+    w.Now("rename", new JsonObject { ["who"] = Who("Speaker 1"), ["text"] = "Kari" });
+    Must(!w.State!["known"]![Who("Kari")]!.GetValue<bool>(), "a name, and not known");
+    w.Now("know", new JsonObject { ["who"] = Who("Kari"), ["on"] = true });
+    w.Said = "";
+    w.Until(() => w.Said != "", "the voice");
+    Must(w.State!["known"]![Who("Kari")]!.GetValue<bool>() && w.Now("voices", null)["voices"]!.ToJsonString() == "[\"Kari\"]", $"known now: {w.Said}");
+    Must(w.Now("voices", new JsonObject { ["forget"] = "Kari" })["voices"]!.AsArray().Count == 0 && !w.State!["known"]![Who("Kari")]!.GetValue<bool>(), "and forgotten");
+    var one = w.Now("said", new JsonObject { ["time"] = 0.7 });
+    Must(one["place"]!.ToJsonString() == "[0,4]" && one["times"]!.ToJsonString() == "[0.5,1.0]" , $"the word being said, and when: {one.ToJsonString()}");
     Must(w.Now("close", null)["ok"]!.GetValue<bool>(), "closed");
     w.End();
 }
 
-/// The window's part in it (MainWindow.Text.cs), with a string for a text box.
+/// The window's part in it (MainWindow.Text.cs, TextPane.cs), with a string for a text box.  It treats what is selected as rich
+/// edit does at its worst: what is put in at the end of it becomes part of it.
 sealed class Box
 {
+    /// What the box holds, and what is selected in it.
     public string Text = "";
+    private int a, z;
+    private bool back;
     /// Lines from the engine, and how many of them came while an edit was on its way.
-    public int Heard, Between;
-    public int Cursor, Rows;
+    public int Heard, Between, Rows;
     public readonly Waves Waves = new();
+    public readonly System.Diagnostics.Stopwatch Own = new();
     public JsonNode? State;
+    /// The time beside the first line, and what was said for a moment.
+    public string? FirstTime, Said = "";
     private readonly BlockingCollection<Action> posted = new();
     private readonly Service service;
     private readonly Sheet sheet = new();
+    private readonly Selected reach = new();
+    private (int, int)? over;
     private readonly HashSet<int> edits = new();
     private readonly Queue<Action> next = new();
     private int waited;
 
     public Box(string exe) => service = new Service(exe, posted.Add, Take, () => throw new Exception("the core stopped"));
+
+    private int Ahead => Text.Length - sheet.Shown.Length + sheet.Ahead;
+    public int Length => sheet.Whole.Length + Ahead;
+    public int Lines => sheet.Whole.Lines;
+    private bool Holds(int at) => at >= sheet.From && at <= sheet.From + Text.Length;
+    public (int Anchor, int Active) Ends
+    {
+        get => reach.Read(a, z, back, sheet.From, Text.Length);
+        set => (a, z, back) = reach.Set(value.Anchor, value.Active, sheet.From, Text.Length);
+    }
+    private (int From, int To) Selected => (Math.Min(Ends.Anchor, Ends.Active), Math.Max(Ends.Anchor, Ends.Active));
+    /// Any part of the text as it is on screen.
+    public string Words(int from, int to)
+    {
+        if (Holds(from) && Holds(to)) return Text[(from - sheet.From)..(to - sheet.From)];
+        if (!sheet.Settled || Text != sheet.Shown) return string.Concat(sheet.Whole.Text(0, sheet.From), Text, sheet.Whole.Text(sheet.From + sheet.Shown.Length - sheet.Ahead, sheet.Whole.Length))[from..to];
+        return sheet.Whole.Text(from, to);
+    }
 
     public void Listen() { while (posted.TryTake(out var one)) one(); }
     public void Settle() { do if (posted.TryTake(out var one, 20)) one(); while (!sheet.Settled || next.Count > 0 || posted.Count > 0); }
@@ -221,22 +369,74 @@ sealed class Box
         while (answer is null) if (posted.TryTake(out var one, 10000)) one(); else throw new Exception("no answer to " + cmd);
         return answer;
     }
-    public void Type(int at, int removed, string text) { Text = new Edit(at, removed, text).On(Text); Cursor = at + text.Length; Look(); }
-    public void Back() { if (Cursor == 0) return; var n = Cursor > 1 && char.IsLowSurrogate(Text[Cursor - 1]) ? 2 : 1; Type(Cursor - n, n, ""); }
+
+    private bool Still() { Look(); return sheet.Settled; }
+    /// The box is given the lines around another one, as when it is scrolled.
+    public void Slide(int line)
+    {
+        if (!Still()) return;
+        var (ends, was) = (Ends, Words(Selected.From, Selected.To));
+        if (!sheet.Around(line)) return;
+        Text = sheet.Shown;
+        Ends = ends;
+        if (Ends != ends || Words(Selected.From, Selected.To) != was) throw new Exception("another part, and something else is selected");
+    }
+    /// Before a key.  False: it is let go.
+    private bool Home()
+    {
+        if (Still() && !Holds(Ends.Active)) Slide(sheet.Whole.Line(Ends.Active));
+        over = sheet.Settled && Selected.From < Selected.To && (!Holds(Selected.From) || !Holds(Selected.To)) ? Selected : null;
+        return Holds(Ends.Active);
+    }
+    /// Type over what is selected.
+    public void Type(string text)
+    {
+        if (!Home()) return;
+        Text = new Edit(a, z - a, text).On(Text);
+        a = z = a + text.Length;
+        Look();
+    }
+    public void Back()
+    {
+        if (!Home()) return;
+        if (a == z && a > 0) a -= a > 1 && char.IsLowSurrogate(Text[a - 1]) ? 2 : 1;
+        Type("");
+    }
     public void Change(string cmd, JsonObject? with = null)
     {
         Look();
         if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with)); return; }
-        sheet.Wait(Cursor);
+        sheet.Wait(z);
         waited = service.Ask(cmd, with);
     }
     public void End() => service.Close();
 
     private void Look()
     {
-        if (sheet.Typed(Text, Cursor) is not { } e) return;
+        if (sheet.Typed(Text, z, over) is not { } e) return;
+        over = null;
         var id = service.Ask("edit", new JsonObject { ["at"] = e.At, ["removed"] = e.Removed, ["text"] = e.Text });
         if (sheet.Waiting) waited = id; else edits.Add(id);
+    }
+    private int choice;
+    private void Show(string wanted, (int, int) ends)
+    {
+        if (sheet.Choice == choice && Sheet.Difference(Text, wanted, wanted.Length) is { } e)
+        {
+            // Rich edit at its worst.
+            a = e.Moved(a);
+            z = z == e.At ? z + e.Text.Length : e.Moved(z);
+        }
+        (choice, Text) = (sheet.Choice, wanted);
+        (a, z) = (Math.Min(a, Text.Length), Math.Min(z, Text.Length));
+        Ends = ends;
+    }
+    private void Answered(Edit? change)
+    {
+        var ends = Ends;
+        if (change is not null) ends = (change = sheet.Whole.Least(change)).Kept(ends);
+        var (text, cursor) = sheet.Answered(change, Text, z);
+        Show(text, cursor is { } at ? (at + sheet.From, at + sheet.From) : ends);
     }
     private void Take(JsonNode said)
     {
@@ -244,11 +444,21 @@ sealed class Box
         if (said["event"]?.GetValue<string>() == "waves") { Waves.Add(said["from"]!.GetValue<int>(), said["heights"]!.GetValue<string>(), said["done"]!.GetValue<bool>()); return; }
         var c = said["change"] is { } n ? new Edit(n["at"]!.GetValue<int>(), n["removed"]!.GetValue<int>(), n["text"]!.GetValue<string>(), n["cursor"]?.GetValue<int>()) : null;
         var id = said["id"]?.GetValue<int>() ?? 0;
-        if (said["opened"] is { } o) { Text = o["text"]!.GetValue<string>(); sheet.Open(Text); }
+        if (said["opened"] is { } o) { sheet.Open(o["text"]!.GetValue<string>(), 0); Text = sheet.Shown; choice = sheet.Choice; Ends = (0, 0); }
         if (edits.Remove(id)) sheet.Done(c);
-        else if (id != 0 && id == waited) { var (text, cursor) = sheet.Answered(c, Text, Cursor); Cursor = Math.Clamp(cursor ?? Sheet.Difference(Text, text, text.Length)?.Moved(Cursor) ?? Cursor, 0, text.Length); Text = text; }
-        else if (c is not null) { Heard++; if (!sheet.Settled) Between++; Text = sheet.Heard(c, Text); }
+        else if (id != 0 && id == waited) { waited = 0; Answered(c); }
+        else if (c is not null)
+        {
+            Heard++;
+            if (!sheet.Settled) Between++;
+            var was = Words(Selected.From, Selected.To);
+            var (text, did) = sheet.Heard(c, Text);
+            Show(text, did.Kept(Ends));
+            if (Words(Selected.From, Selected.To) != was) throw new Exception($"something else is selected after {said.ToJsonString()}");
+        }
         if (!sheet.Agrees) throw new Exception($"the two texts part after {said.ToJsonString()}");
+        if (said["rows"] is { } first && first["from"]!.GetValue<int>() == 0 && first["rows"]!.AsArray().Count > 0) FirstTime = first["rows"]![0]!["time"]!.GetValue<string>();
+        if (said["toast"]?.GetValue<string>() is { } toast) Said = toast;
         if (said["rows"] is { } r) Rows += r["rows"]!.AsArray().Count - r["removed"]!.GetValue<int>();
         if (said["state"] is { } s) State = s.DeepClone();
         service.Answered(said);
