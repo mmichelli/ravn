@@ -91,6 +91,9 @@ pub struct Doc {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     voices: Vec<usize>,
     pub turns: Vec<Turn>,
+    /// Names for voices still to be heard, from those Ravn knows.
+    #[serde(skip)]
+    known: std::collections::BTreeMap<usize, String>,
     #[serde(skip)]
     undo: Vec<Step>,
     #[serde(skip)]
@@ -383,6 +386,7 @@ impl Doc {
     /// The speaker a voice of the engine's belongs to; somebody new the first time it is heard.
     pub(crate) fn voice(&mut self, voice: usize, name: impl Fn(usize) -> String) -> usize {
         while self.voices.len() <= voice {
+            if let Some(name) = self.known.get(&self.voices.len()).cloned() { let who = self.speaker_named(&name); self.voices.push(who); continue }
             self.voices.push(self.speakers.len());
             // "Speaker 2" may be a name somebody has given already.
             let name = (self.voices.len()..).map(&name).find(|n| self.speakers.iter().all(|s| s.name != *n)).expect("there are more numbers than people");
@@ -390,6 +394,17 @@ impl Doc {
         }
         let who = self.voices[voice];
         self.speakers[who].same_as.unwrap_or(who)
+    }
+
+    /// Whose these voices are, before anything they say is heard.  Those heard already keep the names they have.
+    pub fn known(&mut self, names: std::collections::BTreeMap<usize, String>) -> Vec<String> {
+        self.known = names;
+        self.known.range(self.voices.len()..).map(|(_, n)| n.clone()).collect()
+    }
+
+    /// When somebody speaks: the turns to learn a voice from.
+    pub fn said_by(&self, speaker: usize) -> Vec<(f64, f64)> {
+        self.turns.iter().filter(|t| t.speaker == Some(speaker)).filter_map(|t| Some((t.words.first()?.start, t.words.last()?.end))).collect()
     }
 
     /// The speaker of this name, added when there is none.
@@ -475,6 +490,17 @@ fn difference(start: usize, old: &str, new: &str) -> Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_known_voice_gets_its_name_and_one_heard_before_keeps_what_it_has() {
+        let mut d = Doc::default();
+        let n = |n: usize| format!("Speaker {n}");
+        assert_eq!(d.voice(0, n), 0);
+        d.rename_speaker(0, "Per", 0);
+        assert_eq!(d.known([(0, "Kari".to_string()), (1, "Ola".to_string()), (3, "Per".to_string())].into()), ["Ola", "Per"]);
+        let who: Vec<String> = (0..4).map(|v| { let i = d.voice(v, n); d.speakers[i].name.clone() }).collect();
+        assert_eq!(who, ["Per", "Ola", "Speaker 3", "Per"]);
+    }
 
     fn said(speaker: usize, from: f64, text: &str) -> Turn {
         let words: Vec<_> = text.split(' ').enumerate().map(|(i, w)| (w.to_string(), from + i as f64, from + i as f64 + 0.8, 0.5)).collect();

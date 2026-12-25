@@ -26,7 +26,7 @@ correcting for each hour of speech. So Ravn is an editor first, and a transcribe
 ## Non-goals
 
 Recording. Editing video or sound. Sharing, accounts, a server. Summaries, or any language model that
-rewrites what was said. Voice profiles across recordings. Pseudonyms (later, perhaps).
+rewrites what was said. Pseudonyms (later, perhaps).
 
 ## Anti-goals
 
@@ -110,9 +110,42 @@ Speakers are told apart over the whole recording, not live as in Elg.
   listened to again, and where that fails too the text says `[…]` rather than nothing.
 - One or two words of a sentence that the speaker model gave to somebody else stay with their sentence.
 
+**Ten hours.** A recording of ten hours is an ordinary one. The engine never holds more of it than a part:
+
+- It reads, tells voices apart in, and writes down one part at a time: the first 10 minutes, then 30 minutes at a time. Each part ends in
+  the quietest place near its end, so that no word is cut. The first words are on the screen after minutes, not after hours, and memory
+  does not grow with the length. (All at once took 3.8 GB for four hours, and grew with the square of the length.)
+- The voices of a part are matched with those of the parts before by their signatures, in memory only. A voice that is like none of them
+  is somebody new. When the user has said how many people there are, there are never more.
+- Going on after a stop, the engine is told which stretches belong to which voice so far (`--so-far`), as the user has put them right,
+  and makes the signatures again from the sound. They are not kept in between.
+- What must hold for ten hours: under 2.5 GB of memory; a letter on the screen within 50 ms, with the find bar open too; opened in a
+  second; saving never waited for.
+
 **Voices and people are two things.** The engine numbers the voices it hears; the user names, adds and
 merges people. A voice belongs to a person from the first time it is heard, and when the user says that two
 are the same, what is heard of either later is that person's.
+
+**Voices Ravn knows.** A person who has been named can be known again in later recordings.
+
+- *Only when asked.* Under a person's name is "Know this voice next time". It is off for everybody until the user turns it on: a voice's
+  signature identifies a person, and some of those recorded have not agreed to that.
+- *Learned from what the user has put right.* The engine makes the signature (`--voice`) from the turns that belong to the person when it is
+  turned on, up to 30 seconds of the longest ones. Less than 5 seconds of speech is too little, and Ravn says so.
+- *Kept in one place.* `voices.json` in Ravn's own folder: a name and a list of numbers, not sound. Never in the transcript, which is passed
+  on to others, never in an export, and never sent anywhere. Signatures made while listening are compared and thrown away.
+- *Compared once for each voice*, when the voices have been told apart and before the first word. A voice gets a name only when it is like
+  enough and clearly liker than to anybody else known; and each name goes to one voice, the one most like it. If in doubt it is
+  "Speaker 2": a wrong name is worse than none.
+- *A name the user has given is never changed by it*, also when listening goes on after a stop.
+- *Forgotten as easily.* The same switch, or the list in Settings.
+
+The limits are 0.6 alike, and 0.1 more than to anybody else known. Measured on 40 people who read aloud in English on two or more
+occasions (LibriSpeech dev-clean, 57 tries, 40 known at once): 54 got their name, none a wrong one, and none of 57 strangers got a name.
+With 6 seconds of speech 53, over a telephone band 46, still with no wrong names. Not measured: interviews, Norwegian, siblings, a cold.
+
+**Times that are only guesses** (a text from elsewhere, before it is fitted) are never shown, quoted or exported. An export that is no use
+without times says so.
 
 ### The models
 

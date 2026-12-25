@@ -20,15 +20,35 @@ fn codecs() -> &'static CodecRegistry {
 /// All of the sound in a file, as the models want it.
 pub fn read(path: &Path) -> Result<Vec<f32>, Why> {
     let mut out = Vec::new();
-    let mut resampler: Option<(u32, LinearResampler)> = None;
-    each(path, |sound, rate| {
-        if rate as usize == RATE { return out.extend_from_slice(sound) }
-        if resampler.as_ref().is_none_or(|r| r.0 != rate) { resampler = LinearResampler::create(rate as i32, RATE as i32).map(|r| (rate, r)) }
-        if let Some((_, r)) = &resampler { out.extend(r.resample(sound, false)) }
-    })?;
-    if let Some((_, r)) = &resampler { out.extend(r.resample(&[], true)) }
+    all(path, |sound| out.extend_from_slice(sound))?;
     if out.is_empty() { return Err(Why::NoSound) }
     Ok(out)
+}
+
+/// Only these stretches of a recording, in seconds and in order, one after the other.
+pub fn stretches(path: &Path, which: &[(f64, f64)]) -> Result<Vec<f32>, Why> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    all(path, |sound| {
+        for &(from, to) in which {
+            let place = |t: f64| ((t.max(0.0) * RATE as f64) as usize).clamp(at, at + sound.len()) - at;
+            if place(from) < place(to) { out.extend_from_slice(&sound[place(from)..place(to)]) }
+        }
+        at += sound.len();
+    })?;
+    if out.is_empty() { return Err(Why::NoSound) }
+    Ok(out)
+}
+
+/// The whole recording at our rate, a little at a time.
+fn all(path: &Path, mut take: impl FnMut(&[f32])) -> Result<(), Why> {
+    let mut resampler: Option<(u32, LinearResampler)> = None;
+    each(path, |sound, rate| {
+        if rate as usize == RATE { return take(sound) }
+        if resampler.as_ref().is_none_or(|r| r.0 != rate) { resampler = LinearResampler::create(rate as i32, RATE as i32).map(|r| (rate, r)) }
+        if let Some((_, r)) = &resampler { take(&r.resample(sound, false)) }
+    })?;
+    if let Some((_, r)) = &resampler { take(&r.resample(&[], true)) }
+    Ok(())
 }
 
 /// The outline of the sound in a file, said a minute at a time: from which letter, and the letters.

@@ -1,7 +1,7 @@
 //! The models: finding speech, telling voices and languages apart, and writing down what is said.
 
 use crate::sound::RATE;
-use ravn_core::doc::UNKNOWN;
+use ravn_core::{doc::UNKNOWN, voices::ENOUGH};
 use sherpa_onnx::*;
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,21 @@ pub fn voices(models: &Path, sound: &[f32], count: Option<usize>, threads: i32, 
         let who = order.iter().position(|&o| o == s.speaker).unwrap_or_else(|| { order.push(s.speaker); order.len() - 1 });
         (s.start as f64, s.end as f64, who)
     }).collect())
+}
+
+/// What a voice is like: numbers that are near each other for the same person.
+pub struct Likeness(SpeakerEmbeddingExtractor);
+impl Likeness {
+    pub fn open(models: &Path, threads: i32) -> Option<Likeness> {
+        SpeakerEmbeddingExtractor::create(&SpeakerEmbeddingExtractorConfig { model: Some(file(models, VOICE)?), num_threads: threads, ..Default::default() }).map(Likeness)
+    }
+    pub fn of(&self, sound: &[f32]) -> Option<Vec<f32>> {
+        if sound.len() < (ENOUGH * RATE as f64) as usize { return None }
+        let stream = self.0.create_stream()?;
+        stream.accept_waveform(RATE as i32, sound);
+        stream.input_finished();
+        self.0.compute(&stream)
+    }
 }
 
 /// A model may cut a letter such as å in two, and writes each half as a byte: "<0xC3>", "<0xA5>".

@@ -13,10 +13,11 @@
 //!   "toast":  "…"                                 to show for a moment
 //!
 //!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
-//!         by the same; "who" is the speaker's number from 0, or null; "doubts" are places in the line
-//!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"note","progress"|null,
+//!         by the same; "time" is "" as long as it is not known; "who" is the speaker's number from 0, or null; "doubts" are places in the line
+//!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"known":[true|false|null],"note","progress"|null,
 //!          "banner"|null: {"text","button"|null,"does": what to ask when it is pressed: "listen", "fit", or "recording" with a path to find first},"undo","redo","doubtful","unsaved"}
-//!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them
+//!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them.
+//!         "known" is by the same numbers: true for those whose voice is known, null for one who has no name yet, only "Speaker 2"
 //!
 //! What can be asked:
 //!   hello    data_dir, engine?, models?, system? (the computer's language, "nb-NO")
@@ -34,9 +35,12 @@
 //!   replace  text, whole, with, also?, only? (a place)        → change…, "count"
 //!   doubt    at, back?                                        → "place": [at,len] | null, and a toast when there is none
 //!   check    at, on                                           → checked up to and with the turn at a place, or not from it
-//!   said     time                                             → "place": [at,len] | null: the word being said
+//!   said     time                                             → "place": [at,len] | null: the word being said; "times": [start,end] | null: when
 //!   time     at                                               → "time"
 //!   place    at, time                                         → keeps where the user is
+//!   know     who, on                                          → learn a speaker's voice from what they say here, to be named by itself in later
+//!              recordings, or forget it.  Learning takes a moment: a toast and a new state say how it went.  Ask only for people with a name
+//!   voices   forget? (a name)                                 → "voices": ["Kari"…], the people whose voices are known
 //!   quote    from, to                                         → "text"
 //!   waves                                                     → the sound as waves, for as long as it takes, as events:
 //!              "event": "waves", "from": a letter's number, "heights": "0O7…", "done": true | false.  There are 50 letters to a second, from
@@ -53,7 +57,7 @@
 //!   settings speed?, computer_colours?, step_back?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
-use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, waves::Waves, words::{self, fill, t}, Change, Project};
+use ravn_core::{clock, engine::{Event, Why}, export::{self, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
@@ -63,7 +67,7 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
@@ -72,7 +76,7 @@ fn spellings(r: &Req) -> Vec<String> { std::iter::once(&r.text).chain(&r.also).c
 #[derive(Clone, PartialEq, Serialize)]
 struct Row { name: String, who: Option<usize>, time: String, start: f64, checked: bool, doubts: Vec<(usize, usize)> }
 
-enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Saved(Done), Tick, Eof }
+enum Msg { Line(String), Engine(u32, Event), Ended(u32), Waves(u32, Option<Event>), Learned(String, Option<Event>), Saved(Done), Tick, Eof }
 
 struct Open { project: Project, saver: Saver, recording: PathBuf }
 
@@ -84,6 +88,7 @@ struct App {
     waves: Waves, outline: Option<Child>, reading: u32,
     /// The words heard so far, while listening for the times of a text there is.
     fitting: Option<Vec<(String, f64, f64)>>,
+    voices: Voices,
     /// Asked to close: answered when all is saved.
     closing: Option<u64>,
 }
@@ -102,7 +107,7 @@ type Out = Map<String, Value>;
 
 impl App {
     fn new(tx: mpsc::Sender<Msg>) -> App {
-        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, closing: None }
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), closing: None }
     }
 
     // ---- places ----
@@ -163,7 +168,7 @@ impl App {
             before = turn.speaker;
             Row {
                 name: turn.speaker.filter(|_| !same).and_then(|s| p.doc.speakers.get(s)).map(|s| s.name.clone()).unwrap_or_default(),
-                who: turn.speaker, time: clock(turn.starts()), start: turn.starts(), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01,
+                who: turn.speaker, time: if p.untimed { String::new() } else { clock(turn.starts()) }, start: turn.starts(), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01,
                 doubts: turn.words.iter().filter(|w| (0.0..DOUBT).contains(&w.sure)).map(|w| { let a = wide(&turn.text, w.at); (a, wide(&turn.text, w.at + w.len) - a) }).collect(),
             }
         }).collect()
@@ -177,7 +182,7 @@ impl App {
         let mut note = Vec::new();
         if listening && !self.note.is_empty() { note.push(self.note.clone()) }
         else if listening && p.duration > 0.0 { note.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
-        if p.checked > 0.0 { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
+        if p.checked > 0.0 && !p.untimed { note.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
         if doubtful > 0 { note.push(fill("{n} doubtful words", &[("n", &doubtful)])) }
         let there = o.recording.is_file();
         let banner = if let Some(why) = &o.saver.failed { json!({ "text": fill("Not saved: {why}. Ravn keeps trying.", &[("why", why)]), "button": null, "does": null }) }
@@ -188,7 +193,7 @@ impl App {
             else { Value::Null };
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path, "recording": there.then_some(&o.recording), "duration": p.duration,
-            "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
+            "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "known": p.doc.speakers.iter().map(|s| voices::named(&s.name).then(|| self.voices.knows(&s.name))).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
             "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(),
         })
     }
@@ -201,6 +206,7 @@ impl App {
         self.engine_path = if r.engine.is_empty() { here.with_file_name(if cfg!(windows) { "ravn-engine.exe" } else { "ravn-engine" }) } else { r.engine.clone().into() };
         self.models = if r.models.is_empty() { self.data.join("models") } else { r.models.clone().into() };
         words::set(&self.data, &words::choose(&self.data, "", if r.system.is_empty() { "en" } else { &r.system }));
+        self.voices = Voices::load(&self.data);
         let settings = Settings::load(&self.data);
         let recent: Vec<Value> = settings.recent.iter().filter(|p| p.exists()).take(8).map(|p| json!({ "path": p, "name": p.file_stem().unwrap_or_default().to_string_lossy(), "folder": p.parent() })).collect();
         out.insert("words".into(), json!(words::all()));
@@ -279,6 +285,12 @@ impl App {
 
     fn request(&mut self, r: &Req, out: &mut Out) -> Result<(), String> {
         match r.cmd.as_str() {
+            "voices" => {
+                self.voices = if r.forget.is_empty() { Voices::load(&self.data) } else { Voices::change(&self.data, |v| v.forget(&r.forget)).map_err(|e| saver::why(&e))? };
+                out.insert("voices".into(), json!(self.voices.names()));
+                if self.open.is_some() { self.show(out) }
+                return Ok(());
+            }
             "hello" => { self.hello(r, out); return Ok(()) }
             "open" => return self.open(r, out),
             "begin" => return self.begin(r, out),
@@ -346,7 +358,11 @@ impl App {
                 o.saver.changed();
                 self.show(out);
             }
-            "said" => { let span = o.project.doc.word_at_time(r.time).and_then(|(t, w)| o.project.doc.span(t, w)); out.insert("place".into(), json!(span.map(|p| self.places(&[p])[0]))); }
+            "said" => {
+                let found = o.project.doc.word_at_time(r.time).filter(|_| !o.project.untimed).and_then(|(t, w)| Some((o.project.doc.span(t, w)?, &o.project.doc.turns[t].words[w])));
+                out.insert("place".into(), json!(found.map(|(p, _)| self.places(&[p])[0])));
+                out.insert("times".into(), json!(found.map(|(_, w)| (w.start, w.end))));
+            }
             "time" => { out.insert("time".into(), json!(o.project.doc.time_at(at))); }
             "place" => {
                 let o = self.open.as_mut().expect("looked at above");
@@ -365,11 +381,17 @@ impl App {
                 self.fitting = Some(Vec::new());
                 self.listen(out);
             }
-            "quote" => { out.insert("text".into(), json!(export::quote(&o.project.doc, self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(0) as usize)))); }
+            "know" => {
+                let Some(name) = o.project.doc.speakers.get(r.who).map(|s| s.name.clone()) else { return Ok(()) };
+                if r.on { let said = o.project.doc.said_by(r.who); self.learn(name, &said)? }
+                else { self.voices = Voices::change(&self.data, |v| v.forget(&name)).map_err(|e| saver::why(&e))? }
+                self.show(out);
+            }
+            "quote" => { out.insert("text".into(), json!(export::quote(&o.project, self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(0) as usize)))); }
             "export" => {
                 let to = TO.iter().find(|(n, _)| Some(*n) == r.to.as_str()).ok_or("no such export")?.1;
                 let title = o.saver.path.file_stem().unwrap_or_default().to_string_lossy();
-                ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project.doc, to, &title)).map_err(|e| fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))]))?;
+                ravn_core::write_atomic(Path::new(&r.path), &export::export(&o.project, to, &title)?).map_err(|e| fill("Not saved: {why}", &[("why", &ravn_core::saver::why(&e))]))?;
             }
             "listen" => { self.fitting = None; self.listen(out) },
             "download" => self.start("--get", out),
@@ -445,7 +467,9 @@ impl App {
         self.stop();
         let Some(o) = &self.open else { return };
         let mut c = Command::new(&self.engine_path);
-        if how.is_empty() { let (from, people) = if self.fitting.is_some() { (0.0, 1) } else { (o.project.heard, o.project.people) }; c.arg(&o.recording).args(["--from", &from.to_string(), "--speakers", &people.to_string()]); } else { c.arg(how); }
+        if how.is_empty() { let (from, people) = if self.fitting.is_some() { (0.0, 1) } else { (o.project.heard, o.project.people) }; c.arg(&o.recording).args(["--from", &from.to_string(), "--speakers", &people.to_string()]);
+        self.voices = Voices::load(&self.data);
+        if self.fitting.is_none() && !self.voices.is_empty() { c.arg("--know"); } } else { c.arg(how); }
         c.arg("--models").arg(&self.models).args(["--languages", &o.project.languages.join(",")]);
         quiet(&mut c);
         match c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -470,6 +494,10 @@ impl App {
             Event::Opened { duration } => { if let Some(o) = &mut self.open { o.project.duration = duration } self.note = t("Listening for who is speaking…") }
             Event::Waves { .. } => {}
             Event::Voices { done } => self.progress = Some(done * 0.15),
+            Event::Like { voices } => if let Some(o) = &mut self.open {
+                let names = o.project.doc.known(self.voices.whose(&voices));
+                if !names.is_empty() { out.insert("toast".into(), json!(fill("Known by voice: {names}", &[("names", &names.join(", "))]))); }
+            },
             Event::Fetching { done, all } => {
                 self.progress = Some(done as f64 / all.max(1) as f64);
                 let said = |n| words::amount(n, &words::language());
@@ -515,14 +543,39 @@ impl App {
             }
             Event::Done => {
                 self.done = true;
-                let fits = o.project.doc.fit(&self.fitting.take().unwrap_or_default());
-                if fits { o.project.untimed = false; o.saver.changed() }
+                let fits = o.project.fit(&self.fitting.take().unwrap_or_default());
+                if fits { o.saver.changed() }
                 out.insert("toast".into(), json!(t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." })));
             }
             Event::Failed { why } => { self.fitting = None; return self.heard(Event::Failed { why }) }
             _ => return Value::Object(out),
         }
         self.show(&mut out);
+        Value::Object(out)
+    }
+
+    /// Have the engine say what a voice is like, from what is said in these stretches.
+    fn learn(&mut self, name: String, said: &[(f64, f64)]) -> Result<(), String> {
+        let o = self.open.as_ref().filter(|o| o.recording.is_file()).ok_or_else(|| t("Ravn needs the recording to learn a voice."))?;
+        if o.project.untimed { return Err(t("Find the time of each word first. Then Ravn knows where to listen.")) }
+        let mut c = Command::new(&self.engine_path);
+        c.arg("--voice").arg(&o.recording).arg("--models").arg(&self.models).args(["--at", &voices::places(said)]);
+        quiet(&mut c);
+        let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|_| t("A part of Ravn is missing. Install it again."))?;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let said = BufReader::new(child.stdout.take().expect("asked for")).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str(&l).ok()).find(|e| matches!(e, Event::Like { .. } | Event::Failed { .. }));
+            let _ = child.wait();
+            let _ = tx.send(Msg::Learned(name, said));
+        });
+        Ok(())
+    }
+    fn learned(&mut self, name: String, e: Option<Event>) -> Value {
+        let said = match voices::learned(&self.data, &name, e) { Ok((v, said)) => { self.voices = v; said } Err(said) => said };
+        let mut out = Out::new();
+        out.insert("event".into(), json!("engine"));
+        out.insert("toast".into(), json!(said));
+        if self.open.is_some() { self.show(&mut out) }
         Value::Object(out)
     }
 
@@ -582,6 +635,7 @@ impl App {
             Msg::Engine(run, e) if run == self.run => vec![self.heard(e)],
             Msg::Ended(run) if run == self.run => vec![self.ended()],
             Msg::Waves(run, e) if run == self.reading => self.heard_waves(e),
+            Msg::Learned(name, e) => vec![self.learned(name, e)],
             Msg::Saved(done) => self.saved(done),
             Msg::Tick => { self.save(); Vec::new() }
             _ => Vec::new(),

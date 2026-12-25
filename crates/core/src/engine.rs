@@ -12,6 +12,8 @@ pub enum Event {
     Voices { done: f64 },
     /// Somebody's turn.  Everything up to `heard` is transcribed, and will not be again.
     Turn { turn: Turn, heard: f64 },
+    /// What the voices are like, by number, for those that said enough.  Only when asked for ([`crate::voices`]).
+    Like { voices: Vec<(usize, Vec<f32>)> },
     /// Models are being downloaded: how many bytes, of how many.
     Fetching { done: u64, all: u64 },
     /// A piece of the outline of the sound, from this letter on ([`crate::waves`]).

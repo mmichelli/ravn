@@ -123,6 +123,13 @@ fn run(args: &[String]) -> Result<(), Why> {
         say(&Event::Done);
         return Ok(());
     }
+    if args[0] == "--voice" {
+        let which: Vec<(f64, f64)> = arg("--at").map(|a| a.split(',').filter_map(|p| { let (a, z) = p.split_once('-')?; Some((a.parse().ok()?, z.parse().ok()?)) }).collect()).unwrap_or_default();
+        let sound = sound::stretches(Path::new(args.get(1).ok_or(Why::Unreadable)?), &which)?;
+        say(&Event::Like { voices: speech::Likeness::open(models, 2).ok_or(Why::Models)?.of(&sound).map(|v| (0, v)).into_iter().collect() });
+        say(&Event::Done);
+        return Ok(());
+    }
     let from: f64 = arg("--from").and_then(|n| n.parse().ok()).unwrap_or(0.0);
     // Two are left for the window, so that typing is as quick as ever while this runs.
     let threads = arg("--threads").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(2).clamp(1, 8) as i32);
@@ -140,6 +147,16 @@ fn run(args: &[String]) -> Result<(), Why> {
         speech::voices(models, &sound, count, threads, apart, |done| if done - last >= 0.01 { last = done; say(&Event::Voices { done }) }).ok_or(Why::Models)?
     };
     took("voices told apart");
+    if args.iter().any(|a| a == "--know") {
+        let like = speech::Likeness::open(models, threads).ok_or(Why::Models)?;
+        let many = voices.iter().map(|v| v.2 + 1).max().unwrap_or(0);
+        say(&Event::Like { voices: (0..many).filter_map(|who| {
+            let of: Vec<(f64, f64)> = voices.iter().filter(|v| v.2 == who).map(|v| (v.0, v.1)).collect();
+            let place = |t: f64| ((t * RATE as f64) as usize).min(sound.len());
+            let said: Vec<f32> = ravn_core::voices::best(&of).iter().flat_map(|&(a, z)| &sound[place(a)..place(z)]).copied().collect();
+            Some((who, like.of(&said)?))
+        }).collect() });
+    }
     // Not before now: hours of sound and the models for telling voices apart fill the memory as it is.
     let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
     took("models open");
@@ -200,7 +217,7 @@ fn run(args: &[String]) -> Result<(), Why> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || (args[0].starts_with("--") && !["--get", "--take", "--waves"].contains(&args[0].as_str())) { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
+    if args.is_empty() || (args[0].starts_with("--") && !["--get", "--take", "--waves", "--voice"].contains(&args[0].as_str())) { eprintln!("ravn-engine RECORDING --models DIR [--languages no,en] [--speakers N] [--from SECONDS] [--threads N]"); std::process::exit(2) }
     if let Err(why) = run(&args) { say(&Event::Failed { why }); std::process::exit(1) }
 }
 

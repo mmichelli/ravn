@@ -98,6 +98,16 @@ impl Project {
         serde_json::to_vec(&value).expect("a transcript can be written")
     }
 
+    /// Give the words the times they were heard at.  False when it is another recording, and then nothing is changed.
+    pub fn fit(&mut self, heard: &[(String, f64, f64)]) -> bool {
+        // How far it is checked is kept as a time: it is the turn that counts.
+        let checked = self.doc.turns.iter().take_while(|t| self.checked > 0.0 && t.ends() <= self.checked + 0.01).count();
+        if !self.doc.fit(heard) { return false }
+        self.checked = checked.checked_sub(1).map_or(0.0, |i| self.doc.turns[i].ends());
+        self.untimed = false;
+        true
+    }
+
     pub fn save(&self, path: &Path) -> Result<(), Error> { write_atomic(path, &self.bytes(path)).map_err(|e| Error::Disk(e.to_string())) }
 
     /// Where the recording is, for a transcript at `path`.

@@ -1,6 +1,6 @@
 //! The transcript in the shapes other programs read.
 
-use crate::{clock, Doc, Turn};
+use crate::{clock, words::t as said, Doc, Project, Turn};
 use std::io::Write;
 
 /// Where the text is going.  Programs want the same things in different places, so this is asked,
@@ -13,6 +13,8 @@ impl To {
     pub fn extension(self) -> &'static str {
         match self { To::Word | To::Nvivo | To::Maxqda => "docx", To::NvivoMac | To::Text => "txt", To::Markdown => "md", To::Srt => "srt", To::Vtt | To::Atlas => "vtt" }
     }
+    /// Whether it is no use, or misleading, without the times.
+    fn needs_times(self) -> bool { !matches!(self, To::Word | To::Text | To::Markdown | To::NvivoMac) }
     /// The name, and what is in it.
     pub fn says(self) -> (&'static str, &'static str) {
         match self {
@@ -31,9 +33,15 @@ impl To {
 
 fn name<'a>(doc: &'a Doc, turn: &Turn) -> &'a str { turn.speaker.and_then(|s| doc.speakers.get(s)).map_or("", |s| s.name.as_str()) }
 
-pub fn export(doc: &Doc, to: To, title: &str) -> Vec<u8> {
+/// The transcript as a file.  Times that are only guesses never leave Ravn: somebody would quote them.
+pub fn export(p: &Project, to: To, title: &str) -> Result<Vec<u8>, String> {
+    if p.untimed && to.needs_times() { return Err(said("This needs the time of each word. Find the times first.")) }
+    Ok(write(&p.doc, to, title, !p.untimed))
+}
+
+pub(crate) fn write(doc: &Doc, to: To, title: &str, timed: bool) -> Vec<u8> {
     let turns = || doc.turns.iter().filter(|t| !t.text.trim().is_empty());
-    let head = |t: &Turn| [name(doc, t), &format!("[{}]", clock(t.starts()))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let head = |t: &Turn| [name(doc, t), &if timed { format!("[{}]", clock(t.starts())) } else { String::new() }].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
     let named = |t: &Turn| match name(doc, t) { "" => t.text.clone(), n => format!("{n}: {}", t.text) };
     let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let voice = |who: &str| if who.is_empty() { String::new() } else { format!("<v {}>", safe(who)) };
@@ -55,14 +63,17 @@ pub fn export(doc: &Doc, to: To, title: &str) -> Vec<u8> {
 }
 
 /// Some of the text as a quote: who said it and when, a line for each turn.
-pub fn quote(doc: &Doc, from: usize, to: usize) -> String {
+pub fn quote(p: &Project, from: usize, to: usize) -> String {
+    let doc = &p.doc;
     let ((first, a), (last, z)) = (doc.place(from), doc.place(to));
     doc.turns.iter().enumerate().take(last + 1).skip(first).filter_map(|(i, t)| {
         let (a, z) = (if i == first { a } else { 0 }, if i == last { z } else { t.len() });
         let said: String = t.text.chars().skip(a).take(z.saturating_sub(a)).collect();
         // The time of the first word quoted, not of the turn.
         let at = t.words.iter().find(|w| w.at + w.len > a).map_or(t.starts(), |w| w.start);
-        (!said.trim().is_empty()).then(|| format!("«{}» ({})", said.trim(), [name(doc, t), &clock(at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")))
+        let at = if p.untimed { String::new() } else { clock(at) };
+        let whose = [name(doc, t), &at].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        (!said.trim().is_empty()).then(|| if whose.is_empty() { format!("«{}»", said.trim()) } else { format!("«{}» ({whose})", said.trim()) })
     }).collect::<Vec<_>>().join("\n")
 }
 
@@ -167,6 +178,24 @@ mod tests {
         Doc::new(vec![Speaker::from("Kari <3")], vec![Turn::heard(Some(0), "", &words)])
     }
 
+    fn of(d: &Doc) -> Project { let mut p = Project::default(); p.doc = d.clone(); p }
+
+    #[test]
+    fn times_that_are_guesses_are_never_passed_on() {
+        let mut d = Doc::default();
+        (d.speakers, d.turns) = (vec!["Kari".into()], vec![Turn { speaker: Some(0), ..Turn::heard(None, "no", &[("Hei".into(), 61.0, 62.0, 1.0)]) }]);
+        let mut p = of(&d);
+        p.untimed = true;
+        for to in To::ALL {
+            match export(&p, to, "t") {
+                Ok(b) => assert!(!String::from_utf8_lossy(&b).contains("1:01") && !to.needs_times(), "{to:?}"),
+                Err(_) => assert!(to.needs_times(), "{to:?}"),
+            }
+        }
+        assert_eq!(quote(&p, 0, 3), "«Hei» (Kari)");
+        assert_eq!(export(&p, To::Text, "t").unwrap(), b"Kari\nHei\n\n");
+    }
+
     #[test]
     fn subtitles_fit_the_screen_and_break_where_a_sentence_does() {
         let text = "This is the first sentence, and it is rather long for a subtitle. Here is the next one. And then it goes on for quite some time without a stop so that it has to be cut somewhere in the middle of it all";
@@ -189,7 +218,7 @@ mod tests {
 
     fn xml(doc: &Doc, to: To) -> String {
         use std::io::Read;
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(export(doc, to, "Intervju"))).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(write(doc, to, "Intervju", true))).unwrap();
         let mut xml = String::new();
         zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
         xml
@@ -199,7 +228,7 @@ mod tests {
     fn each_program_gets_names_and_times_where_it_looks_for_them() {
         let mut d = doc("Hei \"du\" & deg", 1.0);
         for w in &mut d.turns[0].words { w.start += 3700.0; w.end += 3700.0 }
-        let out = |to| String::from_utf8(export(&d, to, "Intervju")).unwrap();
+        let out = |to| String::from_utf8(write(&d, to, "Intervju", true)).unwrap();
         assert_eq!(out(To::Text), "Kari <3 [1:01:40]\nHei \"du\" & deg\n\n");
         assert_eq!(out(To::Srt), "1\n01:01:40,000 --> 01:01:43,900\nHei \"du\" & deg\n\n");
         assert_eq!(out(To::Vtt), "WEBVTT\n\n01:01:40.000 --> 01:01:43.900\n<v Kari &lt;3>Hei \"du\" &amp; deg\n\n");
@@ -214,8 +243,8 @@ mod tests {
     fn a_quote_says_who_and_when_its_first_word_was_said() {
         let d = doc("Hei på deg da", 1.0);
         let at = d.turns[0].words[1].start;
-        assert_eq!(quote(&d, 4, 10), format!("«på deg» (Kari <3, {})", clock(at)));
-        assert_eq!(quote(&d, 4, 4), "");
+        assert_eq!(quote(&of(&d), 4, 10), format!("«på deg» (Kari <3, {})", clock(at)));
+        assert_eq!(quote(&of(&d), 4, 4), "");
     }
 
     #[test]

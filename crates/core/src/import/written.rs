@@ -226,7 +226,7 @@ pub fn whisper(bytes: &[u8]) -> Option<Doc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::export::{export, To};
+    use crate::export::{write, To};
 
     /// Each turn as "who start text".
     fn turns(d: &Doc) -> Vec<String> { d.turns.iter().map(|t| format!("{} {:.0} {}", t.speaker.map_or("-", |s| &d.speakers[s].name), t.starts(), t.text)).collect() }
@@ -240,7 +240,7 @@ mod tests {
             d.turns.push(Turn::heard(Some(s), "", &spread(said, at, at + 1.5)));
         }
         for to in [To::Text, To::Markdown, To::Word, To::Nvivo, To::Maxqda, To::NvivoMac] {
-            let bytes = export(&d, to, "Intervju med Ola");
+            let bytes = write(&d, to, "Intervju med Ola", true);
             let (back, timed) = if to.extension() == "docx" { read(&word(&bytes).unwrap(), false) } else { read(std::str::from_utf8(&bytes).unwrap(), true) }.unwrap();
             let mut got = turns(&back);
             if to == To::Word { assert!(got.remove(0).contains("Intervju med Ola")) }

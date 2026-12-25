@@ -6,7 +6,7 @@
 use crate::{margin::{Beside, Margin}, player::Player, settings::{data, Settings}, waves::{Sound, Strip}};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, pango};
-use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::{Error, MEDIA}, saver::{self, Saver}, versions, words::{self, fill, t}, Change, Project};
+use ravn_core::{clock, engine::{Event, Why}, export, find, import, models, project::{Error, MEDIA}, saver::{self, Saver}, versions, voices::{self, Voices}, words::{self, fill, t}, Change, Project};
 use std::{cell::{Cell, RefCell}, io::{BufRead, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, rc::Rc, time::Duration};
 
 pub const KEYS: &[(&str, &[&str])] = &[
@@ -70,7 +70,7 @@ impl Win {
                 let turn = p.doc.turns.get(line)?;
                 let same = line > 0 && p.doc.turns[line - 1].speaker == turn.speaker;
                 let name = turn.speaker.filter(|_| !same).and_then(|s| p.doc.speakers.get(s)).map(|s| s.name.clone()).unwrap_or_default();
-                Some(Beside { name, colour: turn.speaker.unwrap_or(0), time: clock(turn.starts()), checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01 })
+                Some(Beside { name, colour: turn.speaker.unwrap_or(0), time: if p.untimed { String::new() } else { clock(turn.starts()) }, checked: p.checked > 0.0 && turn.ends() <= p.checked + 0.01 })
             });
             let w = Win { win: app_win, me: me.clone(), toasts: adw::ToastOverlay::new(), stack: gtk::Stack::new(), title: adw::WindowTitle::new("Ravn", ""),
                 recent: gtk::ListBox::builder().css_classes(["boxed-list", "recent"]).selection_mode(gtk::SelectionMode::None).build(), banner: adw::Banner::new(""),
@@ -452,8 +452,8 @@ impl Win {
             self.doubt.set_visible(doubts > 0);
             let mut say = Vec::new();
             if p.heard + 0.5 < p.duration && self.engine.borrow().is_some() { say.push(fill("Writing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
-            if p.checked > 0.0 { say.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
-            if doubts > 0 { say.push(fill("{n} doubtful words", &[("n", &doubts)])) }
+            if p.checked > 0.0 && !p.untimed { say.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
+            self.doubt.set_label(&fill("Next doubtful word ({n})", &[("n", &doubts)]));
             self.note.set_label(&say.join("  ·  "));
         }
     }
@@ -554,11 +554,28 @@ impl Win {
             list.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
             list.append(&gtk::Label::builder().label(t("Name, everywhere")).css_classes(["heading"]).xalign(0.0).margin_start(8).build());
             let name = gtk::Entry::builder().text(&names[who]).build();
-            let (f, p) = (self.with(move |w, name: String| { let at = w.cursor(); let c = w.doc(|p| p.doc.rename_speaker(p.doc.people()[who], &name, at)); w.changed(c) }), pop.clone());
+            let first = !voices::named(&names[who]);
+            let (f, p) = (self.with(move |w, name: String| {
+                let at = w.cursor();
+                let c = w.doc(|p| p.doc.rename_speaker(p.doc.people()[who], &name, at));
+                w.changed(c);
+                if first && voices::named(name.trim()) { w.offer_to_learn(name.trim()) }
+            }), pop.clone());
             name.connect_activate(move |e| { p.popdown(); f(e.text().into()) });
             list.append(&name);
+            // Only for somebody with a name, and off until the user wants it: a voice points out a person.
+            if !first {
+                let knows = gtk::Switch::builder().active(Voices::load(&data()).knows(&names[who])).valign(gtk::Align::Center).build();
+                let label = gtk::Label::builder().label(t("Know this voice next time")).mnemonic_widget(&knows).xalign(0.0).hexpand(true).build();
+                let row = gtk::Box::builder().spacing(16).margin_start(8).margin_end(8).margin_top(6).margin_bottom(2).tooltip_text(t("Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first.")).build();
+                row.append(&label);
+                row.append(&knows);
+                let (f, p, name) = (self.with(|w, (name, on): (String, bool)| w.know(&name, on)), pop.clone(), names[who].clone());
+                knows.connect_active_notify(move |s| { p.popdown(); f((name.clone(), s.is_active())) });
+                list.append(&row);
+            }
             // The name is what one comes here for, as long as it is only a number.
-            if names[who].ends_with(|c: char| c.is_ascii_digit()) { name.grab_focus(); pop.connect_show(move |_| { name.grab_focus(); }); }
+            if first { name.grab_focus(); pop.connect_show(move |_| { name.grab_focus(); }); }
         }
         pop.popup();
     }
@@ -630,6 +647,8 @@ impl Win {
     }
     fn go_match(&self, on: bool) {
         let all = self.matches();
+        // A time was written, and that is where one is.
+        if all.is_empty() && find::time(&self.find_text.text()).is_some() { return }
         let at = self.view.buffer().selection_bounds().map_or(self.cursor(), |s| s.0.offset() as usize);
         let to = if on { all.iter().find(|m| m.0 > at).or(all.first()) } else { all.iter().rev().find(|m| m.0 < at).or(all.last()) };
         if let Some(&(a, n)) = to { self.stop_following(); self.select(a, n) }
@@ -717,7 +736,7 @@ impl Win {
     /// Mark the word that is being said, and keep it in sight while the view follows.
     fn show_said(&self, go: bool) {
         let now = self.player.as_ref().map_or(0.0, Player::time);
-        let (span, word) = self.doc(|p| p.doc.word_at_time(now).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
+        let (span, word) = self.doc(|p| p.doc.word_at_time(now).filter(|_| !p.untimed).and_then(|(turn, w)| { let x = &p.doc.turns[turn].words[w]; Some((p.doc.span(turn, w)?, (x.start, x.end))) })).flatten().unzip();
         if self.sound.word.replace(word) != word { self.draw_waves() }
         if span == self.said.get() && !go { return self.show_follow() }
         let b = self.view.buffer();
@@ -818,7 +837,7 @@ impl Win {
 
     fn quote(&self) {
         let Some((a, z)) = self.view.buffer().selection_bounds() else { return self.toast(&t("Select what you want to quote first.")) };
-        let text = self.doc(|p| export::quote(&p.doc, a.offset() as usize, z.offset() as usize)).unwrap_or_default();
+        let text = self.doc(|p| export::quote(p, a.offset() as usize, z.offset() as usize)).unwrap_or_default();
         self.win.clipboard().set_text(&text);
         self.toast(&t("Copied, with who said it and when."));
     }
@@ -1022,6 +1041,43 @@ impl Win {
     // ---- the engine ----
 
     /// What is heard while looking for times: nothing of it is put in the text.
+    /// Somebody has just got a name: the moment to say that Ravn can know them again.
+    fn offer_to_learn(&self, name: &str) {
+        let there = self.open.borrow().as_ref().is_some_and(|o| o.recording.is_file() && !o.project.untimed);
+        if !there || Voices::load(&data()).knows(name) { return }
+        let toast = adw::Toast::builder().title(glib::markup_escape_text(&fill("Know the voice of {name} in later recordings?", &[("name", &name)]))).button_label(t("Know it")).timeout(8).build();
+        let (f, name) = (self.with(|w, name: String| w.know(&name, true)), name.to_string());
+        toast.connect_button_clicked(move |_| f(name.clone()));
+        self.toasts.add_toast(toast);
+    }
+
+    /// Learn somebody's voice from what they say here, or forget it.
+    fn know(&self, name: &str, on: bool) {
+        if !on {
+            let said = match Voices::change(&data(), |v| v.forget(name)) { Ok(_) => fill("The voice of {name} is forgotten.", &[("name", &name)]), Err(e) => saver::why(&e) };
+            return self.toast(&said);
+        }
+        let Some((recording, untimed, said)) = self.open.borrow().as_ref().map(|o| {
+            let d = &o.project.doc;
+            (o.recording.clone(), o.project.untimed, d.people().into_iter().find(|&i| d.speakers[i].name == name).map(|i| d.said_by(i)).unwrap_or_default())
+        }) else { return };
+        if !recording.is_file() { return self.toast(&t("Ravn needs the recording to learn a voice.")) }
+        if untimed { return self.toast(&t("Find the time of each word first. Then Ravn knows where to listen.")) }
+        let mut c = engine();
+        c.arg("--voice").arg(&recording).arg("--models").arg(models_dir()).args(["--at", &voices::places(&said)]);
+        let (tell, told) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let out = c.stdin(Stdio::null()).stderr(Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+            let _ = tell.send_blocking(out.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).find(|e| matches!(e, Event::Like { .. } | Event::Failed { .. })));
+        });
+        let (w, name) = (self.me.clone(), name.to_string());
+        glib::spawn_future_local(async move {
+            let Ok(e) = told.recv().await else { return };
+            let said = match voices::learned(&data(), &name, e) { Ok((_, said)) | Err(said) => said };
+            if let Some(w) = w.upgrade() { w.toast(&said) }
+        });
+    }
+
     fn heard_time(&self, e: Event) {
         match e {
             Event::Turn { turn, heard } => {
@@ -1032,7 +1088,7 @@ impl Win {
             }
             Event::Done => {
                 let all = self.fitting.take().unwrap_or_default();
-                let fits = self.doc(|p| { let fits = p.doc.fit(&all); p.untimed &= !fits; fits }) == Some(true);
+                let fits = self.doc(|p| p.fit(&all)) == Some(true);
                 if fits { self.touched(); self.allow(); self.margin.queue_draw(); self.show_said(true) }
                 self.toast(&t(if fits { "Every word has its time now." } else { "Too little of the text is said in this recording. Is it the right one? Nothing was changed." }));
             }
@@ -1052,6 +1108,7 @@ impl Win {
         if missing.is_empty() {
             let mut c = engine();
             c.arg(&recording).arg("--models").arg(models).args(["--languages", &languages, "--from", &from.to_string(), "--speakers", &people.to_string()]);
+            if self.fitting.borrow().is_none() && !Voices::load(&data()).is_empty() { c.arg("--know"); }
             return self.start(c, false);
         }
         let fetch = |how: &str| { let mut c = engine(); c.arg(how).arg("--models").arg(&models).args(["--languages", &languages]); c };
@@ -1113,6 +1170,10 @@ impl Win {
             }
             Event::Waves { .. } => {}
             Event::Voices { done } => self.progress.set_fraction(done * 0.15),
+            Event::Like { voices } => {
+                let names = self.doc(|p| p.doc.known(Voices::load(&data()).whose(&voices))).unwrap_or_default();
+                if !names.is_empty() { self.toast(&fill("Known by voice: {names}", &[("names", &names.join(", "))])) }
+            }
             Event::Turn { turn, heard } => {
                 let at = self.cursor();
                 let Some((c, duration)) = self.doc(|p| { p.heard = heard; (p.doc.hear(turn, |n| fill("Speaker {n}", &[("n", &n)])), p.duration) }) else { return };
@@ -1161,7 +1222,7 @@ impl Win {
         let ask = gtk::FileDialog::builder().title(t("Export")).initial_name(format!("{title}.{}", to.extension())).build();
         if let Some(folder) = path.parent() { ask.set_initial_folder(Some(&gio::File::for_path(folder))) }
         let f = self.with(move |w, path: PathBuf| {
-            let Some(bytes) = w.doc(|p| export::export(&p.doc, to, &title)) else { return };
+            let bytes = match w.doc(|p| export::export(p, to, &title)) { Some(Ok(b)) => b, Some(Err(why)) => return w.toast(&why), None => return };
             match ravn_core::write_atomic(&path, &bytes) {
                 Ok(()) => {
                     let toast = adw::Toast::builder().title(fill("Saved {name}", &[("name", &path.file_name().unwrap_or_default().to_string_lossy())])).button_label(t("Show it")).build();
@@ -1199,7 +1260,18 @@ impl Win {
             row.add_suffix(&b);
             files.add(&row);
         }
-        for g in [&playing, &look, &files] { page.add(g) }
+        let known = adw::PreferencesGroup::builder().title(t("Voices Ravn knows")).build();
+        let names = Voices::load(&data()).names();
+        known.set_description(Some(&t(if names.is_empty() { "Nobody. To know somebody again in later recordings, click their name in a transcript." } else { "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer." })));
+        for name in names {
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&name)).build();
+            let b = gtk::Button::builder().label(t("Forget")).valign(gtk::Align::Center).css_classes(["flat"]).build();
+            let (f, g, r) = (self.with(|w, name: String| w.know(&name, false)), known.clone(), row.clone());
+            b.connect_clicked(move |_| { f(name.clone()); g.remove(&r) });
+            row.add_suffix(&b);
+            known.add(&row);
+        }
+        for g in [&playing, &known, &look, &files] { page.add(g) }
         d.add(&page);
         d.present(Some(&self.win));
     }

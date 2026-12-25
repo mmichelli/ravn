@@ -224,5 +224,22 @@
  "In place of Ravn's own, from the next time Ravn is opened.": "I stedet for Ravns egne, fra neste gang Ravn åpnes.",
  "From the text to what plays it": "Fra teksten til avspillingen",
  "A part of Ravn is missing, or something has blocked it. Install Ravn again.": "En del av Ravn mangler, eller noe har stanset den. Installer Ravn på nytt.",
- "Part of Ravn has stopped, so nothing more is saved. Copy what you typed last to another program, then open Ravn again.": "En del av Ravn har stoppet, så ikke noe mer blir lagret. Kopier det du skrev sist til et annet program, og åpne Ravn på nytt."
+ "Part of Ravn has stopped, so nothing more is saved. Copy what you typed last to another program, then open Ravn again.": "En del av Ravn har stoppet, så ikke noe mer blir lagret. Kopier det du skrev sist til et annet program, og åpne Ravn på nytt.",
+ "Known by voice: {names}": "Kjent igjen på stemmen: {names}",
+ "Know this voice next time": "Kjenn igjen stemmen neste gang",
+ "Ravn keeps numbers that say what the voice is like, on this computer only. Ask the person first.": "Ravn lagrer tall som beskriver stemmen, bare på denne maskinen. Spør personen først.",
+ "Know the voice of {name} in later recordings?": "Skal Ravn kjenne igjen stemmen til {name} i senere opptak?",
+ "Know it": "Kjenn igjen",
+ "The voice of {name} is forgotten.": "Stemmen til {name} er glemt.",
+ "Ravn needs the recording to learn a voice.": "Ravn trenger opptaket for å lære en stemme.",
+ "Find the time of each word first. Then Ravn knows where to listen.": "Finn tiden til hvert ord først. Da vet Ravn hvor det skal lytte.",
+ "Voices Ravn knows": "Stemmer Ravn kjenner",
+ "Nobody. To know somebody again in later recordings, click their name in a transcript.": "Ingen. Klikk på et navn i en utskrift for å kjenne igjen stemmen i senere opptak.",
+ "They get their names by themselves in new recordings. What is kept is numbers, not sound, and only on this computer.": "De får navnet sitt av seg selv i nye opptak. Det som lagres er tall, ikke lyd, og bare på denne maskinen.",
+ "Forget": "Glem",
+ "Ravn will know the voice of {name} in later recordings.": "Ravn kjenner igjen stemmen til {name} i senere opptak.",
+ "{name} says too little here to learn the voice from.": "{name} sier for lite her til at Ravn kan lære stemmen.",
+ "A part of Ravn is missing. Install it again.": "En del av Ravn mangler. Installer på nytt.",
+ "This needs the time of each word. Find the times first.": "Dette trenger tiden til hvert ord. Finn tidene først.",
+ "Next doubtful word ({n})": "Neste usikre ord ({n})"
 }

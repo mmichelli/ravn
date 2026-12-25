@@ -12,6 +12,7 @@ pub mod models;
 pub mod saver;
 pub mod settings;
 pub mod versions;
+pub mod voices;
 pub mod waves;
 pub mod words;
 
