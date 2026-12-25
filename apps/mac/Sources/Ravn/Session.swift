@@ -225,6 +225,9 @@ enum Card { case timing, dress, picked }
     private func showStart(_ cursor: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
             guard let self else { return }
+            // What was put under the title together with the toolbar got its room, and was not drawn.
+            self.window?.subtitle = ""
+            self.window?.subtitle = self.doing
             self.window?.makeFirstResponder(self.paper.page)
             let at = NSRange(location: min(cursor, self.paper.storage.length), length: 0)
             self.paper.page.setSelectedRange(at)

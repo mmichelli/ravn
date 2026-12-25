@@ -36,7 +36,8 @@ struct StartView: View {
     private var recent: [Recent] { Array(session.recent.prefix(8)) }
 
     var body: some View {
-        ScrollView {
+        // In the middle, and scrolled when there are more recordings than room.
+        GeometryReader { room in ScrollView {
             VStack(spacing: 24) {
                 VStack(spacing: 12) {
                     Text(t("Drop a recording or a transcript")).font(Theme.heading(29)).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
@@ -68,8 +69,8 @@ struct StartView: View {
                     }.background(RoundedRectangle(cornerRadius: 12).fill(Theme.raised))
                 }
                 if session.broken { Text(t("Part of Ravn is missing. Install Ravn again.")).foregroundStyle(Theme.muted) }
-            }.frame(maxWidth: 560).padding(24).frame(maxWidth: .infinity)
-        }
+            }.frame(maxWidth: 560).padding(24).frame(maxWidth: .infinity, minHeight: room.size.height)
+        } }
         .overlay(alignment: .bottom) { ToastView(session: session).padding(.bottom, 24) }
         .onDrop(of: [UTType.fileURL], isTargeted: $over) { given in
             for one in given {
