@@ -112,7 +112,14 @@ impl App {
         }
         at
     }
-    fn places(&self, all: &[(usize, usize)]) -> Vec<(usize, usize)> { all.iter().map(|&(a, n)| { let from = self.out(a); (from, self.out(a + n) - from) }).collect() }
+    /// Places and lengths, which come in order, from characters to UTF-16 units: through the text once.
+    fn places(&self, all: &[(usize, usize)]) -> Vec<(usize, usize)> {
+        let Some(o) = &self.open else { return Vec::new() };
+        let mut letters = o.project.doc.turns.iter().flat_map(|t| t.text.chars().chain(['\n'])).map(char::len_utf16);
+        let (mut at, mut units) = (0, 0);
+        let mut to = |place: usize| { while at < place { units += letters.next().unwrap_or(0); at += 1 } units };
+        all.iter().map(|&(a, n)| { let from = to(a); (from, to(a + n) - from) }).collect()
+    }
 
     // ---- what the app is told ----
 

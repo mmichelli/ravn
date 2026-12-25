@@ -352,6 +352,8 @@ impl Doc {
         Change { cursor, ..difference(start, &old, &now) }
     }
 
+    /// Nothing before this can be undone any more: the words have other times.
+    pub(crate) fn forget(&mut self) { self.undo.clear(); self.redo.clear() }
     fn push(&mut self, step: Step) { self.undo.push(step); self.redo.clear() }
 
     /// Change turns `first..first + n` in one step that can be undone.

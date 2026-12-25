@@ -1,6 +1,7 @@
 //! What Ravn knows about a transcript, on every platform.  The windows draw
 //! what is here and send back what the user did; nothing in this crate knows
 //! about a screen, and nothing in it opens a network connection.
+pub mod align;
 pub mod doc;
 pub mod engine;
 pub mod export;

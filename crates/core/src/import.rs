@@ -1,4 +1,6 @@
-//! Subtitles made somewhere else (SRT, WebVTT), as a transcript to go on with.
+//! Transcripts made somewhere else, to go on with: subtitles here, and text in [`written`].
+
+mod written;
 
 use crate::{doc::UNKNOWN, project::MEDIA, saver::{free, Saver}, Doc, Project, Turn};
 use std::path::Path;
@@ -33,14 +35,26 @@ pub fn subtitles(bytes: &[u8]) -> Option<Doc> {
     (!doc.turns.is_empty()).then_some(doc)
 }
 
-/// A transcript from a file of subtitles, with the recording that lies beside it, if there is one.
-/// It is saved beside them, and never over a transcript that is there.
+/// The kinds of file a transcript is read from, by the ends of their names.
+pub const KINDS: &[&str] = &["srt", "vtt", "docx", "txt", "md", "json"];
+
+/// Whether a file is one to import, and not a recording or a transcript of Ravn's.
+pub fn is(path: &Path) -> bool { path.extension().is_some_and(|e| KINDS.iter().any(|k| e.eq_ignore_ascii_case(k))) }
+
+/// A transcript from a file made elsewhere, with the recording that lies beside it, if there is one.
+/// It is saved beside the file, and never over a transcript that is there.
 pub fn beside(path: &Path) -> Option<(Project, Saver)> {
-    let doc = subtitles(&std::fs::read(path).ok()?)?;
+    let bytes = std::fs::read(path).ok()?;
+    let kind = path.extension()?.to_str()?.to_lowercase();
+    let (doc, timed) = match kind.as_str() {
+        "docx" => written::read(&written::word(&bytes)?, false)?,
+        "json" => (written::whisper(&bytes)?, true),
+        _ => match subtitles(&bytes) { Some(doc) => (doc, true), None if kind == "txt" || kind == "md" => written::read(&decode(&bytes), true)?, None => return None },
+    };
     let recording = MEDIA.iter().flat_map(|e| [path.with_extension(e), path.with_extension(e.to_uppercase())]).find(|p| p.exists());
     let end = doc.turns.last().map_or(0.0, Turn::ends);
     let mut project = Project::new(&recording.unwrap_or_default(), end);
-    (project.heard, project.finished, project.doc) = (end, true, doc);
+    (project.heard, project.finished, project.untimed, project.doc) = (end, true, !timed, doc);
     let plain = path.with_extension("ravn");
     let mut saver = Saver::new(if plain.exists() { free(&plain) } else { plain });
     saver.changed();
@@ -49,7 +63,9 @@ pub fn beside(path: &Path) -> Option<(Project, Saver)> {
 
 fn goes_on(all: &[(String, f64, f64, f32)], next: f64) -> bool {
     let (first, last) = (&all[0], &all[all.len() - 1]);
-    next - last.2 < NEAR && !(last.0.ends_with(['.', '?', '!', '…']) && last.2 - first.1 > LONG)
+    // Subtitles without names or full stops are ended somewhere too: one turn of ten hours is slow to write in.
+    let long = last.2 - first.1;
+    next - last.2 < NEAR && long < 2.0 * LONG && !(last.0.ends_with(['.', '?', '!', '…']) && long > LONG)
 }
 
 /// Old subtitles are often not UTF-8: then they are Windows' Latin letters, or UTF-16 with its mark.

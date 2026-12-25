@@ -126,7 +126,21 @@ used where they are the same. Looking for them on this computer is a step of its
 - `interview.ravn` is written beside the recording. The recording is only read.
 - An earlier version is kept each hour of work, the 40 last ones, in Ravn's own folder. The settings say where, and
   that deleting a transcript does not delete them: it matters to somebody who has promised to delete.
-- SRT and VTT can be opened as transcripts. They are saved as a `.ravn`; the subtitle file is left as it was.
+
+### Import
+
+A transcript somebody has already made can be opened like a recording: subtitles (SRT, VTT), Word (.docx), plain text,
+Markdown, and Whisper's JSON. The file is left as it was; the transcript is saved as a `.ravn` beside it, and the
+recording of the same name is taken along when it is there.
+
+- What Ravn exports, Ravn reads, with the same people, words and order.
+- Names and times are found where they are usually written: `Kari: …`, `[00:01:02] Kari: …`, `Kari 0:03` on a line of its own
+  (Teams, Otter), `… #00:01:02-3#` after a turn (f4, MAXQDA), a table with a column for each.
+- Better a name left in the text than a sentence cut in two: something before a colon is a name only when it comes back, is in
+  capitals, or has a time beside it.
+- **A text without times gets them from the recording.** Ravn listens, compares what it hears with what is written, and gives
+  each word the time it was said. It changes no letter of the text. When too little fits, it says that the two do not
+  seem to belong together, and leaves the text alone. It asks first, as it takes as long as transcribing.
 
 ### Exports
 

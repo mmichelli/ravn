@@ -27,6 +27,9 @@ pub struct Project {
     /// The engine has said that it is done.
     #[serde(default)]
     pub finished: bool,
+    /// The text came without times, and has only guesses until it has been fitted to the recording.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untimed: bool,
     /// What the user said is spoken, and how many people there are (0: not known).
     #[serde(default)]
     pub languages: Vec<String>,
