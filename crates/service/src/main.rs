@@ -45,7 +45,7 @@
 //!   actions  text, mac?, all? (also what needs an open transcript, when none is), names? {id: "…"|null}                → "actions": [{"id","name","key"}…] for what was typed, best first; names: what an action
 //!              is called now ("speaker-1": "Give this to Kari"), or null when it cannot be done now (give null for the speakers there are not)
 //!   keymap   mac?, on? (make the file if there is none)       → "keys": [["ctrl+k ctrl+t","timing"]…], "shown": {id: "Ctrl T"}, "path" of the file to
-//!              open for changing them.  Ask again when the file changes
+//!              open for changing them.  Ask again when the file changes.  "sets": [["vim","Vim"]…] to choose from, "chosen", and "block" (see "press")
 //!   shift    time (seconds, less than 0 for earlier), from?, to?  → moves the times of all, or of the turns from … to; a toast when they have no room
 //!   tie      at, time                                         → the word at a place is said at this moment.  "pins" in the state are the moments tied so far
 //!   place    at, time                                         → keeps where the user is
@@ -65,10 +65,25 @@
 //!   recording path                                            → this is where the recording is
 //!   versions                                                  → "versions": [{"when" (seconds since 1970),"path"}]
 //!   restore  path                                             → "path": a copy beside the transcript, to open in another window
-//!   settings speed?, computer_colours?, step_back?, click_goes?, video?, subtitles?            → kept
+//!   press    key ("ctrl+w", "shift+n", "[", as in the keymap: what the key says, with what is held), typed (the letter it writes, or ""), from, to
+//!              (the other end of what is selected, and the cursor: the same when nothing is)
+//!              → "taken": false: it is not Vim's, do with it what is otherwise done; or true, and "do".  Only with Vim's keys, and only while the
+//!              text has the focus.  While "block" or "waits" was last true ask for every key but those that only hold; else for Escape and those with
+//!              Ctrl.  Keep the keys that come before the answer, and ask for them after it, in order
+//!   run      text (a command in "keys" that "actions" does not have, as "word-back"), from, to → "do".  Only while the text has the focus; elsewhere
+//!              the key does what it does in a field, and "cancel" closes the find bar
+//!   paste    text (what is on the clipboard) or kept: true when that is what "copy" last put there, on, count (both as they came), from, to → "do"
+//!   rest     from, to          → "cursor": n | null, where it belongs instead.  Ask when all of a "do" is done, and when the selection has come to rest otherwise
+//!   go       to (the cursor), on (forward, not back)            → "cursor": n | null, where one was before a jump
+//!              All five say "block" (the cursor covers a letter, as in Vim outside insert) and "waits" (for another key).  "do" is a list, to be done in order:
+//!              ["select",from,to]   ["change",{as "change" above}]   ["copy",text]   ["paste",on,count]: ask "paste"   ["run",id]: an action
+//!              ["rows",n,select]: n rows down on the screen, or up; with "block" not at all when there is none that way
+//!              ["halves",n,select]: the same with halves of what is in sight   ["find",text,on]: find it, and go to the next or the one before   ["middle"]
+//!   settings keys? ("vscode", "vim", "emacs": ask for the keymap again then),
+//!            speed?, computer_colours?, step_back?, click_goes?, video?, subtitles?            → kept
 //!   close    lose?                                            → "ok" when all is saved; else "error", and it is still open
 
-use ravn_core::{keys::{self, Keymap}, look::{Dress, Look, Style}, clock, engine::{Event, Why}, export::{self, cue_at, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
+use ravn_core::{keys::{self, Key, Keymap}, hands::{Do, Hands, Keys}, look::{Dress, Look, Style}, clock, engine::{Event, Why}, export::{self, cue_at, To}, find::{self, DOUBT}, import, models, project::{Error, MEDIA}, saver::{self, Done, Saver}, settings::Settings, versions, voices::{self, Voices}, waves::Waves, words::{self, fill, t}, Change, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::mpsc, thread, time::Duration};
@@ -78,7 +93,7 @@ use std::{io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Chil
 struct Req {
     id: u64, cmd: String, data_dir: String, engine: String, models: String, system: String, path: String, languages: Vec<String>, people: usize,
     at: usize, removed: usize, text: String, from: usize, to: Value, who: usize, whole: bool, with: String, also: Vec<String>, only: Option<usize>, back: bool, on: bool,
-    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, spot: u8, subtitles: Option<bool>, names: std::collections::HashMap<String, Option<String>>, mac: bool, all: bool,
+    forget: String, time: f64, speed: Option<f64>, computer_colours: Option<bool>, step_back: Option<f64>, lose: bool, sentence: bool, click_goes: Option<bool>, video: Option<bool>, dress: Option<Dress>, spot: u8, subtitles: Option<bool>, names: std::collections::HashMap<String, Option<String>>, mac: bool, all: bool, key: String, typed: String, count: usize, keys: Option<Keys>, kept: bool,
 }
 
 /// What is looked for: the text, and the other ways of spelling it that were taken along.
@@ -104,6 +119,8 @@ struct App {
     there: bool, ticks: u32,
     /// Asked to close: answered when all is saved.
     closing: Option<u64>,
+    /// Editing with the keys, where the cursor last came to rest, and how many steps there were when something to paste was asked for.
+    hands: Hands, keymap: Keymap, stood: usize, pasting: Option<usize>,
 }
 
 /// UTF-16 units in the first `chars` characters, and the other way.
@@ -120,7 +137,7 @@ type Out = Map<String, Value>;
 
 impl App {
     fn new(tx: mpsc::Sender<Msg>) -> App {
-        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), there: false, ticks: 0, closing: None }
+        App { tx, data: PathBuf::new(), engine_path: PathBuf::new(), models: PathBuf::new(), open: None, rows: Vec::new(), engine: None, run: 0, getting: false, done: false, told_why: false, taken: false, progress: None, note: String::new(), waves: Waves::default(), outline: None, reading: 0, fitting: None, voices: Voices::default(), there: false, ticks: 0, closing: None, hands: Hands::default(), keymap: Keymap::default(), stood: 0, pasting: None }
     }
 
     // ---- places ----
@@ -152,15 +169,83 @@ impl App {
 
     /// Do something to the document and say what that changes on screen.
     fn change(&mut self, out: &mut Out, f: impl FnOnce(&mut Project) -> Option<Change>, cursor: bool) -> bool {
-        // Lengths are of the text as it was, places of a text whose beginning is the same in both.
-        let before = self.open.as_ref().map(|o| o.project.doc.turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
-        let Some(c) = self.open.as_mut().and_then(|o| f(&mut o.project)) else { return false };
-        let removed = before.map_or(0, |t| units_between(&t, c.at, c.at + c.removed));
-        if let Some(o) = &mut self.open { o.saver.changed() }
-        let to = if cursor { Some(self.out(c.cursor)) } else { None };
-        out.insert("change".into(), json!({ "at": self.out(c.at), "removed": removed, "text": c.inserted, "cursor": to }));
+        let Some(change) = self.changed(f, cursor) else { return false };
+        out.insert("change".into(), change);
         self.show(out);
         true
+    }
+    fn changed(&mut self, f: impl FnOnce(&mut Project) -> Option<Change>, cursor: bool) -> Option<Value> {
+        // Lengths are of the text as it was, places of a text whose beginning is the same in both.
+        let before = self.open.as_ref().map(|o| o.project.doc.turns.iter().map(|t| t.text.clone()).collect::<Vec<_>>());
+        let c = self.open.as_mut().and_then(|o| f(&mut o.project))?;
+        let removed = before.map_or(0, |t| units_between(&t, c.at, c.at + c.removed));
+        if let Some(o) = &mut self.open { o.saver.changed() }
+        self.hands.changed(&c);
+        self.stood = c.cursor;
+        let to = if cursor { Some(self.out(c.cursor)) } else { None };
+        Some(json!({ "at": self.out(c.at), "removed": removed, "text": c.inserted, "cursor": to }))
+    }
+    fn undo(&mut self, how: fn(&mut Project) -> Option<Change>) -> Option<Value> {
+        let mut at = None;
+        let mut change = self.changed(|p| how(p).inspect(|c| at = Some(c.clone())), true)?;
+        if let Some(c) = at { change["cursor"] = json!(self.out(self.hands.undone(&c))) }
+        Some(change)
+    }
+
+    /// Do what the keys mean, as far as it is done here, and tell the app the rest.  What is changed since `since`, or since now, is one step to undo.
+    fn perform(&mut self, all: Vec<Do>, since: Option<usize>, out: &mut Out) {
+        let steps = since.or(self.open.as_ref().map(|o| o.project.doc.steps())).unwrap_or(0);
+        let mut list: Vec<Value> = Vec::new();
+        for d in all {
+            let told = match d {
+                Do::Edit(at, gone, new) => self.changed(|p| Some(p.doc.edit(at, gone, &new)), true).map(|c| json!(["change", c])),
+                Do::Run("undo") => self.undo(Project::undo).map(|c| json!(["change", c])),
+                Do::Run("redo") => self.undo(Project::redo).map(|c| json!(["change", c])),
+                Do::Run(id) => Some(json!(["run", id])),
+                Do::Select(a, z) => Some(json!(["select", self.out(a), self.out(z)])),
+                Do::Copy(text) => Some(json!(["copy", text])),
+                Do::Paste(after, n) => { self.pasting = Some(steps); Some(json!(["paste", after, n])) }
+                Do::Rows(n, on) => Some(json!(["rows", n, on])),
+                Do::Halves(n, on) => Some(json!(["halves", n, on])),
+                Do::Find(text, on) => Some(json!(["find", text, on])),
+                Do::Middle => Some(json!(["middle"])),
+            };
+            list.extend(told);
+        }
+        let changed = list.iter().any(|d| d[0] == "change");
+        if let Some(o) = self.open.as_mut().filter(|o| o.project.doc.steps() > steps) { o.project.doc.one_step_since(steps) }
+        out.insert("do".into(), json!(list));
+        if changed { self.show(out) }
+    }
+    /// What the hands need: "press", "run", "paste", "rest" and "go".
+    fn hands(&mut self, r: &Req, out: &mut Out) -> Result<(), String> {
+        let selected = (self.inn(r.from), self.inn(r.to.as_u64().unwrap_or(r.from as u64) as usize));
+        let doc = &self.open.as_ref().ok_or("nothing is open")?.project.doc;
+        match r.cmd.as_str() {
+            "press" => {
+                let key = Key::parse(&r.key, r.mac);
+                let theirs = key.as_ref().is_none_or(|k| !self.hands.waits() && self.keymap.theirs(k));
+                let since = self.hands.steps_before();
+                let does = key.filter(|_| !theirs).and_then(|k| self.hands.press(doc, &k, r.typed.chars().next(), selected));
+                out.insert("taken".into(), json!(does.is_some()));
+                if let Some(does) = does { let since = since.filter(|_| self.hands.block()); self.perform(does, since, out) }
+            }
+            "run" => { let does = self.hands.run(doc, &r.text, selected); self.perform(does, None, out) }
+            "paste" => {
+                let does = self.hands.paste(doc, Some(r.text.as_str()).filter(|_| !r.kept), r.on, r.count.max(1), selected);
+                let since = self.pasting.take();
+                self.perform(does, since, out)
+            }
+            rest_or_go => {
+                self.hands.places.went(doc, self.stood, selected.1);
+                let to = if rest_or_go == "rest" { self.hands.rest(doc, selected) } else if r.on { self.hands.places.on(selected.1) } else { self.hands.places.back(selected.1) };
+                self.stood = to.unwrap_or(selected.1);
+                out.insert("cursor".into(), json!(to.map(|n| self.out(n))));
+            }
+        }
+        out.insert("block".into(), json!(self.hands.block()));
+        out.insert("waits".into(), json!(self.hands.waits()));
+        Ok(())
     }
 
     /// The rows that are not as they were, and the state.
@@ -322,15 +407,22 @@ impl App {
             "keymap" => {
                 let path = self.data.join(keys::FILE);
                 if r.on { keys::make_file(&path).map_err(|e| fill("The file for your keys could not be made: {why}", &[("why", &e)]))? }
-                let (map, wrong) = Keymap::load(&path, r.mac, Settings::load(&self.data).keys);
+                let keys = Settings::load(&self.data).keys;
+                if self.hands.keys() != keys { self.hands = Hands::new(keys) }
+                let (map, wrong) = Keymap::load(&path, r.mac, self.hands.keys());
+                out.insert("chosen".into(), json!(self.hands.keys()));
+                out.insert("sets".into(), json!(Keys::ALL));
+                out.insert("block".into(), json!(self.hands.block()));
                 out.insert("path".into(), json!(path));
                 out.insert("keys".into(), map.all().map(|(key, id)| json!([key, id])).collect());
                 out.insert("shown".into(), json!(keys::ACTIONS.iter().map(|a| (a.id, map.shown(a.id))).collect::<std::collections::BTreeMap<_, _>>()));
                 if let Some(first) = wrong.first() { out.insert("toast".into(), json!(first)); }
+                self.keymap = map;
                 return Ok(());
             }
             "settings" => {
                 Settings::change(&self.data, |s| {
+                    if let Some(v) = r.keys { s.keys = v }
                     if let Some(v) = r.speed { s.speed = v.clamp(0.5, 2.0) }
                     if let Some(v) = r.computer_colours { s.computer_colours = v }
                     if let Some(v) = r.click_goes { s.click_goes = v }
@@ -360,8 +452,11 @@ impl App {
                 o.saver.changed();
                 self.show(out);
             }
-            "undo" => { self.change(out, Project::undo, true); }
-            "redo" => { self.change(out, Project::redo, true); }
+            "undo" | "redo" => if let Some(change) = self.undo(if r.cmd == "undo" { Project::undo } else { Project::redo }) {
+                out.insert("change".into(), change);
+                self.show(out);
+            },
+            "press" | "run" | "paste" | "rest" | "go" => return self.hands(r, out),
             "put" => {
                 let (turns, cursor) = (self.turns(r), self.inn(r.from));
                 self.change(out, |p| Some(p.doc.put(turns, r.spot, cursor)).filter(|c| c.looks.is_some()), false);
@@ -746,9 +841,9 @@ fn plain(path: &Path) -> PathBuf {
     match whole.to_str().and_then(|s| s.strip_prefix(r"\\?\")) { Some(s) if !s.starts_with("UNC") => s.into(), Some(_) => path.into(), None => whole }
 }
 
-/// No black window for the engine on Windows.
+/// No black window for the engine on Windows, and the one who uses the computer comes first; elsewhere the engine sees to that itself.
 #[cfg(windows)]
-fn quiet(c: &mut Command) { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
+fn quiet(c: &mut Command) { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x4000); }
 #[cfg(not(windows))]
 fn quiet(_: &mut Command) {}
 
@@ -826,6 +921,79 @@ mod tests {
         let file = dir.join("a.srt");
         std::fs::write(&file, "1\n00:00:01,000 --> 00:00:03,000\nKARI: Hei 🐦 på deg\n\n2\n00:00:04,000 --> 00:00:05,000\nOLA: Ja 🎉🎉 da\n\n3\n00:00:09,000 --> 00:00:10,000\nKARI: hei igjen\n").unwrap();
         file
+    }
+
+    /// A window that does what "do" says: its text, what is selected, and its clipboard.
+    struct Typist { w: Window, at: (usize, usize), clipboard: String, ran: Vec<String> }
+    impl Typist {
+        fn does(&mut self, v: Value) -> bool {
+            for d in v["do"].as_array().cloned().unwrap_or_default() {
+                let n = |i: usize| d[i].as_u64().unwrap() as usize;
+                match d[0].as_str().unwrap() {
+                    "select" => self.at = (n(1), n(2)),
+                    "change" => { self.w.see(&json!({ "change": d[1] })); let c = d[1]["cursor"].as_u64().unwrap() as usize; self.at = (c, c) }
+                    "copy" => self.clipboard = d[1].as_str().unwrap().into(),
+                    "paste" => { let v = self.w.ask(json!({ "cmd": "paste", "text": self.clipboard, "on": d[1], "count": d[2], "from": self.at.0, "to": self.at.1 })); self.does(v); }
+                    "run" => self.ran.push(d[1].as_str().unwrap().into()),
+                    other => panic!("{other}"),
+                }
+            }
+            if let Some(n) = self.w.ask(json!({ "cmd": "rest", "from": self.at.0, "to": self.at.1 }))["cursor"].as_u64() { self.at = (n as usize, n as usize) }
+            v["taken"] == json!(true)
+        }
+        fn press(&mut self, key: &str, typed: &str) -> bool {
+            let v = self.w.ask(json!({ "cmd": "press", "key": key, "typed": typed, "from": self.at.0, "to": self.at.1 }));
+            self.does(v)
+        }
+        fn keys(&mut self, keys: &str) {
+            for c in keys.chars() {
+                let key = if c.is_uppercase() { format!("shift+{}", c.to_lowercase()) } else { c.to_string() };
+                if self.press(&key, &c.to_string()) { continue }
+                let v = self.w.ask(json!({ "cmd": "edit", "at": self.at.1, "removed": 0, "text": c }));
+                self.at = (v["change"]["cursor"].as_u64().unwrap() as usize, v["change"]["cursor"].as_u64().unwrap() as usize);
+            }
+            self.w.right();
+        }
+        fn text(&self) -> String { String::from_utf16(&self.w.text).unwrap() }
+    }
+
+    #[test]
+    fn the_keys_of_vim_and_emacs_work_through_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("talk.txt");
+        std::fs::write(&file, "\u{1f600} one two\n\nthree four\n\nfive six\n\nseven eight\n").unwrap();
+        let mut w = Window::new(dir.path());
+        w.ask(json!({ "cmd": "settings", "keys": "vim" }));
+        let map = w.ask(json!({ "cmd": "keymap" }));
+        assert_eq!((&map["chosen"], &map["block"]), (&json!("vim"), &json!(true)));
+        w.ask(json!({ "cmd": "open", "path": file }));
+        let mut t = Typist { w, at: (0, 0), clipboard: String::new(), ran: vec![] };
+        let whole = t.text();
+        assert_eq!(whole, "\u{1f600} one two\nthree four\nfive six\nseven eight");
+        // A letter of two units in front of it all.
+        t.keys("wx");
+        assert_eq!((t.text().lines().next().unwrap(), t.at.1, t.clipboard.as_str()), ("\u{1f600} ne two", 3, "o"));
+        t.keys("ujddp");
+        assert_eq!(t.text(), "\u{1f600} one two\nfive six\nthree four\nseven eight");
+        t.keys("uu");
+        assert_eq!(t.text(), whole, "each is one step");
+        t.keys("ggwcwONE");
+        assert!(t.press("escape", ""));
+        t.keys("w.");
+        assert_eq!(t.text().lines().next().unwrap(), "\u{1f600} ONE ONE");
+        t.keys("G");
+        assert_eq!(t.w.ask(json!({ "cmd": "go", "to": t.at.1, "from": t.at.1 }))["cursor"], json!(9), "back from the jump");
+        t.keys(":");
+        assert_eq!(t.ran, ["palette"]);
+        t.w.ask(json!({ "cmd": "settings", "keys": "emacs" }));
+        let map = t.w.ask(json!({ "cmd": "keymap" }));
+        assert!(map["keys"].as_array().unwrap().contains(&json!(["ctrl+k", "delete-rest"])), "{map}");
+        assert!(!t.press("x", "x"), "Emacs' keys are in the keymap");
+        t.at = (3, 3);
+        let v = t.w.ask(json!({ "cmd": "run", "text": "delete-rest", "from": 3, "to": 3 }));
+        t.does(v);
+        assert_eq!((t.text().lines().next().unwrap(), t.clipboard.as_str()), ("\u{1f600} ", "ONE ONE"));
+        t.w.right();
     }
 
     #[test]

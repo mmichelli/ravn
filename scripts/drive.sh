@@ -22,6 +22,7 @@ start)
     if [ -n "$(sock)" ] && [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; then
       rm -f "$out/mouse"; mkfifo "$out/mouse"
       setsid "$here/target/mouse/release/mouse" "${size%x*}" "${size#*x}" <> "$out/mouse" > "$out/mouse.log" 2>&1 &
+      echo $! > "$out/mouse.pid"
       exit 0
     fi
     sleep 0.1
@@ -37,5 +38,5 @@ click) for step in "move $1 $2" "down ${3:-272}" "up ${3:-272}"; do echo "$step"
 wheel) echo "move $1 $2" > "$out/mouse"; echo "wheel $3" > "$out/mouse"; sleep 0.35 ;;
 shot) grim "$out/$1.png" ;;
 quit) kill -TERM -- "-$(cat "$out/app.pid")" 2> /dev/null || true ;;
-stop) kill -TERM -- "-$(cat "$out/app.pid")" "-$(cat "$out/sway.pid")" 2> /dev/null || true ;;
+stop) kill -TERM -- "-$(cat "$out/app.pid")" "-$(cat "$out/sway.pid")" "-$(cat "$out/mouse.pid")" 2> /dev/null || true ;;
 esac

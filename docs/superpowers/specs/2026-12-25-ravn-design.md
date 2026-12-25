@@ -149,14 +149,30 @@ came into Vim by accident). `keymap.json` is on top of whichever is chosen.
 - **The core decides, the window does.** `hands.rs` gets the key, the text and what is selected, and answers with what to do: select this,
   replace that, run a command. So the three apps have the same Vim, and it is tested without a screen.
 - A line in Vim and Emacs is a **turn**, as it is in the file. `gj`, `gk` and the arrows go by the rows on the screen.
-- **A turn deleted whole takes nothing with it**: the next one keeps its speaker and its times. A turn put back with `p` gets the times
-  between its neighbours, as anything typed does.
+- **A turn deleted whole takes nothing with it**: the next one keeps its speaker and its times. Put back where it was said, with `p` or
+  paste, it has its own speaker and times again; put anywhere else it gets the times between its neighbours, as anything typed does.
 - **Vim**: normal, insert, visual and visual line; counts; `d c y gu gU g~` with every movement and with words, sentences, turns, quotes and
   brackets; `. u Ctrl+R p P J r x s ~ f t ; , * n N / zz`. All that was typed between going into insert and Escape is one step to undo.
   `:` opens the palette, since there is nothing to save or quit. No macros, marks or named registers. The cursor is a block except in insert.
 - **Emacs**: movement, the mark, killing and yanking with `Alt+Y`, and `Ctrl+X` and `Ctrl+C` in front of the app's own commands.
 - What is deleted or copied is on the clipboard, in all three, and what another program copied is what is pasted.
 - Keys that would mean something else in the chosen set are not the app's: there the app's command has another key, and the tips say which.
+
+**At the edges of the text** nothing is lost, nothing beeps, and the cursor is where the eye expects it:
+
+| Where | VS Code, Emacs, and Vim while typing | Vim's normal mode |
+|---|---|---|
+| Up and Down | to the row above or below **on the screen**: from a turn's first row to the last row of the turn before, and the other way | the same with the arrows; `j` and `k` go by turns |
+| A shorter row on the way | is stopped at its end; the row after has the column again | the same; after `$`, the end of each |
+| Up on the first row, Down on the last | to the start of the text, or the end | stays |
+| Left at a turn's start, Right at its end | to the end of the turn before, or the start of the next | stays |
+| Home and End | the row's, on the screen; in Emacs `Ctrl+A` and `Ctrl+E` the turn's | the arrows' keys the row's; `0` and `$` the turn's |
+| A word back at a turn's start, a word on at its end | into the turn before, or the next | the same |
+| Backspace at a turn's start, Delete at its end | the two turns are one, with a space between | `X` and `x` stay within the turn; `J` makes them one |
+| Backspace at the start of the text, Delete at its end | nothing, and no step to undo | the same |
+| The cursor at a turn's end | after the last letter | on the last letter; in an empty turn it is a line, for there is no letter to be on |
+
+The cursor never comes to rest behind the player or the find bar, at either edge of the window.
 
 **Back and forward** (Ctrl+Alt+−, Ctrl+Shift+−, a mouse's side buttons, `Ctrl+O` and `Ctrl+I` in Vim): to where one was in the text before a jump: a click, a match, a
 doubtful word, the end. A jump is more than one turn away. The places move with the text when it is edited.
@@ -194,7 +210,7 @@ Speakers are told apart over the whole recording, not live as in Elg.
 
 **Ten hours.** A recording of ten hours is an ordinary one. The engine never holds more of it than a part:
 
-- It reads, tells voices apart in, and writes down one part at a time: the first 10 minutes, then 30 minutes at a time. Each part ends in
+- It reads, tells voices apart in, and writes down one part at a time: the first 5 minutes, then 10 minutes at a time. Each part ends in
   the quietest place near its end, so that no word is cut. The first words are on the screen after minutes, not after hours, and memory
   does not grow with the length. (All at once took 3.8 GB for four hours, and grew with the square of the length.)
 - The voices of a part are matched with those of the parts before by their signatures, in memory only. A voice that is like none of them

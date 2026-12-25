@@ -115,7 +115,7 @@ const EMACS: &[(&str, &str)] = &[
     ("ctrl+g", "cancel"), ("ctrl+w", "cut"), ("alt+w", "copy"), ("ctrl+y", "paste"), ("alt+y", "paste-older"), ("alt+c", "capital"), ("alt+u", "upper"), ("alt+l", "lower"),
     ("ctrl+t", "swap-letters"), ("ctrl+u", "nothing"), ("ctrl+x ctrl+s", "nothing"),
     ("ctrl+x ctrl+f", "open"), ("ctrl+x k", "close"), ("ctrl+x ctrl+c", "close"), ("ctrl+x u", "undo"), ("ctrl+/", "undo"), ("alt+_", "redo"), ("ctrl+r", "find-back"), ("ctrl+s", "find"),
-    ("alt+%", "replace"), ("alt+x", "palette"), ("ctrl+x ctrl+space", "place-back"),
+    ("alt+%", "replace"), ("alt+x", "palette"), ("f5", "play"), ("ctrl+x ctrl+space", "place-back"),
     ("ctrl+c ctrl+e", "export"), ("ctrl+c ctrl+t", "timing"), ("ctrl+c ctrl+b", "bold"), ("ctrl+c ctrl+i", "italic"), ("ctrl+c ctrl+u", "underline"),
 ];
 
@@ -374,7 +374,7 @@ mod tests {
         let mut m = Keymap::read("", false, Keys::Vim).0;
         assert_eq!((m.shown("find"), m.press(&key("/")), m.press(&key("ctrl+shift+b"))), ("/".into(), Press::Nothing, Press::Run("bold")));
         // Every command that had a key of its own still has one.
-        for keys in [Keys::Vim, Keys::Emacs] { let m = Keymap::read("", false, keys).0; for a in ACTIONS.iter().filter(|a| !a.keys.is_empty() && a.id != "play") { assert!(!m.shown(a.id).is_empty(), "{keys:?} {}", a.id) } }
+        for keys in [Keys::Vim, Keys::Emacs] { let m = Keymap::read("", false, keys).0; for a in ACTIONS.iter().filter(|a| !a.keys.is_empty()) { assert!(!m.shown(a.id).is_empty(), "{keys:?} {}", a.id) } }
     }
 
     #[test]

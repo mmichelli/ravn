@@ -56,6 +56,8 @@ pub struct Win {
     hands: RefCell<Hands>, stood: Cell<usize>,
     /// Whether what is on the clipboard was put there by the hands.
     ours: Cell<bool>, copying: Cell<bool>,
+    /// How many doubtful words there are, and whether the window is too narrow to say so.
+    doubts: Cell<usize>, narrow: Cell<bool>,
     /// The letter that wears Vim's cursor.
     blocked: Cell<(i32, i32)>,
     /// Where the pointer was pressed in the text, until it is let go.
@@ -132,7 +134,7 @@ impl Win {
                 timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(1.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build(),
                 picked: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).build(), style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
                 fonts: ["Sans", "Serif", "Mono"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Normal", "Loose"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
-                hands: Default::default(), stood: Cell::default(), ours: Cell::default(), copying: Cell::default(), blocked: Cell::default(), laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
+                hands: Default::default(), stood: Cell::default(), ours: Cell::default(), copying: Cell::default(), blocked: Cell::default(), doubts: Cell::default(), narrow: Cell::default(), laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
@@ -205,7 +207,7 @@ impl Win {
         let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["floatbar"]).overflow(gtk::Overflow::Hidden).build();
         card.append(&self.place);
         card.append(&bar);
-        self.build_timing();
+        let auto = self.build_timing();
         self.build_style();
         self.below.set_valign(gtk::Align::End);
         for x in [self.follow_btn.upcast_ref::<gtk::Widget>(), self.timing.upcast_ref(), self.style.upcast_ref(), self.picked.upcast_ref(), card.upcast_ref()] { self.below.append(x) }
@@ -267,19 +269,25 @@ impl Win {
         self.win.set_content(Some(&self.toasts));
         // A narrow window keeps what has no key everybody knows: the rest is on the keyboard and in the menu.
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 640.0, adw::LengthUnit::Px));
-        for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), slower.upcast_ref(), faster.upcast_ref(), self.doubt.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
+        for w in [skips.0.upcast_ref::<gtk::Widget>(), skips.1.upcast_ref(), self.length.upcast_ref(), slower.upcast_ref(), faster.upcast_ref(), auto.upcast_ref()] { narrow.add_setter(w, "visible", Some(&false.to_value())) }
         // The last one that fits counts.
         let middle = adw::Breakpoint::new(adw::BreakpointCondition::new_length(adw::BreakpointConditionLengthType::MaxWidth, 900.0, adw::LengthUnit::Px));
         self.win.add_breakpoint(middle);
-        self.win.add_breakpoint(narrow);
-        let f = self.with(move |w, above: bool| w.lay_out(&over, above));
-        self.win.connect_current_breakpoint_notify(move |w| f(w.current_breakpoint().is_some()));
+        self.win.add_breakpoint(narrow.clone());
+        let f = self.with(move |w, now: Option<adw::Breakpoint>| {
+            w.narrow.set(now.as_ref() == Some(&narrow));
+            w.lay_out(&over, now.is_some());
+            w.show_doubt();
+        });
+        self.win.connect_current_breakpoint_notify(move |w| f(w.current_breakpoint()));
     }
 
     /// Everything that listens to the window, once there is one to listen to.
     /// The picture to the right of the text, or above it where there is no room beside it.
     fn lay_out(&self, text: &gtk::Overlay, above: bool) {
         let p = &self.beside;
+        // Taken out and put in again, the text would no longer be typed in.
+        let typing = self.view.is_focus();
         p.set_start_child(gtk::Widget::NONE);
         p.set_end_child(gtk::Widget::NONE);
         p.set_orientation(if above { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
@@ -290,9 +298,18 @@ impl Win {
         p.set_resize_end_child(above);
         // Where the edge was dragged to was for the other way round.
         p.set_property("position-set", false);
+        self.fit_film();
+        if typing { self.view.grab_focus(); }
+    }
+    /// Above the text the picture is as high as it is wide enough for, and leaves most of the window to the text.
+    fn fit_film(&self) {
+        if self.beside.orientation() != gtk::Orientation::Vertical || !self.frame.is_visible() { return }
+        let (wide, tall) = (self.win.width() as f32, self.win.height());
+        if tall > 0 { self.beside.set_position((((wide - 32.0) / self.frame.ratio()) as i32 + 24).min(tall * 2 / 5).max(174)) }
     }
 
-    fn build_timing(&self) {
+    /// Gives back what a narrow window has no room for, and has in the menu.
+    fn build_timing(&self) -> gtk::Button {
         let now = gtk::Button::builder().label(t("Sync")).css_classes(["suggested-action"]).valign(gtk::Align::Center).action_name("win.said-now").build();
         let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text(t("Close (Esc)")).css_classes(["flat", "circular"]).valign(gtk::Align::Center).action_name("win.timing").build();
         let by = gtk::Box::builder().css_classes(["linked"]).build();
@@ -309,6 +326,7 @@ impl Win {
         let f = self.with(|w, ()| if w.timing.reveals_child() { w.show_timing(false) });
         keys.connect_key_pressed(move |_, key, _, _| if key == gdk::Key::Escape { f(()); glib::Propagation::Stop } else { glib::Propagation::Proceed });
         self.timing.add_controller(keys);
+        all
     }
 
     fn build_style(&self) {
@@ -590,7 +608,7 @@ impl Win {
                 while told.recv().await.is_ok() {
                     let Some(w) = w.upgrade() else { return };
                     let Some(now) = w.player.as_ref().and_then(Player::picture) else { continue };
-                    w.frame.set_ratio(now.width() as f32 / now.height().max(1) as f32);
+                    w.frame.set_ratio(now.width() as f32 / now.height().max(1) as f32); w.fit_film();
                     w.film.set_paintable(Some(&now));
                     if w.tall.replace(w.film.height()) != w.film.height() { w.show_subtitle(true) }
                     if !w.frame.is_visible() { w.frame.set_visible(true); w.allow(); w.show_subtitle(true) }
@@ -811,11 +829,11 @@ impl Win {
                 Do::Run("undo") => self.undo(Project::undo),
                 Do::Run("redo") => self.undo(Project::redo),
                 Do::Run(id) => { let _ = WidgetExt::activate_action(&self.win, &format!("win.{id}"), None); }
-                Do::Rows(n, on) => self.view.emit_by_name::<()>("move-cursor", &[&gtk::MovementStep::DisplayLines, &n, &on]),
+                Do::Rows(n, on) => self.rows(n, on),
                 Do::Halves(n, on) => {
                     let row = self.view.iter_location(&b.iter_at_mark(&b.get_insert())).height().max(1);
                     let rows = (self.view.visible_rect().height() - self.covered()) / row / 2;
-                    self.view.emit_by_name::<()>("move-cursor", &[&gtk::MovementStep::DisplayLines, &(n * rows.max(1)), &on]);
+                    self.rows(n * rows.max(1), on);
                 }
                 Do::Find(what, on) => { self.find_text.set_text(&what); self.go_match(on) }
                 Do::Middle => { self.view.scroll_to_mark(&b.get_insert(), 0.0, true, 0.0, 0.5); }
@@ -823,6 +841,17 @@ impl Win {
         }
         self.one_step(steps);
         self.rest();
+    }
+    /// So many rows down on the screen, or up.  On the first row and the last GTK goes to the end of it, and Vim stays.
+    fn rows(&self, n: i32, on: bool) {
+        let b = self.view.buffer();
+        let row = || self.view.iter_location(&b.iter_at_mark(&b.get_insert())).y();
+        let (was, at) = (row(), self.cursor());
+        self.view.emit_by_name::<()>("move-cursor", &[&gtk::MovementStep::DisplayLines, &n, &on]);
+        if self.hands.borrow().block() && row() == was {
+            let at = b.iter_at_offset(at as i32);
+            if on { b.move_mark(&b.get_insert(), &at) } else { b.place_cursor(&at) }
+        }
     }
     fn one_step(&self, steps: usize) { self.doc(|p| if p.doc.steps() > steps { p.doc.one_step_since(steps) }); }
     fn paste(&self, after: bool, n: usize, steps: usize) {
@@ -941,14 +970,16 @@ impl Win {
         for a in ravn_core::keys::ACTIONS.iter().filter(|a| Style::of(a.id).is_some() || ravn_core::keys::speaker(a.id).is_some()) { on(a.id, p.is_some()) }
         if let Some(p) = p {
             let doubts = find::doubtful(&p.doc, DOUBT).len();
-            self.doubt.set_visible(doubts > 0);
             let mut say = Vec::new();
             if p.heard + 0.5 < p.duration && self.engine.borrow().is_some() { say.push(fill("Transcribing: {now} of {all}", &[("now", &clock(p.heard)), ("all", &clock(p.duration))])) }
             if p.checked > 0.0 && !p.untimed { say.push(fill("Checked to {time}", &[("time", &clock(p.checked))])) }
             self.doubt.set_label(&fill("{n} doubtful", &[("n", &doubts)]));
+            self.doubts.set(doubts);
+            self.show_doubt();
             self.title.set_subtitle(&say.join("  ·  "));
         }
     }
+    fn show_doubt(&self) { self.doubt.set_visible(self.doubts.get() > 0 && !self.narrow.get()) }
 
     fn select(&self, at: usize, len: usize) {
         let b = self.view.buffer();
@@ -1879,7 +1910,6 @@ impl Win {
             list.append(&row);
         }
         let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).margin_top(6).margin_bottom(22).margin_start(18).margin_end(18).build();
-        page.append(&gtk::Label::builder().label(t("Export")).css_classes(["title-3"]).xalign(0.0).build());
         page.append(&list);
         let bar = adw::ToolbarView::builder().content(&gtk::ScrolledWindow::builder().child(&page).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build()).build();
         bar.add_top_bar(&adw::HeaderBar::new());
