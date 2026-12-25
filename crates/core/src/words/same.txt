@@ -1,0 +1,18 @@
+ATLAS.ti
+Markdown
+Normal
+Ravn
+Speaker
+Title
+Word
+Alt+← →
+Alt+− +
+Ctrl+1 … 9
+Ctrl+E
+Ctrl+Enter
+Ctrl+F
+Ctrl+H
+Ctrl+J
+Ctrl+Z, Ctrl+Shift+Z
+Ctrl+↑ ↓
+Tab

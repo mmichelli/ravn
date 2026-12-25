@@ -1,0 +1,12 @@
+.transcript { font-size: 1.0625rem; line-height: 1.24; background: none; }
+.transcript text, .transcript border { background: none; }
+.margin { font-size: 0.875rem; }
+.start-title { font-size: 1.836rem; font-weight: 700; }
+.start-text { font-size: 1.0625rem; }
+.time { font-feature-settings: "tnum"; }
+.quiet { opacity: 0.7; }
+.bar-below { padding: 8px 12px; }
+.drop-here { border: 2px dashed alpha(currentColor, 0.25); border-radius: 18px; padding: 36px 44px; }
+.drop-here:drop(active) { border-color: var(--accent-color); background: alpha(var(--accent-color), 0.08); box-shadow: none; }
+.recent row { padding: 6px 4px; }
+.follow { margin-bottom: 14px; }

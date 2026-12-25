@@ -3,52 +3,54 @@
 use crate::{clock, Doc, Turn};
 use std::io::Write;
 
+/// Where the text is going.  Programs want the same things in different places, so this is asked,
+/// and not for a pattern of time stamps (docs/product/jobs.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Format { Word, Text, Markdown, Srt, Vtt, Csv }
+pub enum To { Word, Nvivo, NvivoMac, Maxqda, Atlas, Srt, Vtt, Text, Markdown }
 
-impl Format {
-    pub const ALL: [Format; 6] = [Format::Word, Format::Text, Format::Markdown, Format::Srt, Format::Vtt, Format::Csv];
+impl To {
+    pub const ALL: [To; 9] = [To::Word, To::Srt, To::Vtt, To::Nvivo, To::NvivoMac, To::Maxqda, To::Atlas, To::Text, To::Markdown];
     pub fn extension(self) -> &'static str {
-        match self { Format::Word => "docx", Format::Text => "txt", Format::Markdown => "md", Format::Srt => "srt", Format::Vtt => "vtt", Format::Csv => "csv" }
+        match self { To::Word | To::Nvivo | To::Maxqda => "docx", To::NvivoMac | To::Text => "txt", To::Markdown => "md", To::Srt => "srt", To::Vtt | To::Atlas => "vtt" }
     }
-    pub fn named(extension: &str) -> Option<Format> { Format::ALL.into_iter().find(|f| f.extension().eq_ignore_ascii_case(extension)) }
+    /// The name, and what is in it.
+    pub fn says(self) -> (&'static str, &'static str) {
+        match self {
+            To::Word => ("Word", "Names and times above each turn"),
+            To::Srt => ("Subtitles", "At most two lines at a time, for video players and editors"),
+            To::Vtt => ("Subtitles for the web", "With the speakers' names in it"),
+            To::Nvivo => ("NVivo on Windows", "A table with time, speaker and text"),
+            To::NvivoMac => ("NVivo on Mac", "Plain text, with each name before what is said"),
+            To::Maxqda => ("MAXQDA", "Word file, with the time after each turn"),
+            To::Atlas => ("ATLAS.ti", "Whole turns, with names and times"),
+            To::Text => ("Plain text", "Names, times and text"),
+            To::Markdown => ("Markdown", "For Obsidian and other notes"),
+        }
+    }
 }
-
-/// What goes into a text besides the words.
-#[derive(Debug, Clone, Copy)]
-pub struct With { pub speakers: bool, pub times: bool }
-impl Default for With { fn default() -> Self { With { speakers: true, times: true } } }
 
 fn name<'a>(doc: &'a Doc, turn: &Turn) -> &'a str { turn.speaker.and_then(|s| doc.speakers.get(s)).map_or("", |s| s.name.as_str()) }
 
-pub fn export(doc: &Doc, format: Format, title: &str, with: With) -> Vec<u8> {
+pub fn export(doc: &Doc, to: To, title: &str) -> Vec<u8> {
     let turns = || doc.turns.iter().filter(|t| !t.text.trim().is_empty());
-    let head = |t: &Turn| -> String {
-        let (who, at) = (if with.speakers { name(doc, t) } else { "" }, if with.times { format!("[{}]", clock(t.starts())) } else { String::new() });
-        [who, at.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
-    };
-    match format {
-        Format::Text => turns().map(|t| { let h = head(t); if h.is_empty() { format!("{}\n\n", t.text) } else { format!("{h}\n{}\n\n", t.text) } }).collect::<String>().into_bytes(),
-        Format::Markdown => {
-            let body: String = turns().map(|t| { let h = head(t); if h.is_empty() { format!("{}\n\n", t.text) } else { format!("**{h}**  \n{}\n\n", t.text) } }).collect();
-            format!("# {title}\n\n{body}").into_bytes()
+    let head = |t: &Turn| [name(doc, t), &format!("[{}]", clock(t.starts()))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let named = |t: &Turn| match name(doc, t) { "" => t.text.clone(), n => format!("{n}: {}", t.text) };
+    let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let voice = |who: &str| if who.is_empty() { String::new() } else { format!("<v {}>", safe(who)) };
+    match to {
+        To::Text => turns().map(|t| format!("{}\n{}\n\n", head(t), t.text)).collect::<String>().into_bytes(),
+        To::NvivoMac => turns().map(|t| format!("{}\n", named(t))).collect::<String>().into_bytes(),
+        To::Markdown => format!("# {title}\n\n{}", turns().map(|t| format!("**{}**  \n{}\n\n", head(t), t.text)).collect::<String>()).into_bytes(),
+        To::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.lines.join("\n"))).collect::<String>().into_bytes(),
+        To::Vtt => format!("WEBVTT\n\n{}", cues(doc).iter().map(|c| format!("{} --> {}\n{}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), voice(&c.who), safe(&c.lines.join("\n")))).collect::<String>()).into_bytes(),
+        To::Atlas => format!("WEBVTT\n\n{}", turns().map(|t| format!("{} --> {}\n{}{}\n\n", stamp(t.starts(), '.'), stamp(t.ends().max(t.starts() + 0.001), '.'), voice(name(doc, t)), safe(&t.text))).collect::<String>()).into_bytes(),
+        To::Word => docx(title, &turns().map(|t| para("Speaker", &head(t)) + &para("Normal", &t.text)).collect::<String>()),
+        To::Maxqda => docx("", &turns().map(|t| para("Normal", &format!("{} #{}#", named(t), stamp(t.ends(), '-').trim_end_matches(char::is_numeric).to_string() + &((t.ends() * 10.0) as u64 % 10).to_string()))).collect::<String>()),
+        To::Nvivo => {
+            let cell = |text: &str, wide: usize| format!("<w:tc><w:tcPr><w:tcW w:w=\"{wide}\" w:type=\"dxa\"/></w:tcPr>{}</w:tc>", para("Normal", text));
+            let rows: String = turns().map(|t| format!("<w:tr>{}{}{}</w:tr>", cell(&stamp(t.starts(), '.')[..10], 1400), cell(name(doc, t), 1800), cell(&t.text, 6000))).collect();
+            docx("", &format!("<w:tbl><w:tblPr><w:tblW w:w=\"9200\" w:type=\"dxa\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"1400\"/><w:gridCol w:w=\"1800\"/><w:gridCol w:w=\"6000\"/></w:tblGrid>{rows}</w:tbl>{}", para("Normal", "")))
         }
-        Format::Csv => {
-            let q = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-            // With a mark at the start, Excel reads æ, ø and å as they are.
-            let rows: String = turns().map(|t| format!("{},{},{},{}\r\n", stamp(t.starts(), '.'), stamp(t.ends(), '.'), q(name(doc, t)), q(&t.text))).collect();
-            format!("\u{feff}start,end,speaker,text\r\n{rows}").into_bytes()
-        }
-        Format::Srt => cues(doc).iter().enumerate().map(|(i, c)| format!("{}\n{} --> {}\n{}\n\n", i + 1, stamp(c.start, ','), stamp(c.end, ','), c.lines.join("\n"))).collect::<String>().into_bytes(),
-        Format::Vtt => {
-            let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-            let body: String = cues(doc).iter().map(|c| {
-                let who = if with.speakers && !c.who.is_empty() { format!("<v {}>", safe(&c.who)) } else { String::new() };
-                format!("{} --> {}\n{who}{}\n\n", stamp(c.start, '.'), stamp(c.end, '.'), safe(&c.lines.join("\n")))
-            }).collect();
-            format!("WEBVTT\n\n{body}").into_bytes()
-        }
-        Format::Word => docx(title, &turns().map(|t| (head(t), t.text.clone())).collect::<Vec<_>>()),
     }
 }
 
@@ -114,15 +116,14 @@ pub fn cues(doc: &Doc) -> Vec<Cue> {
     out
 }
 
-fn docx(title: &str, turns: &[(String, String)]) -> Vec<u8> {
-    // Word refuses a file with a control character in it.
-    let safe = |s: &str| s.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let p = |style: &str, text: &str| format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", safe(text));
-    let mut body = p("Title", title);
-    for (head, text) in turns {
-        if !head.is_empty() { body += &p("Speaker", head) }
-        body += &p("Normal", text);
-    }
+/// A paragraph of a Word file.  Word refuses a file with a control character in it.
+fn para(style: &str, text: &str) -> String {
+    let safe = text.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{safe}</w:t></w:r></w:p>")
+}
+
+fn docx(title: &str, text: &str) -> Vec<u8> {
+    let body = if title.is_empty() { text.to_string() } else { para("Title", title) + text };
     const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
     const X: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
     let style = |id: &str, name: &str, para: &str, run: &str| format!("<w:style w:type=\"paragraph\" w:styleId=\"{id}\"{}><w:name w:val=\"{name}\"/><w:pPr>{para}</w:pPr><w:rPr>{run}</w:rPr></w:style>", if id == "Normal" { " w:default=\"1\"" } else { "" });
@@ -174,26 +175,32 @@ mod tests {
         assert_eq!(cues(&d).iter().map(|c| c.lines[0].as_str()).collect::<Vec<_>>(), ["one two", "three four"]);
     }
 
+    fn xml(doc: &Doc, to: To) -> String {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(export(doc, to, "Intervju"))).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        xml
+    }
+
     #[test]
-    fn each_format_says_who_and_when() {
-        let d = doc("Hei \"du\" & deg", 1.0);
-        let out = |f| String::from_utf8(export(&d, f, "Intervju", With::default())).unwrap();
-        assert_eq!(out(Format::Text), "Kari <3 [0:00]\nHei \"du\" & deg\n\n");
-        assert_eq!(out(Format::Srt), "1\n00:00:00,000 --> 00:00:03,900\nHei \"du\" & deg\n\n");
-        assert!(out(Format::Vtt).starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:03.900\n<v Kari &lt;3>Hei \"du\" &amp; deg"));
-        assert!(out(Format::Csv).ends_with("\"Kari <3\",\"Hei \"\"du\"\" & deg\"\r\n"));
-        assert!(out(Format::Markdown).starts_with("# Intervju\n\n**Kari <3 [0:00]**  \n"));
-        let plain = export(&d, Format::Text, "", With { speakers: false, times: false });
-        assert_eq!(plain, "Hei \"du\" & deg\n\n".as_bytes());
+    fn each_program_gets_names_and_times_where_it_looks_for_them() {
+        let mut d = doc("Hei \"du\" & deg", 1.0);
+        for w in &mut d.turns[0].words { w.start += 3700.0; w.end += 3700.0 }
+        let out = |to| String::from_utf8(export(&d, to, "Intervju")).unwrap();
+        assert_eq!(out(To::Text), "Kari <3 [1:01:40]\nHei \"du\" & deg\n\n");
+        assert_eq!(out(To::Srt), "1\n01:01:40,000 --> 01:01:43,900\nHei \"du\" & deg\n\n");
+        assert_eq!(out(To::Vtt), "WEBVTT\n\n01:01:40.000 --> 01:01:43.900\n<v Kari &lt;3>Hei \"du\" &amp; deg\n\n");
+        assert_eq!(out(To::NvivoMac), "Kari <3: Hei \"du\" & deg\n");
+        assert!(out(To::Markdown).starts_with("# Intervju\n\n**Kari <3 [1:01:40]**  \n"));
+        assert!(xml(&d, To::Maxqda).contains("Kari &lt;3: Hei \"du\" &amp; deg #01:01:43-9#<"));
+        let table = xml(&d, To::Nvivo);
+        assert!(table.contains(">01:01:40.0<") && table.contains("<w:tbl>"), "{table}");
     }
 
     #[test]
     fn the_word_file_holds_the_text() {
-        use std::io::Read;
-        let bytes = export(&doc("Blåbær & <fløte>", 1.0), Format::Word, "Intervju", With::default());
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
-        let mut xml = String::new();
-        zip.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
+        let xml = xml(&doc("Blåbær & <fløte>", 1.0), To::Word);
         assert!(xml.contains("Blåbær &amp; &lt;fløte&gt;") && xml.contains("Kari &lt;3 [0:00]"));
     }
 }

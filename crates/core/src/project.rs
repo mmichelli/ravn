@@ -21,6 +21,14 @@ pub struct Project {
     /// How far the recording is transcribed, in seconds.  Less than `duration` when it was interrupted.
     #[serde(default)]
     pub heard: f64,
+    /// The engine has said that it is done.
+    #[serde(default)]
+    pub finished: bool,
+    /// What the user said is spoken, and how many people there are (0: not known).
+    #[serde(default)]
+    pub languages: Vec<String>,
+    #[serde(default)]
+    pub people: usize,
     /// Where the user was, in characters and in seconds.
     #[serde(default)]
     pub cursor: usize,
