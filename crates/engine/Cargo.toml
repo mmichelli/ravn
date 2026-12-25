@@ -1,0 +1,17 @@
+[package]
+name = "ravn-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ravn-core = { path = "../core" }
+serde_json = "1"
+# Shared libraries, so that the ONNX Runtime sherpa ships beside the engine is the only one.
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+symphonia = { version = "0.6", features = ["all"] }
+# Opus, which phones, WhatsApp and browsers record in.
+symphonia-adapter-libopus = "0.3"

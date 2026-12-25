@@ -377,7 +377,7 @@ impl Doc {
     pub fn undo(&mut self) -> Option<Change> {
         let mut step = self.undo.pop()?;
         step.typing = None;
-        self.speakers = step.speakers_before.clone();
+        self.names(&step.speakers_before);
         let change = self.swap(step.first, step.after.len(), &step.before, step.cursor_before);
         self.redo.push(step);
         Some(change)
@@ -385,10 +385,16 @@ impl Doc {
 
     pub fn redo(&mut self) -> Option<Change> {
         let step = self.redo.pop()?;
-        self.speakers = step.speakers_after.clone();
+        self.names(&step.speakers_after);
         let change = self.swap(step.first, step.before.len(), &step.after, step.cursor_after);
         self.undo.push(step);
         Some(change)
+    }
+
+    /// The names as they were.  Whoever has been heard since is still there.
+    fn names(&mut self, were: &[Speaker]) {
+        let since = self.speakers.split_off(were.len().min(self.speakers.len()));
+        self.speakers = were.iter().cloned().chain(since).collect();
     }
 
     fn swap(&mut self, first: usize, n: usize, with: &[Turn], cursor: usize) -> Change {

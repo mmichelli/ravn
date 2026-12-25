@@ -2,6 +2,7 @@
 //! what is here and send back what the user did; nothing in this crate knows
 //! about a screen, and nothing in it opens a network connection.
 pub mod doc;
+pub mod engine;
 pub mod export;
 pub mod find;
 pub mod project;
