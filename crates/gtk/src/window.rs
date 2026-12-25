@@ -478,9 +478,10 @@ impl Win {
         let (a, z) = b.selection_bounds().map_or_else(|| (self.cursor(), self.cursor()), |(a, z)| (a.offset() as usize, z.offset() as usize));
         self.doc(|p| p.doc.place(a).0..=p.doc.place(z).0)
     }
+    /// Give them to one of the people, counted as the margin's list shows them.
     fn give_to(&self, speaker: usize) {
         let (Some(turns), at) = (self.turns(), self.cursor()) else { return };
-        let c = self.doc(|p| (speaker < p.doc.speakers.len()).then(|| p.doc.set_speaker(turns, Some(speaker), at))).flatten();
+        let c = self.doc(|p| { let who = *p.doc.people().get(speaker)?; Some(p.doc.set_speaker(turns, Some(who), at)) }).flatten();
         if c.is_none() { return self.toast(&fill("There is no speaker {n}. Click in the margin to add one.", &[("n", &(speaker + 1))])) }
         self.changed(c);
     }
@@ -489,7 +490,11 @@ impl Win {
         let (_, by) = self.view.window_to_buffer_coords(gtk::TextWindowType::Left, x as i32, y as i32);
         let (line, _) = self.view.line_at_y(by);
         let turn = line.line() as usize;
-        let Some((names, now)) = self.doc(|p| (p.doc.speakers.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), p.doc.turns.get(turn).and_then(|t| t.speaker))) else { return };
+        let Some((names, now)) = self.doc(|p| {
+            let people = p.doc.people();
+            let now = p.doc.turns.get(turn).and_then(|t| t.speaker).and_then(|s| people.iter().position(|&i| i == s));
+            (people.iter().map(|&i| p.doc.speakers[i].name.clone()).collect::<Vec<_>>(), now)
+        }) else { return };
         self.view.buffer().place_cursor(&line);
         let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).build();
         let pop = gtk::Popover::builder().child(&list).build();
@@ -518,7 +523,7 @@ impl Win {
             list.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
             list.append(&gtk::Label::builder().label(t("Name, everywhere")).css_classes(["heading"]).xalign(0.0).margin_start(8).build());
             let name = gtk::Entry::builder().text(&names[who]).build();
-            let (f, p) = (self.with(move |w, name: String| { let at = w.cursor(); let c = w.doc(|p| p.doc.rename_speaker(who, &name, at)); w.changed(c) }), pop.clone());
+            let (f, p) = (self.with(move |w, name: String| { let at = w.cursor(); let c = w.doc(|p| p.doc.rename_speaker(p.doc.people()[who], &name, at)); w.changed(c) }), pop.clone());
             name.connect_activate(move |e| { p.popdown(); f(e.text().into()) });
             list.append(&name);
             // The name is what one comes here for, as long as it is only a number.

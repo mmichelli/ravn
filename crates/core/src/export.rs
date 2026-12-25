@@ -164,7 +164,7 @@ mod tests {
 
     fn doc(text: &str, each: f64) -> Doc {
         let words: Vec<_> = text.split(' ').enumerate().map(|(i, w)| (w.to_string(), i as f64 * each, (i as f64 + 0.9) * each, 1.0)).collect();
-        Doc::new(vec![Speaker { name: "Kari <3".into() }], vec![Turn::heard(Some(0), "", &words)])
+        Doc::new(vec![Speaker::from("Kari <3")], vec![Turn::heard(Some(0), "", &words)])
     }
 
     #[test]

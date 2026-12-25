@@ -1,6 +1,6 @@
 //! What the engine says while it listens to a recording: a line of JSON each.
 
-use crate::{Doc, Speaker, Turn};
+use crate::{Doc, Turn};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,8 +40,8 @@ pub enum Why {
 impl Doc {
     /// Put a turn the engine has heard after everything there is.  What the user has done stays
     /// as it is, and can still be undone (spec: YoursStaysYours).
-    pub fn hear(&mut self, turn: Turn, speaker_name: impl Fn(usize) -> String) -> crate::Change {
-        if let Some(s) = turn.speaker { while self.speakers.len() <= s { let n = self.speakers.len(); self.speakers.push(Speaker { name: speaker_name(n + 1) }) } }
+    pub fn hear(&mut self, mut turn: Turn, speaker_name: impl Fn(usize) -> String) -> crate::Change {
+        turn.speaker = turn.speaker.map(|v| self.voice(v, speaker_name));
         let at = self.turns.iter().map(|t| t.len() + 1).sum::<usize>().saturating_sub(1);
         let inserted = if self.turns.is_empty() { turn.text.clone() } else { format!("\n{}", turn.text) };
         self.turns.push(turn);
@@ -79,6 +79,27 @@ mod tests {
         assert_eq!(d.speakers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Speaker 1", "Speaker 2"]);
         d.redo();
         assert_eq!(d.speakers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Kari", "Speaker 2"]);
+    }
+
+    #[test]
+    fn what_the_user_says_about_people_holds_for_what_is_heard_later() {
+        let mut d = Doc::default();
+        let name = |n| format!("Speaker {n}");
+        d.hear(turn(0, "a"), name);
+        d.hear(turn(1, "b"), name);
+        let who = |d: &Doc| d.turns.iter().map(|t| d.speakers[t.speaker.unwrap()].name.clone()).collect::<Vec<_>>();
+        // The second voice is the first person after all, and somebody the engine has not heard is there too.
+        d.rename_speaker(1, "speaker 1", 0);
+        let ola = d.speaker_named("Ola");
+        d.set_speaker(0..=0, Some(ola), 0);
+        d.hear(turn(1, "c"), name);
+        d.hear(turn(2, "d"), name);
+        assert_eq!(who(&d), ["Ola", "Speaker 1", "Speaker 1", "Speaker 3"]);
+        assert_eq!(d.people().len(), 3);
+        // And after the file has been closed and opened.
+        let mut d: Doc = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        d.hear(turn(1, "e"), name);
+        assert_eq!(who(&d).last().unwrap(), "Speaker 1");
     }
 
     #[test]

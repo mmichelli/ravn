@@ -50,7 +50,13 @@ pub struct Turn {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct Speaker { pub name: String }
+pub struct Speaker {
+    pub name: String,
+    /// The user has said that this is the same person as another: what is still to be heard of them is the other's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<usize>,
+}
+impl From<&str> for Speaker { fn from(name: &str) -> Speaker { Speaker { name: name.into(), same_as: None } } }
 
 /// What the editor must do to show what the transcript has become: at `at`,
 /// take `removed` characters away and put `inserted` there.
@@ -80,6 +86,10 @@ struct Step {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Doc {
     pub speakers: Vec<Speaker>,
+    /// Which speaker each voice is that the engine tells apart.  The user may add people while it listens,
+    /// so its numbers are not ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    voices: Vec<usize>,
     pub turns: Vec<Turn>,
     #[serde(skip)]
     undo: Vec<Step>,
@@ -359,11 +369,26 @@ impl Doc {
         self.step(first, last - first + 1, cursor, |_, all| for t in all { t.speaker = speaker })
     }
 
+    /// The people there are to choose from, by their numbers: not those who turned out to be somebody else.
+    pub fn people(&self) -> Vec<usize> { (0..self.speakers.len()).filter(|&i| self.speakers[i].same_as.is_none()).collect() }
+
+    /// The speaker a voice of the engine's belongs to; somebody new the first time it is heard.
+    pub(crate) fn voice(&mut self, voice: usize, name: impl Fn(usize) -> String) -> usize {
+        while self.voices.len() <= voice {
+            self.voices.push(self.speakers.len());
+            // "Speaker 2" may be a name somebody has given already.
+            let name = (self.voices.len()..).map(&name).find(|n| self.speakers.iter().all(|s| s.name != *n)).expect("there are more numbers than people");
+            self.speakers.push(Speaker::from(name.as_str()));
+        }
+        let who = self.voices[voice];
+        self.speakers[who].same_as.unwrap_or(who)
+    }
+
     /// The speaker of this name, added when there is none.
     pub fn speaker_named(&mut self, name: &str) -> usize {
         let name = name.trim();
-        self.speakers.iter().position(|s| s.name.to_lowercase() == name.to_lowercase()).unwrap_or_else(|| {
-            self.speakers.push(Speaker { name: name.into() });
+        self.speakers.iter().position(|s| s.same_as.is_none() && s.name.to_lowercase() == name.to_lowercase()).unwrap_or_else(|| {
+            self.speakers.push(Speaker::from(name));
             self.speakers.len() - 1
         })
     }
@@ -372,10 +397,14 @@ impl Doc {
     pub fn rename_speaker(&mut self, speaker: usize, name: &str, cursor: usize) -> Change {
         let name = name.trim().to_string();
         if name.is_empty() || speaker >= self.speakers.len() { return Change { at: cursor, cursor, ..Change::default() } }
-        let same = self.speakers.iter().position(|s| s.name.to_lowercase() == name.to_lowercase()).filter(|&i| i != speaker);
+        let same = self.speakers.iter().position(|s| s.same_as.is_none() && s.name.to_lowercase() == name.to_lowercase()).filter(|&i| i != speaker);
         let n = self.turns.len();
         self.step(0, n, cursor, |speakers, turns| match same {
-            Some(other) => for t in turns { if t.speaker == Some(speaker) { t.speaker = Some(other) } },
+            Some(other) => {
+                for t in turns { if t.speaker == Some(speaker) { t.speaker = Some(other) } }
+                for s in speakers.iter_mut() { if s.same_as == Some(speaker) { s.same_as = Some(other) } }
+                speakers[speaker].same_as = Some(other);
+            }
             None => speakers[speaker].name = name,
         })
     }
@@ -444,7 +473,7 @@ mod tests {
         Turn::heard(Some(speaker), "en", &words)
     }
     fn doc() -> Doc {
-        Doc::new(vec![Speaker { name: "Speaker 1".into() }, Speaker { name: "Speaker 2".into() }],
+        Doc::new(vec![Speaker::from("Speaker 1"), Speaker::from("Speaker 2")],
             vec![said(0, 0.0, "we met in tromso last year"), said(1, 10.0, "yes it was cold")])
     }
     fn times(t: &Turn) -> Vec<(String, f64, f64)> { t.words.iter().map(|w| (t.word(w).to_string(), w.start, w.end)).collect() }

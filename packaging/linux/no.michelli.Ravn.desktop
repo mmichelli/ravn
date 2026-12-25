@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Ravn
+Comment=Transcribe recordings and correct the text while you listen
+Comment[nb]=Skriv ut opptak og rett teksten mens du lytter
+Keywords=transcript;transcription;interview;subtitles;speech;
+Keywords[nb]=transkribering;utskrift;intervju;undertekster;tale;
+Exec=ravn %F
+Icon=no.michelli.Ravn
+Categories=AudioVideo;Audio;Office;
+MimeType=application/x-ravn;application/x-subrip;text/vtt;audio/mpeg;audio/mp4;audio/x-wav;audio/flac;audio/ogg;audio/x-opus+ogg;video/mp4;video/webm;video/x-matroska;video/quicktime;
+StartupWMClass=no.michelli.Ravn

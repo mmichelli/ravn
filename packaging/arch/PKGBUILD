@@ -1,0 +1,29 @@
+# Build and install on Arch Linux:  cd packaging/arch && makepkg -si
+pkgname=ravn-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Transcribe recordings and correct the text while you listen, on your own computer"
+arch=('x86_64')
+url="https://github.com/mmichelli/ravn"
+license=('MIT')
+depends=('gtk4' 'libadwaita' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-libav')
+makedepends=('rust' 'git' 'clang' 'cmake')
+source=("git+$url.git")
+sha256sums=('SKIP')
+
+build() {
+  cd ravn
+  cargo build --release --locked -p ravn -p ravn-engine
+}
+
+package() {
+  cd ravn
+  install -Dm755 -t "$pkgdir/usr/lib/ravn" target/release/ravn target/release/ravn-engine
+  install -Dm644 -t "$pkgdir/usr/lib/ravn" target/release/*.so
+  install -d "$pkgdir/usr/bin"
+  ln -s /usr/lib/ravn/ravn "$pkgdir/usr/bin/ravn"
+  install -Dm644 packaging/linux/no.michelli.Ravn.desktop "$pkgdir/usr/share/applications/no.michelli.Ravn.desktop"
+  install -Dm644 packaging/linux/no.michelli.Ravn.xml "$pkgdir/usr/share/mime/packages/no.michelli.Ravn.xml"
+  install -Dm644 packaging/no.michelli.Ravn.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/no.michelli.Ravn.svg"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/ravn" LICENSE THIRD-PARTY.md
+}

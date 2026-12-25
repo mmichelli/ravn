@@ -14,8 +14,9 @@
 //!
 //!   ROW   {"name","who","time","start","checked","doubts":[[at,len]…]}   "name" is "" when the line above is
 //!         by the same; "who" is the speaker's number from 0, or null; "doubts" are places in the line
-//!   STATE {"title","path","recording"|null,"duration","speakers":["…"],"note","progress"|null,
+//!   STATE {"title","path","recording"|null,"duration","speakers":["…"|null],"note","progress"|null,
 //!          "banner"|null: {"text","button"|null},"undo","redo","doubtful","unsaved"}
+//!         "speakers" is by number; null is somebody who turned out to be another: show none, and count past them
 //!
 //! What can be asked:
 //!   hello    data_dir, engine?, models?, system? (the computer's language, "nb-NO")
@@ -166,7 +167,7 @@ impl App {
             else { Value::Null };
         json!({
             "title": o.saver.path.file_stem().unwrap_or_default().to_string_lossy(), "path": o.saver.path, "recording": there.then_some(&o.recording), "duration": p.duration,
-            "speakers": p.doc.speakers.iter().map(|s| &s.name).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
+            "speakers": p.doc.speakers.iter().map(|s| s.same_as.is_none().then_some(&s.name)).collect::<Vec<_>>(), "note": note.join("  ·  "), "progress": self.progress.filter(|_| listening), "banner": banner,
             "undo": p.doc.can_undo(), "redo": p.doc.can_redo(), "doubtful": doubtful, "unsaved": o.saver.unsaved(),
         })
     }

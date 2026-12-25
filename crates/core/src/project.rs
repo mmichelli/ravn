@@ -116,7 +116,7 @@ mod tests {
 
     fn some() -> Project {
         let turn = Turn::heard(Some(0), "no", &[("Hei".into(), 0.0, 0.4, 0.9), ("Tromsø".into(), 0.5, 1.0, 0.3)]);
-        Project { doc: Doc::new(vec![Speaker { name: "Kari".into() }], vec![turn]), checked: 0.5, ..Project::new(Path::new("/x/a.mp3"), 12.0) }
+        Project { doc: Doc::new(vec![Speaker::from("Kari")], vec![turn]), checked: 0.5, ..Project::new(Path::new("/x/a.mp3"), 12.0) }
     }
 
     #[test]
