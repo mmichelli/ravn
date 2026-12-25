@@ -50,6 +50,8 @@ pub struct Win {
     timing: gtk::Revealer, tie: gtk::Label,
     /// `picked` styles what is selected, and is there while something is; `style` is for the whole text.  All that stands low in the window is in `below`.
     picked: gtk::Revealer, style: gtk::Revealer, sized: gtk::Label, fonts: [gtk::ToggleButton; 3], aparts: [gtk::ToggleButton; 3], dress: gtk::CssProvider, below: gtk::Box,
+    /// When lines were last measured, whether something waits for them to settle, and how many more times it may.
+    laid: Cell<Option<std::time::Instant>>, waiting: Cell<bool>, chase: Cell<u8>,
     /// Where the pointer was pressed in the text, until it is let go.
     pressed: Cell<Option<(f64, f64)>>,
 }
@@ -59,6 +61,11 @@ fn button(icon: &str, tip: &str, action: &str) -> gtk::Button {
     if let Some(a) = ravn_core::keys::ACTIONS.iter().find(|a| a.id == action) { commands::show_key(&b, a.id, t(tip)) }
     b
 }
+
+/// How long the text has to have kept still.
+const SETTLED: Duration = Duration::from_millis(60);
+/// Ten hours are measured in a second or two, and in some more on an old machine.
+const CHASE: u8 = 250;
 
 /// What stands above the bar.
 fn card(rows: &[&gtk::Widget]) -> gtk::Box {
@@ -113,13 +120,13 @@ impl Win {
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
                 applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), taken: Cell::new(false),
                 sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
-                subtitle: gtk::Label::builder().css_classes(["subtitle"]).justify(gtk::Justification::Center).halign(gtk::Align::Center).valign(gtk::Align::End).visible(false).build(), shown: Cell::default(), dragged: Cell::default(), until: Cell::default(), tall: Cell::default(),
+                subtitle: gtk::Label::builder().css_classes(["on-film"]).justify(gtk::Justification::Center).halign(gtk::Align::Center).valign(gtk::Align::End).visible(false).build(), shown: Cell::default(), dragged: Cell::default(), until: Cell::default(), tall: Cell::default(),
                 film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
                 frame: gtk::AspectFrame::builder().obey_child(false).ratio(16.0 / 9.0).yalign(0.0).visible(false).build(), beside: gtk::Paned::new(gtk::Orientation::Horizontal),
                 timing: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), tie: gtk::Label::builder().xalign(1.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).build(),
                 picked: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).build(), style: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).build(), sized: gtk::Label::builder().css_classes(["time"]).width_chars(3).build(),
                 fonts: ["Sans", "Serif", "Mono"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()), aparts: ["Tight", "Normal", "Loose"].map(|l| gtk::ToggleButton::builder().label(t(l)).focus_on_click(false).build()),
-                dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
+                laid: Cell::default(), waiting: Cell::default(), chase: Cell::default(), dress: gtk::CssProvider::new(), below: gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_start(12).margin_end(12).margin_bottom(14).build(), pressed: Cell::new(None) };
             w.build();
             w
         }).started()
@@ -371,12 +378,34 @@ impl Win {
     }
     /// How much of the text the bar and the card above it stand over.
     fn covered(&self) -> i32 { self.below.height() + 24 }
-    /// The line being worked on is never behind the bar.
-    fn clear_of_bar(&self) {
+    /// Whether the text is still being laid out.  A line that is not measured yet has no height; a few of them, all through the text, tell.
+    fn measuring(&self) -> bool {
+        let b = self.view.buffer();
+        let lines = b.line_count();
+        let unmeasured = |i: i32| b.iter_at_line(lines * i / 16).is_some_and(|l| self.view.line_yrange(&l).1 == 0);
+        self.laid.get().is_none_or(|at| at.elapsed() < SETTLED) || (0..16).any(unmeasured)
+    }
+    /// The line being worked on is in sight, and not behind the bar.
+    fn keep_in_sight(&self) { self.chase.set(CHASE); self.step_to_cursor() }
+    fn step_to_cursor(&self) {
+        if self.chase.get() == 0 { return }
         let b = self.view.buffer();
         let (seen, line) = (self.view.visible_rect(), self.view.iter_location(&b.iter_at_mark(&b.get_insert())));
-        let hidden = line.y() + line.height() - (seen.y() + seen.height() - self.covered());
-        if hidden > 0 && line.y() < seen.y() + seen.height() + 40 { let a = self.scroll.vadjustment(); a.set_value(a.value() + f64::from(hidden)) }
+        let bottom = seen.y() + seen.height();
+        // While lines are being measured nobody knows where it is: the view goes to where it seems to be, and must go on.
+        let measuring = self.measuring();
+        let away = line.y() > bottom + 40 || line.y() + line.height() < seen.y();
+        if measuring || away {
+            if self.waiting.replace(true) { return }
+            self.chase.set(self.chase.get() - 1);
+            if !measuring { self.view.scroll_mark_onscreen(&b.get_insert()) }
+            let f = self.with(|w, ()| { w.waiting.set(false); w.step_to_cursor() });
+            glib::timeout_add_local_once(SETTLED, move || f(()));
+            return
+        }
+        self.chase.set(0);
+        let hidden = line.y() + line.height() - (bottom - self.covered());
+        if hidden > 0 { let a = self.scroll.vadjustment(); a.set_value(a.value() + f64::from(hidden)) }
     }
     /// The people here, in the order of their keys.
     pub fn names(&self) -> Vec<String> { self.doc(|p| p.doc.people().iter().map(|&i| p.doc.speakers[i].name.clone()).collect()).unwrap_or_default() }
@@ -454,7 +483,7 @@ impl Win {
         self.win.add_action(&tell);
         commands::listen(&self.win);
         // Moving with the keys never ends behind the bar.
-        let f = Rc::new(self.with(|w, ()| w.clear_of_bar()));
+        let f = Rc::new(self.with(|w, ()| w.keep_in_sight()));
         self.view.connect_closure("move-cursor", true, glib::closure_local!(move |_: gtk::TextView, _: gtk::MovementStep, _: i32, _: bool| { let f = f.clone(); glib::idle_add_local_once(move || f(())); }));
         act("close", |w| w.win.close());
         act("about", |w| adw::AboutDialog::builder().application_name("Ravn").application_icon(crate::ID).version(env!("CARGO_PKG_VERSION")).website("https://ravn.michelli.no")
@@ -550,7 +579,7 @@ impl Win {
             });
         }
         let wheel = gtk::EventControllerScroll::builder().flags(gtk::EventControllerScrollFlags::VERTICAL).propagation_phase(gtk::PropagationPhase::Capture).build();
-        let f = self.with(|w, ()| w.stop_following());
+        let f = self.with(|w, ()| { w.chase.set(0); w.stop_following() });
         wheel.connect_scroll(move |_, _, _| { f(()); glib::Propagation::Proceed });
         self.scroll.add_controller(wheel);
         // The margin: who is this?
@@ -572,7 +601,8 @@ impl Win {
         self.scroll.vadjustment().connect_value_changed(move |_| f(()));
         // Lines that wrap anew move what stands beside them.
         let m = self.margin.clone();
-        self.scroll.vadjustment().connect_changed(move |_| m.queue_draw());
+        let w = self.weak();
+        self.scroll.vadjustment().connect_changed(move |_| { m.queue_draw(); if let Some(w) = w.upgrade() { w.laid.set(Some(std::time::Instant::now())) } });
         let f = self.with(|w, ()| w.sought());
         self.find_text.connect_search_changed(move |_| f(()));
         let f = self.with(|w, ()| w.go_match(true));
@@ -692,7 +722,7 @@ impl Win {
         let b = self.view.buffer();
         b.place_cursor(&b.iter_at_offset(c.cursor as i32));
         self.view.scroll_mark_onscreen(&b.get_insert());
-        self.clear_of_bar();
+        self.keep_in_sight();
         self.said.set(None);
         self.touched();
         // What is marked moves with the text; what is new is looked for when the typing pauses.
@@ -1045,7 +1075,7 @@ impl Win {
         for c in [&self.timing, &self.style, &self.picked] { c.set_reveal_child(card == Some(c)) }
         if card.is_some() { self.toasts.add_css_class("over-card") } else { self.toasts.remove_css_class("over-card") }
         self.view.grab_focus();
-        if card.is_some() { let f = self.with(|w, ()| w.clear_of_bar()); glib::timeout_add_local_once(Duration::from_millis(280), move || f(())); }
+        if card.is_some() { let f = self.with(|w, ()| w.keep_in_sight()); glib::timeout_add_local_once(Duration::from_millis(280), move || f(())); }
     }
     /// Something is selected, or no longer: the buttons that style it come and go.  Not while finding or timing, which select too.
     fn pick(&self) {
@@ -1227,6 +1257,7 @@ impl Win {
             }
             return;
         }
+        if ours { return self.toast(&fill("The file cannot be opened: {why}", &[("why", &path.display())])) }
         self.ask_new(path, file);
     }
 
@@ -1358,7 +1389,7 @@ impl Win {
         let b = self.view.buffer();
         b.place_cursor(&b.iter_at_offset(cursor as i32));
         // Once the lines have been laid out, where the user was can be shown.
-        let f = self.with(|w, ()| { let b = w.view.buffer(); w.view.scroll_to_mark(&b.get_insert(), 0.25, false, 0.0, 0.0); });
+        let f = self.with(|w, ()| { let b = w.view.buffer(); w.view.scroll_to_mark(&b.get_insert(), 0.25, false, 0.0, 0.0); w.keep_in_sight() });
         glib::timeout_add_local_once(Duration::from_millis(80), move || f(()));
         self.allow();
         self.say_state();
