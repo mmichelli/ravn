@@ -14,6 +14,7 @@ try
     TheSameLettersStaySelected();
     ThePartStaysWhereItIs();
     WhatWasNotSavedIsToldAgain();
+    WhatIsSelectedMeanwhileStaysSelected();
     foreach (var seed in Enumerable.Range(1, 12)) FastTypingEndsRight(seed, engine: false);
     // Much more than the box holds.
     foreach (var seed in Enumerable.Range(101, 12)) FastTypingEndsRight(seed, engine: false, turns: 500);
@@ -241,6 +242,39 @@ void TypingBehindAKeyLandsWhereItWould()
     }
 }
 
+/// Something else is selected before the answer comes, as on a slow computer.  No answer is heard before it is asked for here, so
+/// the order is always the same.
+void WhatIsSelectedMeanwhileStaysSelected()
+{
+    foreach (var turns in new[] { 3, 500 })
+        foreach (var typed in new[] { "\n", "å\nb ", " \n " })
+        {
+            var w = new Box(service);
+            w.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data") });
+            w.Now("open", new JsonObject { ["path"] = Seeded($"meanwhile{turns}{typed.Length}", turns) });
+            w.Ends = (7, 7); w.Type(typed);
+            w.Ends = (w.Length - 5, w.Length);
+            var was = w.Words(w.Length - 5, w.Length);
+            w.Settle();
+            Must(w.Ends == (w.Length - 5, w.Length) && w.Words(w.Ends.Anchor, w.Ends.Active) == was, $"after {typed.Length} letters in {turns} turns, {w.Ends} of {w.Length} is selected");
+            w.Ends = (w.Length, w.Length); w.Change("undo"); w.Settle();
+            // The engine is heard while something is on its way.
+            w.Ends = (7, 7); w.Type(typed); w.Ends = (w.Length, w.Length); w.Settle();
+            w.Change("undo");
+            w.Hear(w.Whole, "\nand more");
+            w.End();
+        }
+    // A line break typed over what goes on far outside the box, and then a place after it.
+    var far = new Box(service);
+    far.Now("hello", new JsonObject { ["data_dir"] = Path.Combine(dir, "data") });
+    far.Now("open", new JsonObject { ["path"] = Seeded("far", 500) });
+    var end = far.Length;
+    far.Ends = (end / 2, 7); far.Type("x\ny");
+    far.Ends = (far.Length - 5, far.Length); far.Settle();
+    Must(far.Ends == (far.Length - 5, far.Length), $"{far.Ends} of {far.Length} after typing over half of it");
+    far.End();
+}
+
 void WavesAreDrawnAsTheyAre()
 {
     var w = new Waves();
@@ -416,6 +450,7 @@ sealed class Box
     private readonly HashSet<int> edits = new();
     private readonly Queue<Action> next = new();
     private int waited;
+    private (int, int) selected;
 
     public Box(string exe) => service = new Service(exe, posted.Add, Take, () => throw new Exception("the core stopped"));
 
@@ -485,16 +520,20 @@ sealed class Box
         Look();
         if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with)); return; }
         sheet.Wait(z);
+        selected = Ends;
         waited = service.Ask(cmd, with);
     }
     public void End() => service.Close();
+    public int Whole => sheet.Whole.Length;
+    /// Something from the engine, just now.
+    public void Hear(int at, string text) => Take(new JsonObject { ["event"] = "heard", ["change"] = new JsonObject { ["at"] = at, ["removed"] = 0, ["text"] = text, ["cursor"] = null } });
 
     private void Look()
     {
         if (sheet.Typed(Text, z, over) is not { } e) return;
         over = null;
         var id = service.Ask("edit", new JsonObject { ["at"] = e.At, ["removed"] = e.Removed, ["text"] = e.Text });
-        if (sheet.Waiting) waited = id; else edits.Add(id);
+        if (sheet.Waiting) (selected, waited) = (Ends, id); else edits.Add(id);
     }
     private int choice;
     private void Show(string wanted, (int, int) ends)
@@ -511,9 +550,8 @@ sealed class Box
     }
     private void Answered(Edit? change)
     {
-        var ends = Ends;
-        if (change is not null) ends = (change = sheet.Whole.Least(change)).Kept(ends);
-        var (text, cursor) = sheet.Answered(change, Text, z);
+        var ends = sheet.Kept(change, Ends);
+        var (text, cursor) = sheet.Answered(change, Text, z, elsewhere: Ends != selected);
         Show(text, cursor is { } at ? (at + sheet.From, at + sheet.From) : ends);
     }
     private void Take(JsonNode said)
@@ -534,6 +572,7 @@ sealed class Box
             Show(text, did.Kept(Ends));
             if (Words(Selected.From, Selected.To) != was) throw new Exception($"something else is selected after {said.ToJsonString()}");
         }
+        if (Selected is var (from, to) && (from < 0 || to > Length)) throw new Exception($"{Selected} is selected of {Length} after {said.ToJsonString()}");
         if (!sheet.Agrees) throw new Exception($"the two texts part after {said.ToJsonString()}");
         if (said["rows"] is { } first && first["from"]!.GetValue<int>() == 0 && first["rows"]!.AsArray().Count > 0) FirstTime = first["rows"]![0]!["time"]!.GetValue<string>();
         if (said["toast"]?.GetValue<string>() is { } toast) Said = toast;

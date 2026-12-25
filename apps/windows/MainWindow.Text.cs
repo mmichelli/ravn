@@ -11,6 +11,7 @@ public sealed partial class MainWindow
     private readonly HashSet<int> edits = new();     // edits within a line, on their way
     private int waited;                              // the request the sheet waits for
     private readonly Queue<Action> next = new();     // what is to be asked when that has been answered
+    private (int, int) selected;                     // what was selected when the waiting began
     /// An input method is in the middle of a word: nothing is read from the box, and nothing put in it, until the word is there.
     private bool composing;
     private readonly List<JsonNode> held = new();
@@ -79,7 +80,7 @@ public sealed partial class MainWindow
         if (pane.IsEmpty) { sheet.Open(text, cursor); return; }
         // A core that was started again has the file as it was last saved: tell it what it has not, as if that had just been typed.
         var (now, ends) = (pane.Read(), pane.Ends);
-        if (sheet.Regained(text, now, pane.Caret) is { } edit) waited = Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text });
+        if (sheet.Regained(text, now, pane.Caret) is { } edit) (selected, waited) = (ends, Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text }));
         else pane.Show(now, sheet.Shown, ends);
     }
 
@@ -89,13 +90,8 @@ public sealed partial class MainWindow
 
     private void Answered(Edit? change)
     {
-        var (now, ends) = (pane.Read(), pane.Ends);
-        if (change is not null)
-        {
-            change = sheet.Whole.Least(change);
-            ends = change.Kept(ends);
-        }
-        var (text, cursor) = sheet.Answered(change, now, pane.Caret);
+        var (now, ends) = (pane.Read(), sheet.Kept(change, pane.Ends));
+        var (text, cursor) = sheet.Answered(change, now, pane.Caret, elsewhere: pane.Ends != selected);
         if (cursor is not { } at) { pane.Show(now, text, ends); return; }
         at += sheet.From;
         var stands = pane.Ends == (at, at) && now == text;
@@ -118,7 +114,7 @@ public sealed partial class MainWindow
         showSaid = cueStale = true;
         pane.KeepClear();
         var id = Ask("edit", new JsonObject { ["at"] = edit.At, ["removed"] = edit.Removed, ["text"] = edit.Text });
-        if (sheet.Waiting) waited = id; else edits.Add(id);
+        if (sheet.Waiting) (selected, waited) = (pane.Ends, id); else edits.Add(id);
         if (finding.Visibility == Microsoft.UI.Xaml.Visibility.Visible) FindSoon();
     }
 
@@ -137,6 +133,7 @@ public sealed partial class MainWindow
         Look();
         if (sheet.Waiting) { next.Enqueue(() => Change(cmd, with, then)); return; }
         sheet.Wait(pane.Caret);
+        selected = pane.Ends;
         waited = Ask(cmd, with?.Invoke(), then);
     }
 

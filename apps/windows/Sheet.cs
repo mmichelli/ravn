@@ -137,6 +137,9 @@ public sealed class Sheet
         return new Edit(head, was.Length - head - tail, now[head..^tail]);
     }
 
+    /// The same where nobody's cursor tells: no more than what is another.
+    public static Edit? Difference(string was, string now) => Difference(was, now, was.AsSpan().CommonPrefixLength(now));
+
     /// The box shows this now, with its cursor there: what to send, if anything can be.  `selected` is what was selected
     /// when it was typed, if that went on outside the part: then all of it is what was typed over.
     public Edit? Typed(string now, int cursor, (int From, int To)? selected = null)
@@ -163,21 +166,35 @@ public sealed class Sheet
     /// The answer to an edit within a line, which is on screen already.
     public void Done(Edit? change) { under--; if (!Take(change)) astray = true; }
 
+    /// Where what is selected on screen will be when the answer has been put in; to be asked before `Answered`.  What was sent is on
+    /// screen already, so if the answer is to that, only what the core did otherwise moves anything.
+    public (int Anchor, int Active) Kept(Edit? change, (int Anchor, int Active) ends)
+    {
+        change = Whole.Least(change ?? new Edit(From, 0, ""));
+        if (Shown == theirs) return change.Kept(ends);
+        var (at, was, will) = (From, Shown, "");
+        if (Inside(change)) will = (change with { At = change.At - From }).On(theirs);
+        // Typed over what goes on outside the part.
+        else (at, was, will) = (0, string.Concat(Whole.Text(0, From), Shown, Whole.Text(From + theirs.Length, Whole.Length)), change.On(Whole.Text(0, Whole.Length)));
+        return Difference(was, will) is { } otherwise ? (otherwise with { At = at + otherwise.At }).Kept(ends) : ends;
+    }
+
     /// The answer waited for.  `now` and `cursor` are the box's; what it is to show comes back, and where in it
     /// the cursor belongs, or null when it is to stay by the words it is at.
-    public (string Text, int? Cursor) Answered(Edit? change, string now, int cursor)
+    /// `elsewhere`: the user has selected something else meanwhile.  The box's cursor does not tell, when that is outside the part.
+    public (string Text, int? Cursor) Answered(Edit? change, string now, int cursor, bool elsewhere = false)
     {
         var (typed, was, choice) = (Difference(Shown, now, cursor), From, Choice);
         change = change is null ? null : Whole.Least(change);
         var whole = Take(change) && !astray;
         // Within the part, by what is on screen; anywhere else by what the core says it did.
-        var moves = whole ? Difference(Shown, theirs, theirs.Length) : null;
+        var moves = whole ? Difference(Shown, theirs) : null;
         int Moved(int at) => whole ? From + (moves?.Moved(at) ?? at) : change?.Moved(was + at) ?? was + at;
         Waiting = false;
 
         int? here = null;
         if (typed is not null) here = change?.Cursor + cursor - cursorThen;
-        else if (cursor == cursorThen) here = change?.Cursor;
+        else if (cursor == cursorThen && !elsewhere) here = change?.Cursor;
         var (at, end) = (0, 0);
         if (typed is not null)
         {
@@ -187,7 +204,7 @@ public sealed class Sheet
         var goes = here ?? Moved(cursor);
         if (!whole || goes < From || goes > From + theirs.Length || at < From && typed is not null || TooLong) Choose(Whole.Line(Math.Clamp(goes, 0, Whole.Length)));
         Shown = theirs;
-        if (typed is null) return (theirs, here - From ?? (Choice == choice ? null : Math.Clamp(goes - From, 0, theirs.Length)));
+        if (typed is null) return (theirs, here - From ?? (Choice == choice || elsewhere ? null : Math.Clamp(goes - From, 0, theirs.Length)));
         (at, end) = (OfWhole(at - From), OfWhole(end - From));
         return (new Edit(at, Math.Max(0, end - at), typed.Text).On(theirs), at + Math.Clamp(cursor - typed.At, 0, typed.Text.Length));
     }

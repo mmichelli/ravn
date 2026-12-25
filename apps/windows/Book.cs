@@ -32,7 +32,7 @@ public sealed class Book
     {
         if (change.Removed == 0) return change;
         var was = Text(change.At, change.At + change.Removed);
-        return Sheet.Difference(was, change.Text, change.Text.Length) is { } d ? d with { At = change.At + d.At, Cursor = change.Cursor } : new Edit(change.At, 0, "", change.Cursor);
+        return Sheet.Difference(was, change.Text) is { } d ? d with { At = change.At + d.At, Cursor = change.Cursor } : new Edit(change.At, 0, "", change.Cursor);
     }
 
     public void Do(Edit change)
