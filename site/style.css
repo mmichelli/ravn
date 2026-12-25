@@ -143,6 +143,13 @@ kbd { font: 600 .8em/1 var(--body); color: var(--ink); background: var(--paper);
 .platforms { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; padding-block: 1.5rem 1rem; }
 .platforms li { display: flex; flex-direction: column; gap: 1.2rem; align-items: flex-start; background: var(--paper); border-radius: 22px; padding: 1.5rem; box-shadow: 0 0 0 1px var(--line); }
 .platforms h2 { font-size: 1.6rem; }
+.platforms p { margin: 0; color: var(--muted); }
+.platforms .button { margin-top: auto; padding-inline: 1.1rem; white-space: nowrap; }
+.rows li > :not(h3) { grid-column: 2; }
+pre { margin: .3rem 0; padding: .9rem 1.1rem; background: var(--mist); border-radius: 12px; overflow-x: auto; line-height: 1.6; }
+pre:focus-visible { outline: 3px solid var(--heather); outline-offset: 3px; }
+p code { white-space: nowrap; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
 
 footer { padding-block: 3rem 3.5rem; }
 .motto { font: 700 1.5rem var(--display); letter-spacing: -.02em; }
@@ -157,6 +164,7 @@ footer .fine { margin: 1.5rem 0 0; }
 }
 @media (max-width: 44rem) {
   .rows li, .platforms { grid-template-columns: minmax(0, 1fr); }
+  .rows li > :not(h3) { grid-column: 1; }
   .keys { columns: 1; }
   .exports li { grid-template-columns: minmax(0, 1fr) auto; }
   .exports p { grid-column: 1 / -1; }

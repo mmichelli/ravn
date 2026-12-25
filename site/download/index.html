@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download Ravn for Linux, Mac and Windows</title>
-<meta name="description" content="Where to get Ravn, how to start, and how much it downloads for the language you need.">
+<title>Download Ravn for Linux</title>
+<meta name="description" content="Where to get Ravn, how to install it on Linux, how to start, and how much it downloads for the language you need.">
 <link rel="canonical" href="https://ravn.michelli.no/download/">
 <link rel="alternate" hreflang="en" href="https://ravn.michelli.no/download/">
 <link rel="alternate" hreflang="nb" href="https://ravn.michelli.no/no/last-ned/">
@@ -12,25 +12,25 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Ravn">
 <meta property="og:locale" content="en_GB">
-<meta property="og:title" content="Download Ravn for Linux, Mac and Windows">
-<meta property="og:description" content="Where to get Ravn, how to start, and how much it downloads for the language you need.">
+<meta property="og:title" content="Download Ravn for Linux">
+<meta property="og:description" content="Where to get Ravn, how to install it on Linux, how to start, and how much it downloads for the language you need.">
 <meta property="og:url" content="https://ravn.michelli.no/download/">
-<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=1">
+<meta property="og:image" content="https://ravn.michelli.no/img/share/en.jpg?v=2">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Ravn: correct the text while you listen">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#F5F5F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#14121C" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/img/ravn-mark.svg?v=1" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=1">
+<link rel="icon" href="/img/ravn-mark.svg?v=2" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png?v=2">
 <link rel="preload" href="/fonts/space-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/style.css?v=1">
+<link rel="stylesheet" href="/style.css?v=2">
 </head>
 <body>
 <a class="skip" href="#main">To the text</a>
 <header class="bar">
-  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=1" alt="" width="42" height="42"><span>Ravn</span></a>
+  <a class="brand" href="/"><img src="/img/ravn-mark.svg?v=2" alt="" width="42" height="42"><span>Ravn</span></a>
   <nav aria-label="Pages">
     <a href="/guide/">Guide</a><a href="/privacy/">Privacy</a>
     <a class="lang-switch" href="/no/last-ned/" hreflang="nb" lang="nb"><img class="flag" src="/img/flag-no.svg" alt="" width="22" height="16">Norsk</a>
@@ -39,11 +39,20 @@
 </header>
 
 <main id="main">
-<section class="page-head plain"><div><h1>Download Ravn</h1><p class="lede">Every version is on the releases page on GitHub, for each system as soon as it is ready. If yours isn't there, it is still being made.</p></div></section>
-<ul class="platforms"><li><h2>Linux</h2><a class="button" href="https://github.com/mmichelli/ravn/releases/latest" aria-label="Linux: To the releases page">To the releases page</a></li><li><h2>Mac</h2><a class="button" href="https://github.com/mmichelli/ravn/releases/latest" aria-label="Mac: To the releases page">To the releases page</a></li><li><h2>Windows</h2><a class="button" href="https://github.com/mmichelli/ravn/releases/latest" aria-label="Windows: To the releases page">To the releases page</a></li></ul>
+<section class="page-head plain"><div><h1>Download Ravn</h1><p class="lede">Ravn is ready for Linux. The Mac and Windows versions are still being made.</p></div></section>
+<ul class="platforms">
+  <li><h2>Linux</h2><p>For 64-bit PCs (x86_64), with GTK 4.14 and libadwaita 1.5 or later, as on Ubuntu 24.04.</p><a class="button" href="https://github.com/mmichelli/ravn/releases/latest">Get it on GitHub</a></li>
+  <li><h2>Mac</h2><p>Being made. Nobody has run it on a real machine yet, so there is nothing to download.</p></li>
+  <li><h2>Windows</h2><p>Being made. Nobody has run it on a real machine yet, so there is nothing to download.</p></li>
+</ul>
+<section class="split">
+  <h2>Install it on Linux</h2>
+  <ul class="rows"><li><h3>Unpack and install</h3><p>Download <code>ravn-linux-x86_64.tar.gz</code>, and in the folder it is in, run:</p><pre tabindex="0"><code>tar xf ravn-linux-x86_64.tar.gz
+ravn-linux-x86_64/install.sh</code></pre><p>It installs for you alone and needs no administrator password. If this computer lacks something Ravn uses, it says what.</p></li><li><h3>On Arch Linux</h3><p><a href="https://github.com/mmichelli/ravn">The source</a> has a package you build yourself: <code>cd packaging/arch</code>, then <code>makepkg -si</code>.</p></li><li><h3>To remove it</h3><p>Run <code>~/.local/lib/ravn/uninstall.sh</code>. Your transcripts are left alone, and it says where the speech models and earlier versions are.</p></li></ul>
+</section>
 <section class="split">
   <h2>The first time</h2>
-  <dl class="facts"><div><dt>Drop a recording on the window</dt><dd>Ravn asks what language is spoken in it.</dd></div><div><dt>Say yes to the speech models</dt><dd>They are downloaded once for each language. After that Ravn needs no connection.</dd></div><div><dt>Start correcting</dt><dd>The text comes in from the beginning, and you don't have to wait for all of it. The <a href="/guide/">guide</a> has the keys.</dd></div></dl>
+  <dl class="facts"><div><dt>Drop a recording or a transcript on the window</dt><dd>For a recording, Ravn asks what language is spoken.</dd></div><div><dt>Say yes to the speech models</dt><dd>They are downloaded once for each language. After that Ravn needs no connection.</dd></div><div><dt>Start correcting</dt><dd>The text comes in from the beginning, and you don't have to wait for all of it. The <a href="/guide/">guide</a> has the keys.</dd></div></dl>
 </section>
 <section class="split">
   <h2>How much it downloads</h2>
