@@ -51,6 +51,13 @@ const UNHEARD: &str = "[…]";
 /// How many threads one stretch of speech is transcribed with.  More stretches at once do more than more threads on one.
 const EACH: i32 = 2;
 
+/// How many stretches are transcribed at once, and with how many threads each.  Every one more takes memory to work in;
+/// for the Norwegian model a third of a gigabyte, and on four cores it is no quicker for it.
+fn hands(threads: i32, languages: &[String]) -> (usize, i32) {
+    let norwegian = languages.iter().any(|l| speech::norwegian(l));
+    if norwegian && threads <= 4 { (1, threads.max(1)) } else { (((threads + 1) / EACH).max(1) as usize, threads.clamp(1, EACH)) }
+}
+
 fn say(e: &Event) {
     let mut out = std::io::stdout().lock();
     // The window is gone: so is the reason to go on.
@@ -238,8 +245,9 @@ fn run(args: &[String]) -> Result<(), Why> {
         // The models for telling voices apart and those for writing are never open at once, and what a model has
         // taken to work in it keeps until it is closed.  Opening them again takes a hundredth of the time.
         like = None;
-        let speech = speech::Models::open(models, &languages, threads.min(EACH)).ok_or(Why::Models)?;
-        last = write(models, &speech, &sound, begins, from, threads, last, &mut turns)?;
+        let (hands, each) = hands(threads, &languages);
+        let speech = speech::Models::open(models, &languages, each).ok_or(Why::Models)?;
+        last = write(models, &speech, &sound, begins, from, hands, last, &mut turns)?;
         took("written down");
     }
     if nothing { return Err(Why::NoSound) }
@@ -274,9 +282,8 @@ fn main() {
 /// Write down what is said in a part that begins at `begins`, but not what is before `from`.  `last` is the language
 /// spoken before it; the one spoken at its end is given back.
 #[allow(clippy::too_many_arguments)]
-fn write(models: &Path, speech: &speech::Models, sound: &[f32], begins: f64, from: f64, threads: i32, last: String, turns: &mut Turns) -> Result<String, Why> {
+fn write(models: &Path, speech: &speech::Models, sound: &[f32], begins: f64, from: f64, hands: usize, last: String, turns: &mut Turns) -> Result<String, Why> {
     let skip = (((from - begins).max(0.0) * RATE as f64) as usize).min(sound.len());
-    let hands = ((threads + 1) / EACH).max(1) as usize;
     std::thread::scope(|scope| {
         // Found in order, written down several at a time, and put together in order again.
         let (give, take) = mpsc::sync_channel::<(usize, Vec<(f64, f64)>, String)>(hands);
@@ -367,6 +374,13 @@ fn all_of(speech: &[(f64, f64)], mut write: impl FnMut(f64, f64) -> Vec<Heard>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_machine_writes_one_thing_at_a_time_when_that_is_as_quick() {
+        let l = |s: &str| vec![s.to_string()];
+        assert_eq!([hands(1, &l("en")), hands(2, &l("en")), hands(3, &l("en")), hands(6, &l("en"))], [(1, 1), (1, 2), (2, 2), (3, 2)]);
+        assert_eq!([hands(2, &l("nb")), hands(3, &l("no")), hands(6, &l("no"))], [(1, 2), (1, 3), (3, 2)]);
+    }
 
     #[test]
     fn who_spoke_before_a_stop_is_understood() {

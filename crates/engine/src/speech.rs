@@ -119,8 +119,7 @@ pub struct Models { main: Option<Slot>, norwegian: Option<Slot>, detector: Optio
 impl Models {
     /// The models that `languages` need.  None when one of them is not here.
     pub fn open(dir: &Path, languages: &[String], threads: i32) -> Option<Models> {
-        let norwegian = |l: &String| matches!(l.as_str(), "no" | "nb" | "nn");
-        let (any_no, others) = (languages.iter().any(norwegian), languages.is_empty() || languages.iter().any(|l| !norwegian(l)));
+        let (any_no, others) = (languages.iter().any(|l| norwegian(l)), languages.is_empty() || languages.iter().any(|l| !norwegian(l)));
         let open = |set: &dyn Fn(&mut OfflineRecognizerConfig, PathBuf) -> Option<()>, folder: &str| {
             let mut c = OfflineRecognizerConfig { decoding_method: Some("greedy_search".into()), ..Default::default() };
             c.model_config.num_threads = threads;
@@ -134,21 +133,21 @@ impl Models {
             c.model_config.model_type = Some("nemo_transducer".into());
             Some(())
         }, PARAKEET)?) } else { None };
-        let norwegian = if any_no { Some(open(&|c, d| {
+        let nb = if any_no { Some(open(&|c, d| {
             c.model_config.whisper = OfflineWhisperModelConfig { encoder: Some(file(&d, "nb-whisper-small-encoder.int8.onnx")?), decoder: Some(file(&d, "nb-whisper-small-decoder.int8.onnx")?),
                 language: Some("no".into()), task: Some("transcribe".into()), tail_paddings: -1, enable_token_timestamps: true, ..Default::default() };
             c.model_config.tokens = Some(file(&d, "nb-whisper-small-tokens.txt")?);
             Some(())
         }, NORWEGIAN)?) } else { None };
-        let detector = if main.is_some() && norwegian.is_some() {
+        let detector = if main.is_some() && nb.is_some() {
             let tiny = dir.join(TINY);
             let mut c = SpokenLanguageIdentificationConfig::default();
             c.whisper.encoder = Some(file(&tiny, "tiny-encoder.int8.onnx")?);
             c.whisper.decoder = Some(file(&tiny, "tiny-decoder.int8.onnx")?);
             Some(SpokenLanguageIdentification::create(&c)?)
         } else { None };
-        let languages: Vec<String> = languages.iter().map(|l| if norwegian_code(l) { "no".into() } else { l.clone() }).collect();
-        Some(Models { main, norwegian, detector, languages, broken: AtomicBool::new(false) })
+        let languages: Vec<String> = languages.iter().map(|l| if norwegian(l) { "no".into() } else { l.clone() }).collect();
+        Some(Models { main, norwegian: nb, detector, languages, broken: AtomicBool::new(false) })
     }
 
     /// A model could not be opened.  What was written since is not to be trusted.
@@ -180,7 +179,7 @@ impl Models {
     }
 }
 
-fn norwegian_code(l: &str) -> bool { matches!(l, "no" | "nb" | "nn") }
+pub fn norwegian(l: &str) -> bool { matches!(l, "no" | "nb" | "nn") }
 
 /// Put the pieces of words a model writes together to words.  Each begins with a space.
 fn words(tokens: &[String], starts: &[f32], lengths: &[f32], logs: &[f32], text: &str, whole: f64) -> Vec<Heard> {
