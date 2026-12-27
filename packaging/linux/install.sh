@@ -26,11 +26,23 @@ if ldd "$LIB/ravn" | grep -q "not found"; then
   exit 1
 fi
 echo "Installed. Start Ravn from your applications, or run: $HOME/.local/bin/ravn"
-# What plays the recordings: common, but not everywhere.
+# What plays the recordings: two of GStreamer's plug-ins, common, but not on every computer.
 if command -v gst-inspect-1.0 >/dev/null; then
-  for part in playbin scaletempo avdec_aac; do
-    gst-inspect-1.0 --exists "$part" || echo "To play every kind of recording Ravn also uses GStreamer's plug-ins: good and libav. $part is missing."
-  done
+  good=gst-plugins-good; libav=gst-libav; get="GStreamer's plug-ins"
+  if command -v pacman >/dev/null; then get="sudo pacman -S"
+  elif command -v apt >/dev/null; then get="sudo apt install"; good=gstreamer1.0-plugins-good; libav=gstreamer1.0-libav
+  elif command -v dnf >/dev/null; then get="sudo dnf install"; good=gstreamer1-plugins-good; libav=gstreamer1-plugin-libav
+  fi
+  lacks=""
+  if ! gst-inspect-1.0 --exists wavparse; then
+    lacks="$good"
+    echo "Ravn can write the text on this computer, but cannot play the recordings yet. For that it needs:"
+  fi
+  if ! gst-inspect-1.0 --exists avdec_aac; then
+    [ -n "$lacks" ] || echo "Ravn cannot play recordings from phones and video meetings (.m4a, .mp4) on this computer yet. For that it needs:"
+    lacks="${lacks:+$lacks }$libav"
+  fi
+  [ -z "$lacks" ] || echo "  $get $lacks"
 fi
 echo "Before the first recording Ravn asks to download its speech models, once."
 echo "To remove it: $LIB/uninstall.sh"

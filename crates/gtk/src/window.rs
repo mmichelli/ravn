@@ -39,6 +39,8 @@ pub struct Win {
     marked: Cell<(usize, usize)>, outline: RefCell<Option<Child>>, reading: Cell<u32>,
     /// The models Elg has have been looked at.
     taken: Cell<bool>,
+    /// What was last said about a recording that cannot be played: said once, however often play is pressed.
+    unplayable: RefCell<Option<adw::Toast>>,
     /// The words heard so far, while Ravn listens for the times of a text there is and not to write one.
     fitting: RefCell<Option<Vec<(String, f64, f64)>>>,
     /// The picture, in a frame of its shape, beside the text or above it.
@@ -128,7 +130,7 @@ impl Win {
                 also: gtk::Box::builder().spacing(6).visible(false).build(), taken_along: RefCell::default(),
                 whole: gtk::ToggleButton::builder().label(t("Whole words")).build(),
                 open: RefCell::default(), player: Player::new(), engine: RefCell::default(), run: Cell::new(0),
-                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), typed_over: Cell::new(None), taken: Cell::new(false),
+                applying: Cell::new(false), moving: Cell::new(false), following: Cell::new(true), said: Cell::new(None), closing: Cell::new(false), typed_over: Cell::new(None), taken: Cell::new(false), unplayable: RefCell::new(None),
                 sound: Rc::default(), strip: Default::default(), found: Default::default(), typed: Default::default(), marked: Default::default(), outline: RefCell::new(None), reading: Cell::new(0), fitting: RefCell::new(None),
                 subtitle: gtk::Label::builder().css_classes(["on-film"]).justify(gtk::Justification::Center).halign(gtk::Align::Center).valign(gtk::Align::End).visible(false).build(), shown: Cell::default(), dragged: Cell::default(), until: Cell::default(), tall: Cell::default(),
                 film: gtk::Picture::builder().content_fit(gtk::ContentFit::Contain).css_classes(["film"]).overflow(gtk::Overflow::Hidden).build(),
@@ -1262,6 +1264,7 @@ impl Win {
 
     fn toggle(&self) {
         let Some(p) = &self.player else { return self.toast(&t("GStreamer is missing on this computer, so Ravn cannot play sound.")) };
+        if p.cannot() { return self.cannot_play() }
         if p.is_playing() {
             p.pause();
             // "Sync" must be now.
@@ -1658,9 +1661,23 @@ impl Win {
             }
             if let Some(p) = &w.player { p.pause() }
             w.show_play();
-            if !whole { w.toast(&t("This computer cannot play the recording. The text can still be corrected.")) }
+            if !whole { w.cannot_play() }
         });
         p.open(recording, picture, f);
+    }
+    /// Say that the recording cannot be played, and what the computer needs when that is why.  What has
+    /// to be fetched stays until it is closed: a name to copy is not read in five seconds.
+    fn cannot_play(&self) {
+        if let Some(said) = self.unplayable.take() { said.dismiss() }
+        let lacks = self.player.as_ref().map(Player::lacks).unwrap_or_default();
+        let said = if lacks.is_empty() {
+            adw::Toast::new(&t("This computer cannot play the recording. The text can still be corrected."))
+        } else {
+            let needs = fill("This computer needs {what} to play the recording. The text can still be corrected.", &[("what", &lacks.join(", "))]);
+            adw::Toast::builder().title(needs).timeout(0).build()
+        };
+        self.toasts.add_toast(said.clone());
+        self.unplayable.replace(Some(said));
     }
     /// A picture that is hidden is not worked on either.
     fn show_video(&self, on: bool) {

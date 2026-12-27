@@ -9,6 +9,7 @@ const PICTURE: &str = "video/x-raw,format=BGRx,width=[16,854],height=[16,480],pi
 type Frame = (i32, i32, glib::Bytes);
 
 pub struct Player { bin: gst::Element, going: Rc<Going>, playing: Cell<bool>, watch: RefCell<Option<gst::bus::BusWatchGuard>>,
+    start: Rc<Start>,
     /// The newest picture that has not been shown.
     frame: Arc<Mutex<Option<Frame>>>, shown: async_channel::Receiver<()>, video: bool }
 
@@ -18,6 +19,22 @@ struct Going { bin: gst::glib::WeakRef<gst::Element>, speed: Cell<f64>,
     aimed: Cell<Option<f64>>,
     /// Since when it is busy opening the file or going somewhere, and where to go after that.
     busy: Cell<Option<Instant>>, next: Cell<Option<f64>> }
+
+/// How opening the recording went: whether GStreamer said that it lacks a plug-in, whether the recording
+/// was made ready, and whether it failed before that.  One that fails later can be played from elsewhere.
+#[derive(Default)]
+struct Start { lacked: Cell<bool>, ready: Cell<bool>, failed: Cell<bool> }
+
+/// One thing from each of the two plug-ins that play nearly every recording: good and libav.
+const PLUGINS: [&str; 2] = ["wavparse", "avdec_aac"];
+
+/// What those two are called where this computer gets its programs, going by its /etc/os-release.
+fn called(os_release: &str) -> [&'static str; 2] {
+    let like = |family: &str| os_release.lines().filter(|l| l.starts_with("ID=") || l.starts_with("ID_LIKE=")).any(|l| l.contains(family));
+    if like("debian") || like("ubuntu") { ["gstreamer1.0-plugins-good", "gstreamer1.0-libav"] }
+    else if like("fedora") { ["gstreamer1-plugins-good", "gstreamer1-plugin-libav"] }
+    else { ["gst-plugins-good", "gst-libav"] }
+}
 
 impl Going {
     fn to(&self, to: f64) {
@@ -55,7 +72,7 @@ impl Player {
             bin.set_property("video-sink", sink);
         }
         let going = Rc::new(Going { bin: bin.downgrade(), speed: Cell::new(1.0), aimed: Cell::new(None), busy: Cell::new(None), next: Cell::new(None) });
-        Some(Player { bin, going, playing: Cell::new(false), watch: Default::default(), frame, shown, video: sink.is_some() })
+        Some(Player { bin, going, playing: Cell::new(false), watch: Default::default(), start: Rc::default(), frame, shown, video: sink.is_some() })
     }
 
     /// Load a recording, with its picture or only the sound: a picture nobody looks at is not decoded.
@@ -68,9 +85,16 @@ impl Player {
         self.going.aimed.set(None);
         self.going.next.set(None);
         self.going.busy.set(Some(Instant::now()));
-        let going = self.going.clone();
+        for said in [&self.start.lacked, &self.start.ready, &self.start.failed] { said.set(false) }
+        let (going, start) = (self.going.clone(), self.start.clone());
         let watch = self.bin.bus().and_then(|b| b.add_watch_local(move |_, m| {
-            match m.view() { gst::MessageView::Eos(_) => ended(true), gst::MessageView::Error(_) => ended(false), gst::MessageView::AsyncDone(_) => going.there(), _ => {} }
+            match m.view() {
+                gst::MessageView::Eos(_) => ended(true),
+                gst::MessageView::Error(_) => { start.failed.set(!start.ready.get()); ended(false) }
+                gst::MessageView::Element(e) if e.structure().is_some_and(|s| s.name() == "missing-plugin") => start.lacked.set(true),
+                gst::MessageView::AsyncDone(_) => { start.ready.set(true); going.there() }
+                _ => {}
+            }
             glib::ControlFlow::Continue
         }).ok());
         *self.watch.borrow_mut() = watch;
@@ -84,6 +108,14 @@ impl Player {
         Some(gdk::MemoryTexture::new(w, h, gdk::MemoryFormat::B8g8r8x8, &bytes, w as usize * 4))
     }
     pub fn is_playing(&self) -> bool { self.playing.get() }
+    /// Whether the recording cannot be played on this computer as it is; `lacks` says what would help.
+    pub fn cannot(&self) -> bool { self.start.failed.get() }
+    /// Which of the usual plug-ins are not here, when that is why the recording cannot be played.
+    pub fn lacks(&self) -> Vec<&'static str> {
+        if !(self.cannot() && self.start.lacked.get()) { return Vec::new() }
+        let called = called(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
+        PLUGINS.iter().zip(called).filter(|(has, _)| gst::ElementFactory::find(has).is_none()).map(|(_, name)| name).collect()
+    }
     pub fn time(&self) -> f64 { self.going.aimed.get().unwrap_or_else(|| self.bin.query_position::<gst::ClockTime>().map_or(0.0, |t| t.nseconds() as f64 / 1e9)) }
     pub fn speed(&self) -> f64 { self.going.speed.get() }
 
@@ -104,4 +136,20 @@ fn picture(s: &gst::Sample) -> Option<Frame> {
     let (w, h) = (caps.get::<i32>("width").ok()?, caps.get::<i32>("height").ok()?);
     let map = s.buffer()?.map_readable().ok()?;
     (map.len() >= w as usize * h as usize * 4).then(|| (w, h, glib::Bytes::from(map.as_slice())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plug_ins_are_called_what_the_computer_calls_them() {
+        assert_eq!(called("NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n")[1], "gstreamer1.0-libav");
+        assert_eq!(called("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n")[0], "gstreamer1.0-plugins-good");
+        assert_eq!(called("ID=fedora\n")[1], "gstreamer1-plugin-libav");
+        assert_eq!(called("NAME=\"Omarchy\"\nID=arch\n"), ["gst-plugins-good", "gst-libav"]);
+        // A name that only mentions another system is not that system.
+        assert_eq!(called("PRETTY_NAME=\"Not debian\"\nID=void\n")[1], "gst-libav");
+        assert_eq!(called("")[0], "gst-plugins-good");
+    }
 }

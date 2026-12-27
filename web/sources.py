@@ -1,5 +1,6 @@
 """Where what the site says about the world is from.  docs/product has the notes."""
 STUDY = "https://arxiv.org/pdf/2503.13031"
+UBUNTU_HAS = "https://releases.ubuntu.com/24.04/"
 WHISPER = "https://arxiv.org/pdf/2402.08021"
 NB_WHISPER = "https://huggingface.co/NbAiLab/nb-whisper-small"
 OSLOMET = "https://student.oslomet.no/kom-i-gang-med-lydopptak"

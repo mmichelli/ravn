@@ -76,6 +76,7 @@
  "There is no sound in this file.": "Det er ingen lyd i denne filen.",
  "There is no speaker {n}. Click in the margin to add one.": "Det finnes ingen taler {n}. Klikk i margen for å legge til en.",
  "This computer cannot play the recording. The text can still be corrected.": "Denne maskinen kan ikke spille av opptaket. Teksten kan likevel rettes.",
+ "This computer needs {what} to play the recording. The text can still be corrected.": "Denne maskinen trenger {what} for å spille av opptaket. Teksten kan likevel rettes.",
  "This file is not a transcript Ravn can read. It is left as it is.": "Denne filen er ikke en transkripsjon Ravn kan lese. Den får være som den er.",
  "This transcript was made with a newer Ravn. Update Ravn to open it.": "Denne transkripsjonen er laget med en nyere Ravn. Oppdater Ravn for å åpne den.",
  "Transcribes recordings and lets you correct them, on your own computer.": "Transkriberer opptak og lar deg rette teksten, på din egen maskin.",

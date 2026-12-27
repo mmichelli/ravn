@@ -84,6 +84,12 @@ The word being said is marked. The view follows it only until the user types or 
 again when they press play or click in the text. Selecting with the mouse moves nothing. Those who click only to correct can
 turn the going off in the settings. A click never makes the text move under the pointer. When the word is out of sight, "Back to the sound" is offered.
 
+On Linux the recording is played by GStreamer, and nearly every recording needs two of its plug-ins: good (WAV, MP3, FLAC, MP4, and speed
+at the same pitch) and libav (AAC, as phones and video meetings record it). A new Ubuntu 24.04 desktop has the first and not the second; a
+new Arch or Omarchy may have neither. The text is written all the same, since the engine reads the recording itself. A recording that cannot
+be played is said so when it is opened and each time play is pressed, and the play button stays as it is. When a plug-in is why, the
+message names it and stays until it is closed, and the installer gives the command for the computer's own package manager.
+
 ### Video
 
 A recording with a picture shows it: to the right of the text, above it when the window is narrower than 900. A click on it plays

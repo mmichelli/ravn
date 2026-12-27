@@ -97,7 +97,7 @@ pub fn set(dir: &Path, code: &str) -> Option<String> {
 
 /// A size as people say it: "350 MB", or "1.3 GB" ("1,3 GB" in Norwegian).
 pub fn amount(bytes: u64, language: &str) -> String {
-    let said = if bytes < 1_000_000_000 { format!("{} MB", bytes / 1_000_000) } else { format!("{:.1} GB", bytes as f64 / 1e9) };
+    let said = if bytes < 999_500_000 { format!("{} MB", (bytes + 500_000) / 1_000_000) } else { format!("{:.1} GB", bytes as f64 / 1e9) };
     if language == "en" { said } else { said.replace('.', ",") }
 }
 
@@ -171,6 +171,8 @@ mod tests {
         assert_eq!(amount(1_260_000_000, "en"), "1.3 GB");
         assert_eq!(amount(1_260_000_000, "no"), "1,3 GB");
         assert_eq!(amount(0, "en"), "0 MB");
+        assert_eq!(amount(5_992_913, "en"), "6 MB");
+        assert_eq!(amount(999_700_000, "en"), "1.0 GB");
     }
 
     fn file(dir: &Path, code: &str, text: &str) {

@@ -47,7 +47,7 @@ The first draft has mistakes in it, also where Ravn does not mark any. That is w
 
 | | |
 |---|---|
-| Linux | works; GTK 4.14 and libadwaita 1.5 or later, as on Ubuntu 24.04 |
+| Linux | works; GTK 4.14 and libadwaita 1.5 or later, as on Ubuntu 24.04. To play the recordings it uses GStreamer's plug-ins good and libav |
 | Mac, Windows | being made: built and started on GitHub's machines at every change, and not yet used by anybody on their own computer |
 
 ## Build it

@@ -16,6 +16,7 @@ import re
 import front, handbook, known, pages
 from parts import *
 from parts import META, Page
+from sources import UBUNTU_HAS
 
 # ---- The pages. ------------------------------------------------------------
 
@@ -192,6 +193,9 @@ def download(lang):
     (t("Unpack and install", "Pakk ut og installer"), t("Download <code>ravn-linux-x86_64.tar.gz</code>, and in the folder it is in, run:", "Last ned <code>ravn-linux-x86_64.tar.gz</code>, og kjør dette i mappen den ligger i:")
         + "</p><pre tabindex=\"0\"><code>tar xf ravn-linux-x86_64.tar.gz\nravn-linux-x86_64/install.sh</code></pre><p>"
         + t("It installs for you alone and needs no administrator password. Then start Ravn from your applications, or run <code>~/.local/bin/ravn</code>. If this computer lacks something Ravn uses, the script names it, and whoever looks after the computer has to install that.", "Den installerer bare for deg og trenger ikke administratorpassord. Start så Ravn fra programmene dine, eller kjør <code>~/.local/bin/ravn</code>. Mangler maskinen noe Ravn bruker, sier skriptet hva, og det må den som drifter maskinen, installere.")),
+    (t("To hear the recordings", "For å høre opptakene"), t(f"Ravn plays the recordings with GStreamer, and needs two of its plug-ins, called good and libav. {a(UBUNTU_HAS, 'A new Ubuntu 24.04')} has good and not libav, which recordings from phones and video meetings need (.m4a and .mp4):", f"Ravn spiller av opptakene med GStreamer, og trenger to av tilleggene til det, som heter good og libav. {a(UBUNTU_HAS, 'En ny Ubuntu 24.04')} har good, men ikke libav, som opptak fra telefoner og videomøter trenger (.m4a og .mp4):")
+        + "</p><pre tabindex=\"0\"><code>sudo apt install gstreamer1.0-libav</code></pre><p>"
+        + t("On Arch Linux it is <code>sudo pacman -S gst-plugins-good gst-libav</code>. Without them Ravn still writes the text, and tells you that it cannot play the recording.", "På Arch Linux er det <code>sudo pacman -S gst-plugins-good gst-libav</code>. Uten dem skriver Ravn teksten likevel, og sier fra om at den ikke kan spille av opptaket.")),
     (t("Check the file first, if you like", "Kontroller filen først, om du vil"), t("The page on GitHub shows the SHA-256 of the file. Compare it with what <code>sha256sum ravn-linux-x86_64.tar.gz</code> says.", "Siden på GitHub viser SHA-256-summen til filen. Sammenlign den med det <code>sha256sum ravn-linux-x86_64.tar.gz</code> sier.")),
     (t("On Arch Linux", "På Arch Linux"), t(f'<a href="{SOURCE}">The source</a> has a package you build yourself: <code>cd packaging/arch</code>, then <code>makepkg -si</code>.', f'I <a href="{SOURCE}">kildekoden</a> ligger en pakke du bygger selv: <code>cd packaging/arch</code>, så <code>makepkg -si</code>.')),
     (t("To remove it", "Slik fjerner du den"), t("Run <code>~/.local/lib/ravn/uninstall.sh</code>. Your transcripts are left alone, and it says where the speech models and earlier versions are.", "Kjør <code>~/.local/lib/ravn/uninstall.sh</code>. Transkripsjonene får ligge, og den sier hvor talemodellene og de tidligere versjonene er.")),

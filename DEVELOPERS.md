@@ -23,6 +23,11 @@ On Debian or Ubuntu, with Rust in place:
     sudo apt-get install cmake clang libgtk-4-dev libadwaita-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
     cargo build --release -p ravn -p ravn-engine
 
+To play recordings when it runs, the window uses GStreamer's plug-ins good and libav
+(`gstreamer1.0-plugins-good gstreamer1.0-libav`; on Arch `gst-plugins-good gst-libav`).
+`target/tmp/gst-nolibav` in a test can stand in for a computer without one of them: a folder of links to
+all plug-ins but that one, given as `GST_PLUGIN_SYSTEM_PATH_1_0` with a `GST_REGISTRY_1_0` of its own.
+
 ## Check it
 
     cargo test --workspace
