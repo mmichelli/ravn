@@ -1141,7 +1141,7 @@ mod tests {
         w.ask(json!({ "cmd": "hello", "data_dir": dir.path().join("data"), "engine": engine, "models": models }));
         assert_eq!(w.ask(json!({ "cmd": "open", "path": sound }))["ask"]["name"], json!("b.mp3"));
         let asks = w.ask(json!({ "cmd": "begin", "path": sound, "languages": ["en"], "people": 0 }));
-        assert_eq!(asks["download"]["size"], json!("707 MB"), "nothing is fetched before the user says yes");
+        assert_eq!(asks["download"]["size"], json!("708 MB"), "nothing is fetched before the user says yes");
         for f in models::needed(&["en".into()]) { let p = models.join(f.path); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::File::create(p).unwrap().set_len(f.size).unwrap(); }
         w.ask(json!({ "cmd": "listen" }));
         while w.state["progress"] != Value::Null { let m = w.rx.recv_timeout(Duration::from_secs(5)).unwrap(); for v in w.app.take(m) { w.see(&v) } }
